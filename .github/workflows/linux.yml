@@ -1,0 +1,38 @@
+name: Linux renderer
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  render:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+      - name: Install Mesa EGL (software OpenGL, no GPU or display)
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1-mesa-dri
+      - name: Set up the pinned runtime
+        run: ./run.sh setup
+      - name: Unit checks
+        run: ./run.sh test
+      - name: Core still
+        run: ./run.sh core render meridian --time 2.5 --width 640 --height 360 --output takes/meridian.png
+      - name: Python shot preview
+        run: ./run.sh shot examples/observatory.py --at 3
+      - name: Bridge draft still
+        run: ./run.sh still
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: linux-renders
+          path: |
+            takes/**/*.png
+            takes/**/receipt.json
+          if-no-files-found: ignore
