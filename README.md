@@ -2,7 +2,7 @@
 
 Make short films on a Mac with native Metal rendering. Give a local agent a brief, edit a JSON scene, or write a Python shot with custom Metal shaders and sound. This independent fork of [Nick’s Ashen Engine](https://github.com/nkieswetter/ashen-engine) includes the original Bridge flight.
 
-[**Agent instructions**](AGENTS.md) · [**Features**](FEATURES.md) · [**Mac setup**](ONBOARDING.md) · [**MCP tools**](STUDIO.md#connecting-an-mcp-client) · [**Python shots**](STUDIO.md#python-shots) · [**Download source**](https://github.com/embwl0x/ashen-engine/archive/refs/heads/main.zip)
+[**Agent instructions**](AGENTS.md) · [**Features**](FEATURES.md) · [**Mac setup**](ONBOARDING.md) · [**MCP tools**](STUDIO.md#connecting-an-mcp-client) · [**Python shots**](STUDIO.md#python-shots) · [**Linux**](LINUX.md) · [**Download source**](https://github.com/embwl0x/ashen-engine/archive/refs/heads/main.zip)
 
 ## Astra 6.3 · The Tidal Engine
 
@@ -130,6 +130,7 @@ The first command renders the arch. The second saves `Bridge-60fps.mp4`, PNGs, s
 | Export a 4K movie | [Choose resolution and lighting](STUDIO.md#choosing-render-quality) · [Choose a format](STUDIO.md#output) |
 | Write a scene or a shader | [Shot API](STUDIO.md#python-shots) · [Metal hooks](STUDIO.md#custom-metal) · [Core constructors](Ashen%20Core/API.md#constructors-and-limits) |
 | Understand the performance numbers | [Render times on an M5 Max](MAC.md#performance-on-the-m5-max) |
+| Render headless on Linux, with or without a GPU | [Linux guide](LINUX.md) |
 | Use the original Windows kits | [Windows guide](WINDOWS.md) |
 
 ## Credits
