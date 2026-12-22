@@ -79,6 +79,29 @@ class CoreRenderer(unittest.TestCase):
         self.assertLess(np.abs(single.astype(float) - multi).mean(), 12)
 
 
+class Film(unittest.TestCase):
+    def test_film_finishing(self):
+        """Subframes, bloom and detail use the linear film path and change the picture."""
+        from ashen_core import Renderer
+        from ashen_core.renderer import capabilities
+        from ashen_core.examples import SCENES
+        scene, camera = SCENES["meridian"](2.5)
+        with Renderer(160, 90, 256, 1) as r:
+            plain = r.render(scene, camera).astype(float)
+        with Renderer(160, 90, 256, 1, subframes=4, bloom=.085, detail=.16) as r:
+            film = r.render(scene, camera).astype(float)
+            self.assertEqual(r.device["scene_format"], "RGBA16Float")
+        self.assertGreater(np.abs(film - plain).mean(), .5)
+        self.assertLess(np.abs(film - plain).mean(), 40)
+        self.assertFalse(capabilities()["ray_tracing"])
+
+    def test_metal_only_options_explain_themselves(self):
+        from ashen_core import Renderer
+        for option in (dict(lighting="gi"), dict(scale="quality"), dict(hdr=True)):
+            with self.assertRaises(ValueError):
+                Renderer(16, 16, 16, 1, **option)
+
+
 class Shots(unittest.TestCase):
     def test_observatory_hooks_compile_and_draw(self):
         from ashen_core import Renderer

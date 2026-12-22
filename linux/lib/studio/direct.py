@@ -23,6 +23,10 @@ TYPES = [(r"\b(?:float|half)([234])x([234])\b", lambda m: "mat" + (m[1] if m[1] 
          (r"\b(?:float|half)([234])\b", r"vec\1"), (r"\bint([234])\b", r"ivec\1"),
          (r"\buint([234])\b", r"uvec\1"), (r"\bbool([234])\b", r"bvec\1"), (r"\bhalf\b", "float"),
          (r"\b(?:inline|constant|thread|device)\s+", ""), (r"\bmetal::", ""),
+         # Metal brace-initialised constant arrays become GLSL array constructors.
+         (r"\bconstexpr\s+(\w+)\s+(\w+)\s*\[\s*(\d+)\s*\]\s*=\s*\{([^{}]*)\}",
+          lambda m: f"const {m[1]} {m[2]}[{m[3]}] = {m[1]}[{m[3]}]({m[4]})"),
+         (r"\bconstexpr\b", "const"),
          (r"(?<![\w.])in\.", "fragIn."), (r"\bimage\.read\(", "imageRead("),
          (r"\bimage\.get_width\(\)", "uint(textureSize(coreImage, 0).x)"),
          (r"\bimage\.get_height\(\)", "uint(textureSize(coreImage, 0).y)"),
