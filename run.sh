@@ -2,6 +2,10 @@
 # Build the Apple Silicon renderer locally. The installed app runs offline.
 set -euo pipefail
 cd "$(dirname "$0")"
+# Linux uses the headless OpenGL renderer in linux/. See LINUX.md.
+if [[ "$(uname -s)" == "Linux" ]]; then
+    exec ./linux/run.sh "$@"
+fi
 case "${1-}" in
     -h|--help|help)
         cat <<'HELP'

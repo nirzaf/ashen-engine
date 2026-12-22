@@ -6,3 +6,4 @@ takes/
 __pycache__/
 .DS_Store
 .venv-metal/
+.venv-linux/

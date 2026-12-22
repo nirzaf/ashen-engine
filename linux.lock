@@ -1,0 +1,20 @@
+# Linux runtime for ./run.sh on x86_64 and aarch64, CPython 3.14.11. Hash-locked.
+# moderngl and glcontext publish no aarch64 wheels; run.sh builds them there from the pinned sdists.
+pillow==13.0.0 \
+    --hash=sha256:5933fcea5a5ba64c686f55c886a115cbfd92f2900460784a1e79909fdbafd7b6 \
+    --hash=sha256:e91c2b1cbeae768c98752e67e717e283d68dae45717b41f2d91eaee648e37b7d
+numpy==2.5.4 \
+    --hash=sha256:4054173604cd8658796053f1f3bc0befb68ec1c0762c57fdad61e199256a8617 \
+    --hash=sha256:d549420b8858885cea8838a727842249218b9c1da24dd517e25c9c7a948310a3
+scipy==1.18.1 \
+    --hash=sha256:2d3ab0e8c69a17dd3559eab8cbb88f258e285c94d572c2719033f90f83290c89 \
+    --hash=sha256:ac0333bdf38309aa3dcbe7e3fa7ea29e7a2c37c6ea306a757b700ded8e4596ad
+moderngl==5.13.0 \
+    --hash=sha256:e58fd41ce49b52701fec5a08d20733d64527e6efdabaf242b09e7f717734db1a \
+    --hash=sha256:7e8b39e85702e097c4d680f6cc0c51aabf0c1eac741719a159ac405d37c95404
+glcontext==3.1.0 \
+    --hash=sha256:3a96f4424212e79358a105b4869faa0818bd18f36a55155cf67f01e9f37341d5 \
+    --hash=sha256:754d33f73aaf07e016e503b722e44c6ef914d9f101643be524cb185e1d55717f
+imageio-ffmpeg==0.6.0 \
+    --hash=sha256:1d47bebd83d2c5fc770720d211855f208af8a596c82d17730aa51e815cdee6dc \
+    --hash=sha256:c7e46fcec401dd990405049d2e2f475e2b397779df2519b544b8aab515195282
