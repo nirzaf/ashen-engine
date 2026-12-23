@@ -111,12 +111,18 @@ MATERIAL = {"color": {"type": "string", "pattern": "^#[a-fA-F0-9]{6}$"},
             "brush":{**UNIT,"description":"Strength of directional grooves and elongated highlights on a surface."},
             "roughness": UNIT, "metallic": UNIT, "grain": UNIT, "reflection": UNIT,
             "emission": number(0, 16)}
+LAMP = {"position": XYZ, "to": {**XYZ,"description":"Other end of a tube light. Leave out for a round bulb."},
+        "color": MATERIAL["color"], "power": number(0,1000),
+        "radius": {**number(.001,10),"description":"Bulb or tube radius in metres. Larger gives softer shadows."}}
 FINGERS = {**array(UNIT,5,5),"description":"Thumb, index, middle, ring, little. 0 open to 1 closed. Overrides grip on this side."}
 PALM = {**array(number(-120,120)),"description":"Hand-local X, Y, Z rotation offsets in degrees. Z twists around the wrist."}
 PERFORMANCE = {"look": number(-85,85), "nod": number(-40,40), "smile": number(-1,1),
                "mouth":{**array(UNIT,4,4),"description":"Opening, rounding, teeth and tongue. Overrides speech."},
                "smirk":number(-1,1),
                "gaze": array(number(-.65,.65), 2, 2), "brow": number(-1,1), "blink": UNIT,
+               "brow_left": {**number(-1,1),"description":"Raise or lower the left brow alone, added to brow."},
+               "brow_right": {**number(-1,1),"description":"Raise or lower the right brow alone, added to brow."},
+               "twist": {**number(-60,60),"description":"Turn the shoulders in degrees over planted feet. The hips follow by a third. Look then adds the head's share."},
                "left_grip": UNIT, "right_grip": UNIT,
                "left_fingers": FINGERS, "right_fingers": FINGERS,
                "left_palm": PALM, "right_palm": PALM,
@@ -147,16 +153,27 @@ PERSON = record({
     "muscle": UNIT, "waist": number(.8,1.25), "leg_length": number(.94,1.06),
     "stride": number(.65,1.15),
     "jaw": number(-1,1), "style": UNIT, "cut": choice("swept","bun","none"),
+    "tailored": {"type":"boolean","description":"Sloped shoulders, a low collar and a shaped neck."},
     **{k:MATERIAL["color"] for k in ("skin","hair","eyes","trousers","shoes")},
     **PERFORMANCE})
-SHAPES = ("sphere", "ring", "box", "cylinder", "terrain", "city", "sparks", "person", "mug", "carrier", "bottle", *dynamics.SHAPES)
+SHAPES = ("sphere", "ring", "box", "cylinder", "terrain", "city", "sparks", "person", "mug", "carrier", "bottle", "figure", "sculpture", *dynamics.SHAPES)
+MOVES = ("idle", "walk", "run", "turn", "wave", "cheer", "point", "bow", "look", "nod", "hop", "dance", "sway", "flap")
+MOVE = {"anyOf":[choice(*MOVES), record({"move":choice(*MOVES), "from":number(0,60), "to":number(0,60), "by":{**number(-1080,1080),"description":"For turn: degrees, counterclockwise from above."}}, "move")]}
 OBJECT = {**TRANSFORM, "material": {"type": "string", "pattern": ID},
           "shape": choice(*SHAPES), "casts_shadow": {"type": "boolean"},
           "seed": SEED, "tube": number(.002, .99), "count": number(1, 4000, "integer"),
+          "figure": {"type":"string", "pattern":r"^[a-z0-9][a-z0-9_-]{0,39}$", "description":"A figure brought in from a picture with ./run.sh agent bring PICTURE."},
+          "sculpture": {"type":"string", "pattern":r"^[a-z0-9][a-z0-9_-]{0,39}$", "description":"A sculpture made with ./run.sh agent sculpt NAME. It keeps its own colours."},
+          "do": {"anyOf":[*MOVE["anyOf"], array(MOVE, 1, 12)], "description":"What a figure or sculpture does: one move, or a list of moves with from and to in seconds. They add up."},
+          "pose": {**mapping(array(number(-180,180),3,3),64,r"^[a-z][a-z0-9_]*(\.(\d|\*))?$"), "description":"Extra turns for joints of a figure or sculpture, XYZ degrees. Use arm for its first joint, arm.1 for the next and arm.* to bend it evenly."},
+          "life": {**UNIT, "description":"How much a figure or sculpture with bones breathes, blinks and shifts while it stands. 0 holds it still."},
+          "lit": {"type":"boolean", "description":"Light a figure with the scene instead of showing the picture's own light."},
           "person": PERSON, **dynamics.FIELDS(array,number,record,ID)}
 SCENE = record({
     "version": choice("1"), "duration": number(.1, 60), "aspect": choice("wide", "portrait", "square"),
     "camera": record(CAMERA, "eye", "target"), "light": record(LIGHT),
+    "lamps":{**mapping(record(LAMP,"position"),16),
+             "description":"Bulbs and tubes that light the scene. Choose reflections or gi for their shadows. Add the glowing object separately."},
     "views":mapping(record(CAMERA,"eye","target"),24),
     "cuts":{**array(record({"at":number(0,60),"view":{"type":"string","pattern":ID}},"at","view"),1,128),
             "description":"Switch to a named view or camera at increasing scene times before the end. Tracks use absolute seconds."},
@@ -167,7 +184,8 @@ SCENE = record({
 }, "version", "duration", "camera", "materials", "objects")
 
 ANIMATED = {"camera": CAMERA, "light": LIGHT, "objects": TRANSFORM,
-            "materials": {k: v for k, v in MATERIAL.items() if k != "color"}}
+            "materials": {k: v for k, v in MATERIAL.items() if k != "color"},
+            "lamps": {k: v for k, v in LAMP.items() if k != "color"}}
 
 
 def track_spec(name, data):
@@ -180,7 +198,7 @@ def track_spec(name, data):
         return PERFORMANCE[parts[3]]
     if (group in ANIMATED and parts[-1] in ANIMATED[group]
             and ((group in ("camera", "light") and len(parts) == 2)
-                 or (group in ("objects", "materials") and len(parts) == 3 and parts[1] in data[group]))):
+                 or (group in ("objects", "materials", "lamps") and len(parts) == 3 and parts[1] in data.get(group,{})))):
         return ANIMATED[group][parts[-1]]
     raise Problem("$.tracks." + name, "Use camera.eye, light.power, objects.ID.rotation or another animatable field")
 
@@ -226,7 +244,7 @@ def check(data):
             raise Problem(f"$.cuts[{i}].view","Select camera or a named entry in views")
     if "camera" in data.get("views",{}):
         raise Problem("$.views.camera","The name camera refers to the primary camera. Choose another name.")
-    props = {k for k,v in data["objects"].items() if v["shape"] not in ("person","sparks","pool","spray","dust","smoke","reeds")}
+    props = {k for k,v in data["objects"].items() if v["shape"] not in ("person","figure","sculpture","sparks","pool","spray","dust","smoke","reeds")}
     for name, item in data["objects"].items():
         path = "$.objects." + name
         opts = item.get("person",{})
@@ -234,11 +252,13 @@ def check(data):
         if "ground" in opts and data["objects"].get(opts["ground"],{}).get("shape")!="terrain":
             raise Problem(path+".person.ground","Choose the ID of a terrain object")
         check_grasps(item.get("person",{}).get("grasp",[]),props,data["duration"],path+".person")
+        if item["shape"] == "figure" and "figure" not in item:
+            raise Problem(path+".figure", "Name the figure. Bring one in with ./run.sh agent bring PICTURE")
         if item["material"] not in data["materials"]:
             raise Problem(path + ".material", "Choose " + ", ".join(data["materials"]))
         scattered = ("sparks","city","reeds","dust","smoke","spray")
         for key, shapes in (("tube", ("ring",)), ("count", scattered),
-                            ("person", ("person",)), ("seed", ("terrain", "person", *scattered))):
+                            ("person", ("person",)), ("sculpture", ("sculpture",)), ("figure", ("figure",)), ("lit", ("figure",)), *((k, ("figure","sculpture")) for k in ("do","pose","life")), ("seed", ("terrain", "person", *scattered))):
             if key in item and item["shape"] not in shapes:
                 raise Problem(path + "." + key, "Only used by " + ", ".join(shapes))
     for name, keys in data.get("tracks", {}).items():

@@ -6,7 +6,9 @@
 
 | The user wants | Use | Start with |
 | --- | --- | --- |
-| A scene built from shapes, camera moves or precise edits | JSON through the CLI or [13 MCP tools](STUDIO.md#all-13-tools) | [Minimal scene](examples/start.json) · [Animated scene](examples/halo.json) |
+| A scene built from shapes, camera moves or precise edits | JSON through the CLI or [15 MCP tools](STUDIO.md#all-15-tools) | [Minimal scene](examples/start.json) · [Animated scene](examples/halo.json) |
+| A drawing or photo turned into a figure that walks, waves or dances | [One command, repeated](PICTURES.md) | `./run.sh agent bring fox` |
+| A lifelike person, an animal or any object made from scratch, standing, walking or flying | [Sculpt it with one command, repeated](SCULPTING.md) | `./run.sh agent sculpt sam --start person` |
 | A person, a portrait or a walk | [Procedural adult characters](CHARACTERS.md) through JSON, MCP or Python | [Editable person](examples/person.json) · `./run.sh agent board person` |
 | A directed walk with sound | [Walk, turn, climb, sit and stand](CHARACTERS.md#direct-a-route) | [Arrival](examples/arrival.json) · `./run.sh agent render arrival --footsteps` |
 | A hand gesture | [Direct individual fingers and palm rotation](CHARACTERS.md#inspect-a-hand) | `./run.sh agent call < examples/gesture.request.json` |
@@ -22,6 +24,8 @@
 | Music, effects or sound changes on an existing film | CLI or MCP with a preset, timed cues or original notes | [Sound guide](SOUND.md) · [Editable theme](examples/ashen_theme.json) |
 | Original geometry, procedural motion, custom Metal or a custom audio callback | Trusted Python through the local CLI | [Short shot](STUDIO.md#python-shots) · [Complete film with music](examples/observatory.py) |
 | Thousands of moving copies, or cloth in the wind | [Swarms and cloth](STUDIO.md#swarms-and-cloth) in Python | [Standard](examples/standard.py) |
+| Wind through a field, waves or anything that bends | [`MOVE` in Metal](STUDIO.md#custom-metal) in Python | [Meadow](examples/meadow.py) |
+| A room lit by lamps, or a hologram, ghost or other see-through figure | [`lamps`](STUDIO.md#lamps) in JSON, [`MATERIAL` in Metal](STUDIO.md#custom-metal) in Python | [Short shot](STUDIO.md#custom-metal) |
 | A multi-shot title sequence with a score | One Python timeline for geometry, lens, shaders and music | [Astra 6.3 guide](ASTRA.md) · [Source](examples/astra_tidal_engine.py) |
 | A custom rendering loop, PNG sequence or reusable mesh | [Core](MAC.md#core-and-custom-scenes) | [Constructors](Ashen%20Core/API.md#constructors-and-limits) |
 | The original eight-second city flight | Full repository with [Bridge](MAC.md#bridge) | `./run.sh photo` for the arch |
@@ -51,12 +55,15 @@ For [MCP over stdio](STUDIO.md#connecting-an-mcp-client), launch `./run.sh agent
 | Technique | Controls |
 | --- | --- |
 | [People](CHARACTERS.md) | `person` in JSON or `s.person()` in Python. Adjust build, waist, muscle volume, leg length and stride. Animate grips, wrists, gaze and expression. Inspect feet and timing with `agent inspect`. |
+| [Figures from pictures](PICTURES.md) | `figure` in JSON or `s.bring()` in Python. Fourteen moves that add up, single joints with `pose`, and the light of the picture or of the scene. |
+| [Sculptures](SCULPTING.md) | `sculpture` in JSON or `s.sculpt()` in Python. Solid shapes from plain strokes with skin, eyes, hair, fur, hanging cloth, scales and hard edges. Bones are found from the strokes, so it takes the same `do`, `pose` and `life` as a figure. |
 | Shapes and scenery | `sphere`, `ring`, `box`, `cylinder`, `terrain`, `city`, `sparks`, `mug`, `carrier`, `key`, `bottle`, `pool`, `spray`, `reeds`, `dust`, `smoke`. Use `tube` on rings, `count` for populations and `seed` for repeatability. Check `./run.sh agent describe object shape`. |
 | Custom models | Python `s.mesh` for indexed triangles. Pass reusable Core meshes to `s.add`. Use `lathe` for turned profiles, `prism` for extrusions and `Mesh` for custom normals. |
 | Materials and water | Hex color, roughness, metallic, grain, emission, reflection, [transmission, thickness, brush](OPTICS.md) and shadow casting. Use `light.reflection_z` with a reflective surface or Python `s.water()` for one horizontal mirror plane. |
+| Lamps | Up to 16 bulbs and tubes with soft traced shadows and bounced light. [`lamps`](STUDIO.md#lamps) in JSON or `s.lamp()` in Python. |
 | Atmosphere | Sun direction, color and power, ambient fill, shadows, distance fog, horizon and zenith colors, clouds and stars. |
 | Camera and motion | Eye, target, vertical field of view, XYZ translation, rotation and scale. [JSON tracks](STUDIO.md#scene-format) support linear or smooth interpolation for camera, light, transforms and numeric material fields. Python adds orbit, clipping planes and arbitrary per-frame logic. |
-| [Custom Metal](STUDIO.md#custom-metal) | `COMMON` for helpers, `SKY` for the background, `SURFACE` for tagged materials and `POST` for screen effects. Traced hits use Core materials. |
+| [Custom Metal](STUDIO.md#custom-metal) | `COMMON` for helpers, `SKY` for the background, `MOVE` to bend meshes on the GPU, `MATERIAL` for textures, see-through and unlit surfaces, `SURFACE` for tagged effects and `POST` for screen effects. Traced hits use Core materials. |
 | [Music and sound](SOUND.md) | Add `--soundtrack auto` on render. Use `agent sound` for a WAV or `agent score` to revise audio without redrawing. Compose with three synthesized voices, place 21 kinds of cues or use local clips. [Python shots](STUDIO.md#python-shots) can supply samples through `score(t)`. |
 
 JSON supports up to 60 seconds, 128 objects, 64 materials, 750,000 triangles and 1 MiB per scene. Python shots accept durations up to 3,600 seconds. Rendering is offline. [Measured timings](MAC.md#performance-on-the-m5-max)

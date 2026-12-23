@@ -192,10 +192,19 @@ class Face:
         return y*c-(z+12)*s, y*s+(z+12)*c-12
 
     @lru_cache(maxsize=6)
-    def cheek_surface(self, smile, smirk, opening, width):
+    def cheek_surface(self, smile, smirk, opening, width, raises=(0,0)):
         surface = Sculpt()
         expression = smile + smirk*np.tanh(self.rest[...,0]/21)
         p = self.rest+self.cheeks*expression[...,None]
+        tone = self.complexion
+        for side,up in zip((-1,1),raises):
+            if up:
+                # Forehead skin rides up with the brow and folds above it.
+                x,z = self.rest[...,0]*side,self.rest[...,2]
+                p[...,2] += self.front*4*up*bell(x,z,33,20,18,13)
+                fold = self.front*max(0,up)*bell(x,z,31,43,21,9)*cos((z-43)*.78+.004*(x-31)**2)
+                p[...,1] -= .75*fold
+                tone = tone*(1-.20*np.maximum(0,-fold))[...,None]
         if opening:
             x,y,z = np.moveaxis(p,-1,0)
             lower = np.clip((-z-51)/23,0,1)
@@ -206,16 +215,17 @@ class Face:
             angle = .165*opening*lower*np.clip((58-y)/78,0,1)
             yy,zz = self.hinge(y+opening*13*cavity,z,angle)
             p = xyz(x,yy,zz)
-        surface.patch(p,self.complexion,SKIN,uv=self.uv,loop=True)
+        surface.patch(p,tone,SKIN,uv=self.uv,loop=True)
         return surface.parts[0]
 
-    def expression(self, shape, blink, gaze, smile, brow, smirk=0, mouth=None, speech=None, time=0):
+    def expression(self, shape, blink, gaze, smile, brow, smirk=0, mouth=None, speech=None, time=0,
+                   raises=(0,0)):
         opening, rounding, teeth, tongue = mouth if mouth is not None else mouth_at(speech,time)
         width = self.mouth*(1+.12*smile-.31*rounding)
-        shape.parts.append(self.cheek_surface(smile,smirk,opening,width))
+        shape.parts.append(self.cheek_surface(smile,smirk,opening,width,raises))
         for side in (-1, 1):
             self.eyelids(shape, side, blink, gaze, brow+.18*side*smirk,
-                         np.clip(smile+.46*side*smirk,-1,1))
+                         np.clip(smile+.46*side*smirk,-1,1), raises[side>0])
         u = np.linspace(-1,1,65)
         x = u*width
         arc = 1-u*u
@@ -268,7 +278,7 @@ class Face:
         shape.patch(inside(v,1.14+1.15*(1-t)),tongue_color[...,None]*[.32,.043,.052],LIP)
         return [float(x) for x in (opening,rounding,teeth,tongue)]
 
-    def eyelids(self, shape, side, blink, gaze, brow, smile):
+    def eyelids(self, shape, side, blink, gaze, brow, smile, up=0):
         u = np.linspace(-1, 1, 41)
         t = np.linspace(0, 1, 9)[:, None]
         x = side*(self.eye + self.eye_width*u)
@@ -278,7 +288,7 @@ class Face:
         # vertical gaze and the cheek narrows the opening during a smile.
         axis = self.tilt*u+.32*side*self.asymmetry
         low = axis + arc*lift*(-3.7-.56*u+.95*max(0,smile)+.65*blink+.82*gaze[1])
-        high = axis + arc*lift*(5.35-1.16*u+2.7*gaze[1]+.46*brow-.42*smile)
+        high = axis + arc*lift*(5.35-1.16*u+2.7*gaze[1]+.46*brow-.42*smile+1.1*up)
         high = low+(high-low)*(1-blink)
         iris = 5.93*lift
         # A convex eye patch clipped exactly to the two moving lid margins.
@@ -319,10 +329,12 @@ class Face:
         shape.ribbons(lashes, .16*(1-q), self.hair*.38)
         xx = side*(self.eye + 21*u)
         zz = 15+self.brow+4.2*brow+self.arch*sin((u+.65)*2.2)-1.75*u+side*self.asymmetry
+        # One brow alone climbs further than the pair, highest past its middle.
+        zz = zz + 9.5*up*(.42+.58*exp(-((u-.30)/.52)**2))
         zz = zz + (t-.5)*(4.7+1.5*self.style)*(1-u*.36)*np.maximum(0,1-u**4)**.5
         feather = np.clip(.095+.68*(2*t-1)**4+.57*u**8+.055*sin(u*91-t*4+sin(u*40)),0,1)
         shade = self.hair*.83+(self.skin-self.hair*.83)*feather[...,None]
-        shape.patch(xyz(xx,-self.depth(xx,zz)-.65,zz), shade, HAIR,
+        shape.patch(xyz(xx,-self.depth(xx,zz)-.65-1.5*abs(up),zz), shade, HAIR,
                     uv=(xx+zz*.6, zz), flip=side<0)
 
 

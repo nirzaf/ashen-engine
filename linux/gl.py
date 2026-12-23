@@ -13,8 +13,8 @@ registered with libglvnd, so EGL quietly falls back to llvmpipe. nvidia_egl_hint
 spots that case and says how to register it (found by halthinks/ashen-engineX).
 """
 import functools
-import glob
 import os
+from pathlib import Path
 import shutil
 
 import moderngl
@@ -65,9 +65,15 @@ def nvidia_egl_library():
     """Path of an NVIDIA EGL library that libglvnd has not been told about, if any."""
     if not shutil.which("nvidia-smi") or os.path.exists(VENDOR_FILE):
         return None
-    for path in NVIDIA_EGL + tuple(glob.glob("/usr/lib*/**/libEGL_nvidia.so.0", recursive=True)):
+    for path in NVIDIA_EGL:
         if os.path.isfile(path):
             return path
+    # Check common driver locations first. Do not follow directory symlinks
+    # while looking for a driver installed in an alternate location.
+    for directory in Path("/usr").glob("lib*"):
+        for candidate in directory.rglob("libEGL_nvidia.so.0"):
+            if candidate.is_file():
+                return str(candidate)
     return None
 
 

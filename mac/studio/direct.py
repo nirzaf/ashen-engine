@@ -7,7 +7,7 @@ import sys
 import numpy as np
 
 from ashen_core import Camera, Mesh, Scene, Sun, triangles
-from .scene import Surface
+from .scene import Surface, glow
 from .world import geometry, settle, Sparks
 from . import dynamics
 from .sculpt import rotate, triangle_count
@@ -51,10 +51,17 @@ class Stage:
         s.clouds, s.stars = clouds, stars
         s.wind, s.area_position, s.area_radius = wind,area_position,area_radius
 
+    def lamp(self, pos, color="#ffd2a0", power=1, radius=.03, to=None):
+        """Light the scene from a glowing ball, or from a tube that ends at `to`. Add the bulb itself separately."""
+        ends = np.array([pos, pos if to is None else to], float)
+        if ends.shape != (2, 3) or not np.isfinite(ends).all() or not 0 < radius <= 10 or not 0 <= power <= 1e6:
+            raise ValueError("A lamp needs finite positions, a radius up to 10 metres and a positive power")
+        self.scene.lamps = getattr(self.scene, "lamps", [])+[glow(ends[0], color, power, radius, ends[1])]
+
     def add(self, shape, color="#ffffff", pos=(0, 0, 0), scale=1, rot=(0, 0, 0),
             *, name=None, tag=0, emission=0, roughness=.55, metallic=0, grain=0,
             reflection=0, shadow=True, seed=0, count=None, tube=.035,
-            transmission=0, thickness=0, brush=0, splashes=None):
+            transmission=0, thickness=0, brush=0, splashes=None, traced=True):
         key = name or f"item{len(self.meshes)}"
         if key in self.meshes:
             raise ValueError(f"Duplicate object name {key}")
@@ -72,6 +79,7 @@ class Stage:
         mat = Surface(color, roughness, metallic, grain, reflection, emission, tag,transmission,brush,thickness)
         self.meshes[key] = mesh
         instance = self.scene.add(mesh, mat, pos, rot, scale, shadow)
+        instance.traced = traced
         if isinstance(shape, str):
             instance.studio_primitive = (shape, tube)
         return instance
@@ -123,6 +131,28 @@ class Stage:
                     rotation=rotate(z=heading),wind=getattr(self.scene,"wind",(0,0)))
         return rig(self.add(model, color, pos, rot=(0,0,heading), name=name, shadow=shadow, tag=tag))
 
+    def bring(self, figure, pos=(0,0,0), *, do=(), pose=None, life=1, lit=False, heading=0, scale=1,
+              coarse=False, name=None, shadow=True, tag=0):
+        """Add a figure brought in with `./run.sh agent bring PICTURE`, by its name. `do` is a move such as
+        "wave", or a list of moves with `from` and `to` in seconds. `pose` turns single joints in degrees
+        and `life=0` holds it still. `lit=True` puts it in the light of the shot."""
+        from .bring import bring
+        from .figures import load
+        figure = load(figure) if isinstance(figure, str) and not figure.endswith(".json") else bring(figure)
+        mesh = figure.mesh(pose, self.t, life, lit, do, coarse)
+        instance = self.add(mesh, "#ffffff", pos, scale, (0,0,heading), name=name, shadow=shadow, tag=tag)
+        instance.joints = {k: instance.transform @ p+instance.position for k,p in mesh.joints.items()}
+        return instance
+
+    def sculpt(self, sculpture, pos=(0,0,0), *, do=(), pose=None, life=None, heading=0, scale=1, name=None, shadow=True, tag=0):
+        """Add a sculpture made with `./run.sh agent sculpt NAME`, by its name or as its dictionary. `do`, `pose` and
+        `life` move its bones as in `bring`. Returns its parts by name, each with the places of its `joints`."""
+        from .sculpture import build, load
+        made = load(sculpture) if isinstance(sculpture, str) else build(sculpture); name = name or (sculpture if isinstance(sculpture, str) else "sculpture")
+        parts, places = made.at(self.t, do, pose, life); out = {part: self.add(mesh, "#ffffff", pos, scale, (0,0,heading), name=f"{name}.{part}", shadow=shadow, tag=tag) for part, mesh in parts.items()}
+        for one in out.values(): one.joints = {k: one.transform @ p+one.position for k,p in places.items()}
+        return out
+
     def water(self, z=0, size=120, color="#072439", **kwargs):
         self.scene.reflection_z = z
         return self.add("box", color, (0, 0, z-.05), (size, size, .05),
@@ -151,7 +181,7 @@ class Script:
         self.data = dict(duration=module.get("DURATION", 4), aspect=module.get("ASPECT", "wide"))
         if not 0 < self.data["duration"] <= 3600 or self.data["aspect"] not in ("wide", "square", "portrait"):
             raise ValueError("Use 0 < DURATION <= 3600 and wide, square or portrait ASPECT")
-        hooks = ("COMMON", "SKY", "SURFACE", "POST")
+        hooks = ("COMMON", "SKY", "MOVE", "MATERIAL", "SURFACE", "POST")
         self.source = None
         if not any(module.get(name) for name in hooks):
             return
@@ -161,7 +191,8 @@ class Script:
             if not body:
                 continue
             if name != "COMMON":
-                extra = "float tag = in.tag;" if name == "SURFACE" else ""
+                extra = {"SURFACE": "float tag = CORE_TAG(in.tag);", "MATERIAL": "float tag = CORE_TAG(in.tag);",
+                         "MOVE": "float tag = CORE_TAG(o.turn[2].w); float3 local = float3(o.points[i]);"}.get(name, "")
                 if name == "POST":
                     extra = "float2 uv = (float2(xy)+.5f)/view.viewportAndFlags.xy;"
                 body = "{ float t=view.zenithAndTime.w; " + extra + "\n" + body + "\n}"

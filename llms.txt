@@ -7,13 +7,15 @@
 - [Agent instructions](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/AGENTS.md) — For setup alone, verify one Metal still and ask for the idea. Otherwise continue with the brief.
 - [Feature index](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/FEATURES.md) — Match an idea to scene tools, shaders, audio, rendering, export, Core or Bridge.
 - [Quality checklist](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/QUALITY.md) — For requested engine work, use the local QUALITY.md for render evidence and remaining limits.
-- [Mac DMG](https://github.com/embwl0x/ashen-engine/releases/download/mac-studio-swarm/Ashen-Mac-Engine.dmg) — Open Start Here.html. Install Ashen.command builds the engine in a writable folder and renders one preview. For a mounted image, follow ONBOARDING.md on main.
-- [Mac engine ZIP](https://github.com/embwl0x/ashen-engine/releases/download/mac-studio-swarm/Ashen-Mac-Engine.zip) — Extract once and follow ONBOARDING.md. Includes Studio, Core, audio and editable examples. The original Bridge renderer needs the full repository.
+- [Mac DMG](https://github.com/embwl0x/ashen-engine/releases/download/mac-studio-sculpt/Ashen-Mac-Engine.dmg) — Open Start Here.html. Install Ashen.command builds the engine in a writable folder and renders one preview. For a mounted image, follow ONBOARDING.md on main.
+- [Mac engine ZIP](https://github.com/embwl0x/ashen-engine/releases/download/mac-studio-sculpt/Ashen-Mac-Engine.zip) — Extract once and follow ONBOARDING.md. Includes Studio, Core, audio and editable examples. The original Bridge renderer needs the full repository.
 - [Setup](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/ONBOARDING.md) — Check prerequisites, choose a download, build and verify the first image.
 - [Shot reference](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/STUDIO.md) — Python, custom Metal, MCP tools, quality presets, revisions and output.
 - [High frame rates](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/STUDIO.md#render-at-120-fps) — Check ./run.sh agent describe render fps for 120 support. Set fps to 120 on renders, previews and boards. Studio defaults to 60.
 - [Sound](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/SOUND.md) — Add --soundtrack auto to a render, write notes and cues, generate a WAV or rescore a movie without redrawing.
 - [Characters](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/CHARACTERS.md) — Procedural bodies, faces, clothing and motion. Use ./run.sh agent describe person for ranges and agent inspect for gait, foot positions and joints.
+- [Pictures](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/PICTURES.md) — Turn a drawing or photo into a solid figure that moves. Run ./run.sh agent bring PICTURE, look at the sheet, then run the next it answers with until ready is true.
+- [Sculpting](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/SCULPTING.md) — Make a lifelike person, an animal or any object from plain strokes. Run ./run.sh agent sculpt NAME, look at the sheet, send changes with --set until it looks right. Add --move walk to see it move.
 - [Mac reference](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/MAC.md) — Bridge, troubleshooting and timings.
 
 ## Examples
@@ -36,6 +38,8 @@
 - [Escapement](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/examples/escapement.py) — Film preset, mechanical detail and moving focus. Use --quality film --aperture 4.
 - [Halo](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/examples/halo.json) — Use --quality cinema for native ray lighting and four subframes. Studio refines curves and bevels automatically. Use --geometry original for facets.
 - [First Light](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/examples/observatory.py) — Original meshes, shaders and stereo score.
+- [Standard](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/examples/standard.py) — 4,000 stones from one mesh and a simulated banner. Use --quality film --subframes 24.
+- [Meadow](https://raw.githubusercontent.com/embwl0x/ashen-engine/main/examples/meadow.py) — Wind over 60,000 blades with the MOVE shader hook and a focus pull. Use --quality film --aperture 16 --subframes 24.
 
 ## Optional
 

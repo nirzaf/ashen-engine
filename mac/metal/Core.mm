@@ -7,17 +7,19 @@
 #include <simd/simd.h>
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 #include <memory>
 #include <stdexcept>
+#include <string>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace {
 
-constexpr NSUInteger viewBytes = (3 * 16 + 10 * 4) * sizeof(float);
+constexpr NSUInteger viewBytes = (3 * 16 + 11 * 4 + 16 * 12) * sizeof(float);
 enum Features : unsigned { Trace = 1, Bounce = 2, Linear = 4, PQ = 8, Film = 16, Accumulate = 32 };
 constexpr MTLPixelFormat depthFormat = MTLPixelFormatDepth32Float;
 constexpr MTLPixelFormat slopeFormat = MTLPixelFormatRG16Float;
@@ -39,6 +41,7 @@ struct Object {
 };
 static_assert(sizeof(Object) == 176);
 constexpr NSUInteger rowBytes = 3 * sizeof(float);
+constexpr NSUInteger bindBytes = 28, boneBytes = 32 * sizeof(float); // CoreBind and CoreBone in Core.metal
 
 // Buffers outlive the mesh that filled them. A mesh rebuilt for each pose
 // takes back the memory of an earlier pose once the GPU has finished with it.
@@ -55,6 +58,15 @@ struct Mesh {
     NSUInteger cornerOffset;
     uint64_t name;            // never reused, unlike a buffer address
     uint64_t seen = 0;
+    // A body bent by its bones keeps only points and normals of its own. The
+    // rest it shares with the mesh at rest, and the GPU bends it before it is drawn.
+    Mesh *rest = nullptr;
+    Buffer bind;              // at rest: which bones move each vertex
+    Buffer facing;            // at rest: which way the triangles around it face, unless it is made of strands
+    bool faced = false;
+    NSUInteger boneOffset = 0;
+    bool fresh = false;       // still to be bent
+    const Mesh &shared() const { return rest ? *rest : *this; }
 };
 
 // Split a large copy or scan over the performance cores.
@@ -71,9 +83,15 @@ struct CoreRenderer {
     id<MTLDevice> device;
     id<MTLCommandQueue> queue;
     id<MTLLibrary> library;
-    id<MTLDepthStencilState> depthWrite;
-    id<MTLComputePipelineState> pack;
-    Pipeline caster, sky, surface, mirrorSky, mirrorSurface;
+    NSString *shaders;
+    id<MTLDepthStencilState> depthWrite, depthMatch;
+    id<MTLComputePipelineState> pack, bend, faces, facing;
+    Buffer around;            // room for the same of a bent mesh
+    Pipeline caster, sky, mirrorSky;
+    // Surface pipelines by kind, for the camera and for its reflection.
+    std::unordered_map<int, Pipeline> surfaces[2];
+    std::unordered_map<int, Pipeline> hidden[2]; // only the depth of living surfaces, for the same two
+    bool tagged; // the shot's hooks can read the tag
     Texture shadow, slopes, color, depth, msaa, mirror, mirrorDepth, dummy;
     Buffer scratch;
     // Finished frames wait here while the host prepares the next ones.
@@ -92,15 +110,17 @@ struct CoreRenderer {
     std::vector<Storage> spare;
     // The pose on the GPU. Its shadow map and ray structure stay valid until
     // an object, a mesh or the light moves.
-    struct Run { NSUInteger first, count; const Mesh *mesh; };
+    struct Run { NSUInteger first, count; const Mesh *mesh; int kind; };
     std::vector<Object> pose;
     std::vector<Mesh *> live;   // every mesh this pose reads, both ends of the shutter
-    std::vector<uint64_t> cast; // mesh names in draw order, with the shadow flag
+    std::vector<uint64_t> cast; // mesh names in draw order, with the shadow and ray flags
+    std::vector<float> traced;  // where everything stood that rays can meet
     std::vector<Run> drawn, casting;
     std::vector<id<MTLResource>> vertexMemory;
     Storage objects, world;
     float sunMatrix[16];
     bool posed = false;
+    NSUInteger worldCount = 0;
     // Command buffers complete in order, so one counter covers every resource.
     uint64_t serial = 0, names = 0;
     std::shared_ptr<std::atomic<uint64_t>> finished = std::make_shared<std::atomic<uint64_t>>(0);
@@ -126,11 +146,44 @@ struct CoreRenderer {
         return tex;
     }
 
-    Pipeline pipeline(NSString *vertex, NSString *fragment, MTLPixelFormat format, NSUInteger count) {
+    // The tag a surface is compiled for. Whole tags from 0 to 63 get their own code.
+    // The rest share code that reads the tag of each object as it draws.
+    // Smoke is a kind of its own, and so is anything seen in a mirror plane. Both
+    // drop pixels, and the GPU lights every hidden layer of code that might. Solid
+    // code has no such line, so it lights only what the camera sees.
+    static constexpr int anyTag = 64, porous = 128, living = 256; // living kinds count from 1 to 4 above the rest
+    int special(const Object &o) const {
+        const float tag = o.turn[11];
+        return (tagged && tag >= 0 && tag < 64 && tag == std::floor(tag) ? int(tag) : anyTag)
+             + (o.smoke || o.finish[2] > 1.5f ? porous : 0)
+             + (o.finish[2] < -8.5f && o.finish[2] > -12.5f ? living*int(-o.finish[2]-7.5f) : 0);
+    }
+
+    id<MTLLibrary> compile(int kind = anyTag) {
+        auto options = [MTLCompileOptions new];
+        NSMutableDictionary *macros = [@{
+            @"ASHEN_RT": @((flags & Trace) != 0 ? 1 : 0), @"ASHEN_GI": @((flags & Bounce) != 0 ? 1 : 0),
+            @"ASHEN_LINEAR": @((flags & Linear) != 0 ? 1 : 0), @"ASHEN_PQ": @((flags & PQ) != 0 ? 1 : 0),
+            @"ASHEN_FILM": @((flags & Film) != 0 ? 1 : 0)
+        } mutableCopy];
+        if ((kind & 127) != anyTag) macros[@"ASHEN_TAG"] = @(kind & 127);
+        macros[@"ASHEN_SOLID"] = @(kind & porous ? 0 : 1);
+        macros[@"ASHEN_LIFE"] = @(kind/living);
+        options.preprocessorMacros = macros;
+        options.preserveInvariance = kind/living > 0;
+        NSError *error = nil;
+        id<MTLLibrary> result = [device newLibraryWithSource:shaders options:options error:&error];
+        check(result, "Could not compile Core.metal", error);
+        return result;
+    }
+
+    Pipeline pipeline(NSString *vertex, NSString *fragment, MTLPixelFormat format, NSUInteger count,
+                      int kind = anyTag) {
         auto desc = [MTLRenderPipelineDescriptor new];
-        desc.label = fragment;
-        desc.vertexFunction = [library newFunctionWithName:vertex];
-        desc.fragmentFunction = [library newFunctionWithName:fragment];
+        desc.label = kind == anyTag || !fragment ? fragment ?: vertex : [fragment stringByAppendingFormat:@" kind %d", kind];
+        id<MTLLibrary> from = kind == anyTag ? library : compile(kind);
+        desc.vertexFunction = [from newFunctionWithName:vertex];
+        desc.fragmentFunction = fragment ? [from newFunctionWithName:fragment] : nil;
         desc.colorAttachments[0].pixelFormat = format;
         if ((flags & Bounce) && format == colorFormat) {
             desc.colorAttachments[1].pixelFormat = MTLPixelFormatRGBA16Float;
@@ -143,6 +196,38 @@ struct CoreRenderer {
         Pipeline result = [device newRenderPipelineStateWithDescriptor:desc error:&error];
         check(result, "Could not create Core render pipeline", error);
         return result;
+    }
+
+    // Build what this pose needs and has not been drawn before, all at once.
+    void buildSurfaces(bool reflected) {
+        auto &built = surfaces[reflected];
+        std::vector<int> missing;
+        for (const auto &run : drawn) {
+            const int kind = run.kind | (reflected ? porous : 0);
+            if (built.try_emplace(kind).second) missing.push_back(kind);
+        }
+        std::vector<Pipeline> made(missing.size());
+        std::vector<std::string> errors(missing.size());
+        const NSUInteger count = reflected ? 1 : samples;
+        Pipeline __strong *into = made.data();
+        std::string *failed = errors.data();
+        const int *kinds = missing.data();
+        if (missing.size())
+            dispatch_apply(missing.size(), dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) {
+                try {
+                    into[i] = pipeline(@"coreGeometry", @"coreSurface", colorFormat, count, kinds[i]);
+                } catch (const std::exception &e) {
+                    failed[i] = e.what();
+                }
+            });
+        for (const auto &run : drawn)
+            if (const int life = run.kind/living; life && !hidden[reflected][life])
+                hidden[reflected][life] = pipeline(@"coreGeometry", nil, colorFormat, count, anyTag + life*living);
+        for (size_t i = 0; i < missing.size(); ++i)
+            if (made[i]) built[missing[i]] = made[i];
+            else built.erase(missing[i]);
+        for (const auto &e : errors)
+            if (!e.empty()) throw std::runtime_error(e);
     }
 
     CoreRenderer(unsigned w, unsigned h, unsigned size, unsigned count, const char *source,
@@ -160,18 +245,12 @@ struct CoreRenderer {
         queue = [device newCommandQueue];
         check(queue, "Could not create Metal queue");
         NSError *error = nil;
-        auto optionsMSL = [MTLCompileOptions new];
-        optionsMSL.preprocessorMacros = @{
-            @"ASHEN_RT": @((flags & Trace) != 0 ? 1 : 0), @"ASHEN_GI": @((flags & Bounce) != 0 ? 1 : 0),
-            @"ASHEN_LINEAR": @((flags & Linear) != 0 ? 1 : 0), @"ASHEN_PQ": @((flags & PQ) != 0 ? 1 : 0),
-            @"ASHEN_FILM": @((flags & Film) != 0 ? 1 : 0)
-        };
-        library = [device newLibraryWithSource:[NSString stringWithUTF8String:source]
-                                      options:optionsMSL error:&error];
-        check(library, "Could not compile Core.metal", error);
+        shaders = [NSString stringWithUTF8String:source];
+        library = compile();
         caster = pipeline(@"coreCaster", @"coreSlope", slopeFormat, 1);
         sky = pipeline(@"coreBackground", @"coreSky", colorFormat, samples);
-        surface = pipeline(@"coreGeometry", @"coreSurface", colorFormat, samples);
+        tagged = std::strstr(source, "tag = CORE_TAG(");
+        if (!tagged) surfaces[0][anyTag] = pipeline(@"coreGeometry", @"coreSurface", colorFormat, samples);
         pack = [device newComputePipelineStateWithFunction:[library newFunctionWithName:@"corePack"]
                                                      error:&error];
         check(pack, "Could not create RGB packing pipeline", error);
@@ -180,6 +259,9 @@ struct CoreRenderer {
         ds.depthWriteEnabled = YES;
         depthWrite = [device newDepthStencilStateWithDescriptor:ds];
         check(depthWrite, "Could not create depth state");
+        ds.depthCompareFunction = MTLCompareFunctionLessEqual;
+        depthMatch = [device newDepthStencilStateWithDescriptor:ds];
+        check(depthMatch, "Could not create depth state");
         shadow = texture(depthFormat, size, size);
         slopes = texture(slopeFormat, size, size);
         if (w != ow || h != oh) {
@@ -288,6 +370,104 @@ struct CoreRenderer {
         return key;
     }
 
+    // What the bones of a mesh at rest hold, 28 bytes for every vertex.
+    void bindMesh(Mesh *rest, const void *bind, bool surface) {
+        const NSUInteger bytes = rest->count * bindBytes;
+        rest->bind = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+        check(rest->bind, "Geometry upload failed");
+        copy(static_cast<char *>(rest->bind.contents), bind, bytes);
+        rest->facing = surface && rest->corners ? [device newBufferWithLength:rest->count*rowBytes options:MTLResourceStorageModePrivate] : nil;
+        rest->faced = false;
+        if (!bend) {
+            NSError *error = nil;
+            auto kernel = [&](NSString *name) {
+                id<MTLComputePipelineState> made = [device newComputePipelineStateWithFunction:[library newFunctionWithName:name] error:&error];
+                check(made, "Could not create the bone pipeline", error);
+                return made;
+            };
+            bend = kernel(@"coreBend"), faces = kernel(@"coreFaces"), facing = kernel(@"coreFacing");
+        }
+    }
+
+    // The same mesh in another pose. Only its bones cross to the GPU.
+    Mesh *poseMesh(Mesh *rest, const float *bones, NSUInteger count) {
+        if (!rest->bind) throw std::runtime_error("This mesh has no bones");
+        auto mesh = std::make_unique<Mesh>();
+        mesh->count = rest->count;
+        mesh->detail = rest->detail;
+        mesh->corners = rest->corners;
+        mesh->cornerOffset = rest->cornerOffset;
+        mesh->name = ++names;
+        mesh->rest = rest;
+        mesh->fresh = true;
+        mesh->boneOffset = (2*rest->count*rowBytes + 255) / 256 * 256;
+        mesh->memory = reserve(mesh->boneOffset + count*boneBytes);
+        std::memcpy(static_cast<char *>(mesh->memory.data.contents) + mesh->boneOffset, bones, count*boneBytes);
+        Mesh *key = mesh.get();
+        meshes.emplace(key, std::move(mesh));
+        return key;
+    }
+
+    void bendMeshes(Command cmd) {
+        NSUInteger most = 0;
+        for (Mesh *m : live) if (m->fresh) most = std::max<NSUInteger>(most, m->rest->facing ? m->count*rowBytes : 16);
+        if (!most) return;
+        if (!around || around.length < most) around = [device newBufferWithLength:most options:MTLResourceStorageModePrivate];
+        check(around, "Could not allocate room for bones");
+        for (Mesh *m : live) {                    // once for every mesh at rest
+            Mesh *r = m->rest;
+            if (!m->fresh || !r->facing || r->faced) continue;
+            id<MTLBlitCommandEncoder> b = [cmd blitCommandEncoder];
+            [b fillBuffer:r->facing range:NSMakeRange(0, r->facing.length) value:0];
+            [b endEncoding];
+            id<MTLComputeCommandEncoder> e = [cmd computeCommandEncoder];
+            addFaces(e, r, r->memory.data, r->facing);
+            [e endEncoding];
+            r->faced = true;
+        }
+        id<MTLComputeCommandEncoder> e = [cmd computeCommandEncoder];
+        check(e, "Could not encode bones");
+        auto run = [&](id<MTLComputePipelineState> with, NSUInteger count) {
+            [e dispatchThreads:MTLSizeMake(count, 1, 1) threadsPerThreadgroup:MTLSizeMake(with.maxTotalThreadsPerThreadgroup, 1, 1)];
+        };
+        for (Mesh *m : live) {
+            if (!m->fresh) continue;
+            const NSUInteger block = m->count*rowBytes;
+            const bool surface = m->rest->facing != nil;
+            [e setComputePipelineState:bend];
+            [e setBuffer:m->rest->memory.data offset:0 atIndex:0];
+            [e setBuffer:m->rest->memory.data offset:block atIndex:1];
+            [e setBuffer:m->rest->bind offset:0 atIndex:2];
+            [e setBuffer:m->memory.data offset:m->boneOffset atIndex:3];
+            [e setBuffer:m->memory.data offset:0 atIndex:4];
+            [e setBuffer:m->memory.data offset:block atIndex:5];
+            [e setBuffer:around offset:0 atIndex:6];
+            [e setBytes:&surface length:sizeof(surface) atIndex:7];
+            run(bend, m->count);
+            if (surface) {
+                addFaces(e, m->rest, m->memory.data, around);
+                [e setComputePipelineState:facing];
+                [e setBuffer:m->rest->bind offset:0 atIndex:0];
+                [e setBuffer:m->memory.data offset:m->boneOffset atIndex:1];
+                [e setBuffer:m->rest->facing offset:0 atIndex:2];
+                [e setBuffer:around offset:0 atIndex:3];
+                [e setBuffer:m->memory.data offset:block atIndex:4];
+                run(facing, m->count);
+            }
+            m->fresh = false;
+        }
+        [e endEncoding];
+    }
+
+    void addFaces(id<MTLComputeCommandEncoder> e, Mesh *rest, Buffer points, Buffer sum) {
+        [e setComputePipelineState:faces];
+        [e setBuffer:points offset:0 atIndex:0];
+        [e setBuffer:rest->memory.data offset:rest->cornerOffset atIndex:1];
+        [e setBuffer:sum offset:0 atIndex:2];
+        [e dispatchThreads:MTLSizeMake(rest->corners/3, 1, 1)
+            threadsPerThreadgroup:MTLSizeMake(faces.maxTotalThreadsPerThreadgroup, 1, 1)];
+    }
+
     void dropMesh(Mesh *key) {
         auto it = meshes.find(key);
         if (it == meshes.end()) return;
@@ -295,9 +475,26 @@ struct CoreRenderer {
         meshes.erase(it);
     }
 
+    enum Flags : uint8_t { Casts = 1, Untraced = 2 };
+
     // The build places each mesh itself. Rays then cross one structure in
     // world space, which is faster than entering every object they pass.
-    void buildWorld(Command cmd, Mesh *const *order, NSUInteger count) {
+    // It stands until something that rays can meet has moved.
+    void buildWorld(Command cmd, Mesh *const *order, const uint8_t *casts, NSUInteger count) {
+        std::vector<float> now;
+        now.reserve(count * 14);
+        for (NSUInteger i = 0; i < count; ++i) {
+            if (casts[i] & Untraced) continue;
+            float key[2]; const uint32_t name[2] = {uint32_t(order[i]->name), uint32_t(i)};
+            std::memcpy(key, name, sizeof(key));
+            now.insert(now.end(), key, key + 2);
+            now.insert(now.end(), pose[i].place, pose[i].place + 12);
+        }
+        const bool same = world.tree && worldCount == count && now.size() == traced.size() &&
+                          !std::memcmp(now.data(), traced.data(), now.size()*sizeof(float));
+        if (same) return;
+        traced = std::move(now);
+        worldCount = count;
         auto list = [NSMutableArray arrayWithCapacity:count];
         recycle(world);
         world = reserve(count * sizeof(MTLPackedFloat4x3), true);
@@ -312,13 +509,18 @@ struct CoreRenderer {
             shape.vertexStride = rowBytes;
             shape.triangleCount = (mesh.corners ?: mesh.count) / 3;
             if (mesh.corners) {
-                shape.indexBuffer = mesh.memory.data;
+                shape.indexBuffer = mesh.shared().memory.data;
                 shape.indexBufferOffset = mesh.cornerOffset;
                 shape.indexType = MTLIndexTypeUInt32;
             }
             shape.transformationMatrixBuffer = world.data;
             shape.transformationMatrixBufferOffset = i * sizeof(MTLPackedFloat4x3);
             shape.opaque = YES;
+            if (casts[i] & Untraced) {
+                // Keep its place in the order, with one triangle shrunk to a point.
+                shape.triangleCount = 1;
+                for (auto &column : matrix[i].columns) column = MTLPackedFloat3Make(0, 0, 0);
+            }
             [list addObject:shape];
         }
         auto desc = [MTLPrimitiveAccelerationStructureDescriptor descriptor];
@@ -357,13 +559,14 @@ struct CoreRenderer {
             const Mesh &m = end ? *closingOrder[i-count] : *order[i];
             if (end && (m.count != order[i-count]->count || m.detail != order[i-count]->detail))
                 throw std::runtime_error("A mesh changed its layout during the exposure");
-            if (!end) members[i] = 2*m.name + (casts[i] != 0);
+            if (!end) members[i] = 4*m.name + casts[i];
             const uint64_t base = m.memory.data.gpuAddress, block = m.count*rowBytes;
             o.points = base;
             o.normals = base + block;
-            o.surface = m.detail == 6 ? base + 2*block : 0;
-            o.smoke = m.detail == 1 ? base + 2*block : 0;
-            o.corners = m.corners ? base + m.cornerOffset : 0;
+            const uint64_t shared = m.shared().memory.data.gpuAddress;
+            o.surface = m.detail == 6 ? shared + 2*block : 0;
+            o.smoke = m.detail == 1 ? shared + 2*block : 0;
+            o.corners = m.corners ? shared + m.cornerOffset : 0;
             o.later = 0;
         }
         if (!closing && known && members == cast && pose.size() == count &&
@@ -379,19 +582,20 @@ struct CoreRenderer {
                 pose[i].later = objects.data.gpuAddress + (count + i)*sizeof(Object);
         std::memcpy(objects.data.contents, pose.data(), total*sizeof(Object));
         // Keep the draw order. It settles ties between coplanar surfaces.
-        auto extend = [&](std::vector<Run> &runs, NSUInteger i) {
-            if (!runs.empty() && runs.back().first + runs.back().count == i && order[i-1] == order[i])
+        auto extend = [&](std::vector<Run> &runs, NSUInteger i, int kind) {
+            if (!runs.empty() && runs.back().first + runs.back().count == i && order[i-1] == order[i]
+                && runs.back().kind == kind)
                 ++runs.back().count;
             else
-                runs.push_back({i, 1, order[i]});
+                runs.push_back({i, 1, order[i], kind});
         };
         for (NSUInteger i = 0; i < count; ++i) {
-            extend(drawn, i);
-            if (casts[i]) extend(casting, i);
+            extend(drawn, i, special(pose[i]));
+            if (casts[i] & Casts) extend(casting, i, anyTag);
         }
         for (NSUInteger i = 0; i < total; ++i) {
-            Mesh *m = i < count ? order[i] : closingOrder[i-count];
-            if (m->seen != serial) {
+            for (Mesh *m = i < count ? order[i] : closingOrder[i-count]; m; m = m->rest) {
+                if (m->seen == serial) continue;
                 m->seen = serial;
                 live.push_back(m);
                 vertexMemory.push_back(m->memory.data);
@@ -400,18 +604,32 @@ struct CoreRenderer {
         return true;
     }
 
-    void drawRuns(Encoder e, const std::vector<Run> &runs, MTLRenderStages stages) {
+    void drawRuns(Encoder e, const std::vector<Run> &runs, MTLRenderStages stages,
+                  const std::unordered_map<int, Pipeline> *byKind = nullptr, int add = 0) {
         [e useResources:vertexMemory.data() count:vertexMemory.size() usage:MTLResourceUsageRead stages:stages];
         [e setVertexBuffer:objects.data offset:0 atIndex:0];
-        for (const auto &run : runs) {
+        Pipeline current = nil;
+        const auto send = [&](const Run &run, Pipeline with) {
             const Mesh &m = *run.mesh;
+            if (with && with != current) [e setRenderPipelineState:current = with];
             if (m.corners)
                 [e drawIndexedPrimitives:MTLPrimitiveTypeTriangle indexCount:m.corners indexType:MTLIndexTypeUInt32
-                    indexBuffer:m.memory.data indexBufferOffset:m.cornerOffset
+                    indexBuffer:m.shared().memory.data indexBufferOffset:m.cornerOffset
                     instanceCount:run.count baseVertex:0 baseInstance:run.first];
             else
                 [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:m.count
                     instanceCount:run.count baseInstance:run.first];
+        };
+        // A person is so many small triangles, and hair so many layers, that the
+        // GPU runs out of room to sort them and lights what nobody sees. So their
+        // depth goes first, and only what matches it is lit.
+        bool alive = false;
+        if (byKind)
+            for (const auto &run : runs)
+                if (const int life = run.kind/living) send(run, hidden[add != 0].at(life)), alive = true;
+        for (const auto &run : runs) {
+            if (alive) [e setDepthStencilState:run.kind/living ? depthMatch : depthWrite];
+            send(run, byKind ? byKind->at(run.kind | add) : nil);
         }
     }
 
@@ -441,6 +659,7 @@ struct CoreRenderer {
     }
 
     void drawView(Command cmd, const float *view, bool reflected) {
+        buildSurfaces(reflected);
         Encoder e = reflected ? begin(cmd, mirror, mirrorDepth, nil, false) :
                     begin(cmd, samples > 1 ? msaa : color, depth, msaa ? color : nil, false);
         e.label = reflected ? @"Core reflected view" : @"Core camera";
@@ -449,7 +668,6 @@ struct CoreRenderer {
         [e drawPrimitives:MTLPrimitiveTypeTriangle vertexStart:0 vertexCount:3];
         if (!drawn.empty()) {
             [e setDepthStencilState:depthWrite];
-            [e setRenderPipelineState:reflected ? mirrorSurface : surface];
             if (flags & Trace) {
                 [e setFragmentAccelerationStructure:world.tree atBufferIndex:2];
                 [e setFragmentBuffer:objects.data offset:0 atIndex:3];
@@ -459,7 +677,8 @@ struct CoreRenderer {
             [e setFragmentTexture:shadow atIndex:0];
             [e setFragmentTexture:slopes atIndex:1];
             [e setFragmentTexture:(!reflected && mirror) ? mirror : dummy atIndex:2];
-            drawRuns(e, drawn, flags & Trace ? MTLRenderStageVertex | MTLRenderStageFragment : MTLRenderStageVertex);
+            drawRuns(e, drawn, flags & Trace ? MTLRenderStageVertex | MTLRenderStageFragment : MTLRenderStageVertex,
+                     &surfaces[reflected], reflected ? porous : 0);
         }
         [e endEncoding];
     }
@@ -516,7 +735,8 @@ struct CoreRenderer {
         if (count) for (Mesh *m : live) m->memory.lastUse = serial;
         Command cmd = [queue commandBuffer];
         check(cmd, "No Metal command buffer");
-        if (trace && moved) buildWorld(cmd, order, count);
+        if (moved && count) bendMeshes(cmd);
+        if (trace && moved) buildWorld(cmd, order, casts, count);
         objects.lastUse = world.lastUse = serial;
         if (relit) {
             std::memcpy(sunMatrix, view + 32, sizeof(sunMatrix));
@@ -537,7 +757,6 @@ struct CoreRenderer {
                 const NSUInteger shrink = flags & Accumulate ? 1 : 2;
                 NSUInteger mw = MAX(1ul, width / shrink), mh = MAX(1ul, height / shrink);
                 mirrorSky = samples == 1 ? sky : pipeline(@"coreBackground", @"coreSky", colorFormat, 1);
-                mirrorSurface = samples == 1 ? surface : pipeline(@"coreGeometry", @"coreSurface", colorFormat, 1);
                 mirrorDepth = texture(depthFormat, mw, mh, 1, true);
                 mirror = texture(colorFormat, mw, mh);
             }
@@ -646,6 +865,29 @@ extern "C" void *ashen_mesh_create(void *handle, const float *points, const floa
     @autoreleasepool {
         try {
             return static_cast<CoreRenderer *>(handle)->addMesh(points, normals, extra, corners, detail, count, indices);
+        } catch (const std::exception &e) {
+            std::snprintf(error, length, "%s", e.what());
+            return nullptr;
+        }
+    }
+}
+
+extern "C" int ashen_mesh_bind(void *handle, void *rest, const void *bind, int surface, char *error, size_t length) {
+    @autoreleasepool {
+        try {
+            static_cast<CoreRenderer *>(handle)->bindMesh(static_cast<Mesh *>(rest), bind, surface);
+            return 0;
+        } catch (const std::exception &e) {
+            std::snprintf(error, length, "%s", e.what());
+            return -1;
+        }
+    }
+}
+
+extern "C" void *ashen_mesh_pose(void *handle, void *rest, const float *bones, size_t count, char *error, size_t length) {
+    @autoreleasepool {
+        try {
+            return static_cast<CoreRenderer *>(handle)->poseMesh(static_cast<Mesh *>(rest), bones, count);
         } catch (const std::exception &e) {
             std::snprintf(error, length, "%s", e.what());
             return nullptr;

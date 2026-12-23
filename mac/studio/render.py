@@ -207,7 +207,7 @@ def render(shot, action, args, revision, *, renderer_type=Renderer, writer=strea
                 _,lo,hi = shot.interval(t)
             # Many samples of smooth motion: two poses go up, the GPU makes the rest.
             # Motion a line cannot follow takes a pose per sample, as does a changing cast.
-            if total>8 and interval and plan["lighting"]=="raster" and not plan.get("aperture") and hasattr(renderer,"sweep"):
+            if total>8 and interval and plan["lighting"]=="raster" and hasattr(renderer,"sweep"):
                 near, far = max(lo,t-interval/2), min(hi,t+interval/2)
                 ends = [pose_at(near), pose_at(near+.4*(far-near)), pose_at(far)]
                 try:

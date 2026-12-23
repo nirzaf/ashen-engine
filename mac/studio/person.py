@@ -1,6 +1,6 @@
 """A parametric adult figure with continuous time, planted steps and two-link limbs."""
 from math import sin, cos, pi, sqrt
-from functools import lru_cache
+from functools import lru_cache, partial
 
 import numpy as np
 from ashen_core import Mesh
@@ -10,6 +10,7 @@ from .portrait import portrait
 from .locomotion import cycle_seconds, plan_route
 from .grasp import grip_center, reach as reach_handle, wrap_angles
 from . import movement
+from .anatomy import neck as shaped_neck
 
 
 def hinge(a, b, pole, upper, lower):
@@ -188,10 +189,38 @@ def soft_min(a, b, width):
     return min(a,b)-max(0.,width-abs(a-b))**2/(4*width)
 
 
+def rides(joint):
+    """The part of the body a joint turns with."""
+    if joint in ("head","eyes"):
+        return "head"
+    if joint == "chest" or joint.endswith("_shoulder"):
+        return "chest"
+    if joint == "pelvis" or joint.endswith("_hip"):
+        return "pelvis"
+    side,_,part = joint.partition("_")
+    if side in ("left","right") and (part in ("wrist","palm","grip_center") or part.endswith("_tip")):
+        return side+"_hand"
+
+
+def attach(instance, joint, offset=(0,0,0), rot=(0,0,0)):
+    """Where to add a prop so that it moves and turns with a joint: `s.add(shape, color, **hero.at("head", (0,0,.15)))`.
+    The offset is in metres and both follow the body part. +X is the character's left, -Y is ahead, +Z is up."""
+    part = rides(joint) if joint in instance.joints else None
+    if part is None:
+        raise ValueError(f"Attach to one of {', '.join(sorted(k for k in instance.joints if rides(k)))}")
+    frame = instance.frames[part]
+    m = frame @ rotate(*rot)
+    angles = np.degrees([np.arctan2(m[2,1],m[2,2]),-np.arcsin(np.clip(m[2,0],-1,1)),np.arctan2(m[1,0],m[0,0])])
+    return dict(pos=instance.joints[joint]+frame@np.asarray(offset,float),rot=tuple(float(a) for a in angles))
+
+
 def rig(instance):
     """Expose the posed world-space joints to Python shots and data inspection."""
     instance.joints = {key: instance.transform @ point + instance.position
                        for key, point in instance.mesh.joints.items()}
+    turned = {key: instance.transform @ frame for key, frame in instance.mesh.frames.items()}
+    instance.frames = {key: frame/np.linalg.norm(frame,axis=0) for key, frame in turned.items()}
+    instance.at = partial(attach,instance)
     instance.contacts = instance.mesh.contacts
     instance.gait = instance.mesh.gait
     instance.balance = dict(instance.mesh.balance)
@@ -208,10 +237,10 @@ def rig(instance):
 
 
 @lru_cache(maxsize=24)
-def figure_triangles(cut, coat=False, locks=False, pack=False):
+def figure_triangles(cut, coat=False, locks=False, pack=False, tailored=False):
     # Cache the topology of the selected clothing, hair and gear.
     mesh = Person({}, "#ffffff").build(0, {"cut":cut, "coat":coat, "locks":locks,
-                                           "load_kg":int(pack)})
+                                           "load_kg":int(pack), "tailored":tailored})
     return triangle_count(mesh)
 
 
@@ -270,7 +299,9 @@ class Person:
             stand_z = 946+leg_delta-39*pose.activity+28*pose.lift
             pelvis = np.array([51*weight,385*leg_scale*seated,
                                stand_z*(1-seated)+(pose.move.seat+115)*seated])
-        hip_rot = rotate(0, -2.4*weight, -turn)
+        twist = get("twist",0)
+        tailored = get("tailored",False)
+        hip_rot = rotate(0, -2.4*weight, twist*.34-turn)
         origin = np.array([0.,-travel,0.])
         facing = np.eye(3)
         if pose:
@@ -322,14 +353,18 @@ class Person:
         torso = (464-leg_delta)/464
         chest = pelvis + [-12*weight, -lean*7.1*torso, (464-leg_delta)*cos(np.radians(lean))+3*breath]
         chest[:2] += .82*displacement
-        chest_rot = rotate(lean-.10*displacement[1], 1.7*weight+.10*displacement[0], turn)
+        chest_rot = rotate(lean-.10*displacement[1], 1.7*weight+.10*displacement[0], turn+twist)
         # Pelvis and a shaped long-sleeved jacket with a raised collar.
         s.oval(pelvis+[0,9,-9], ((157+7*seated)*hips,(112+6*seated)*build,106), pants, FABRIC, hip_rot, 32)
+        upper = [(-20,199*shoulder,106,0),(9,184*shoulder,90,0),
+                   (31,113,69,0),(49,72,64,0),(52,67,63,0),(87,67,63,0),(89,55,55,0)]
+        if tailored:
+            upper = [(-24,193*shoulder,101,1),(2,176*shoulder,86,4),(24,126,75,6),
+                     (42,87,67,7),(52,69,63,5),(73,63,60,0),(75,55,53,0)]
         z, w, d, dy = profile([(-471,174*hips,128,5),(-462,180*hips,136,6),
                    (-447,180*hips,136,6),(-392,162*hips,118,1),(-317,139,103,0),
                    (-266,139,105,-1),(-196,156,120,-7),(-111,177*shoulder,130,-11),
-                   (-65,187*shoulder,120,-9),(-20,199*shoulder,106,0),(9,184*shoulder,90,0),
-                   (31,113,69,0),(49,72,64,0),(52,67,63,0),(87,67,63,0),(89,55,55,0)], 3)
+                   (-65,187*shoulder,120,-9),*upper], 3)
         a = np.linspace(-pi, pi, 65)
         k = z[:,None]
         pleat = np.sin(.082*k+5*np.sin(2*a))*np.exp(-((k+380)/92)**2)*2.9
@@ -383,6 +418,7 @@ class Person:
             s.tube(edge, np.full(len(edge), 3), cloth*.6, LEATHER, 8, (0,0,1))
 
         joints = {"pelvis":pelvis, "chest":chest}
+        frames = {}
         if load:
             joints["pack"] = movement.pack(s,chest,chest_rot,cloth,build,load)
         knees = []
@@ -403,7 +439,7 @@ class Person:
             limb(s,hip,knee,ankle,np.column_stack((k,w*hips**.55*volume,h*build**.6*volume)),pants,FABRIC,
                  seat=pose.move.seat if seated else None)
             s.place(shoe(get("shoes","#382827")), ankle-foot_rotation @ [0,0,80], foot_rotation)
-            arm = chest + chest_rot @ [side*177*shoulder*(.78+.22*build+.055*muscle),0,-35]+shifts[label]
+            arm = chest + chest_rot @ [side*177*shoulder*(.78+.22*build+.055*muscle),0,-62 if tailored else -35]+shifts[label]
             # Contralateral arm swing with a little phase lag at the wrist.
             swing_arm = side*(42 if run else 20)*cos(theta-.45)*get("stride",1) if moving else 1.5*breath
             if pose:
@@ -456,12 +492,15 @@ class Person:
             sleeve = [(-.19,1,1),(-.16,37,41),(-.10,57,62),(-.03,68,74),(.19,70,74),(.46,65,65),
                       (.8,56,58),(.96,55,55),(1.04,55,56),(1.24,56,57),(1.56,49,49),
                       (1.84,40,40),(1.87,42,42),(1.98,41,41),(2,32,32)]
+            if tailored:
+                sleeve[:7] = [(-.19,1,1),(-.165,20,28),(-.11,37,49),(-.03,50,61),(.19,58,65),(.46,57,60),(.8,53,55)]
             k,w,h = np.array(sleeve).T
             size = build**.5*(1+muscle*(.31*np.exp(-((k-.38)/.44)**2)+.19*np.exp(-((k-1.28)/.28)**2)))
             limb(s,arm,elbow,wrist,np.column_stack((k,w*size,h*size)),cloth,FABRIC,
                  guide=(1,.17,.08) if target is not None else (1,0,0))
             palm,tips = hand(side,skin,digits,hold.curl if hold else 0.,hold.reach if hold else 0.)
             s.place(palm, wrist, hand_rot)
+            frames[label+"_hand"] = hand_rot
             joints.update({label+"_"+k:wrist+hand_rot@v for k,v in tips.items()})
             for key, value in zip(("hip","knee","ankle","shoulder","elbow","wrist"),
                                   (hip,knee,ankle,arm,elbow,wrist)):
@@ -472,16 +511,19 @@ class Person:
                                                     time,air,lag,build,hips,muscle)
             clearance += hits
         neck = chest + chest_rot @ [0, 0, 19]
-        head = chest + [-6*weight, -26-lean*3, 220-lean-bob*(11 if run else 6)]
-        s.tube([neck, neck+[0,0,70], head+[0,8,-69], head+[0,4,-20]],
-               [(57,56),(51,52),(47,49),(48,50)], pigment(skin), SKIN, 32)
+        head = chest + rotate(z=twist) @ [-6*weight, -26-lean*3, 220-lean-bob*(11 if run else 6)-5*tailored]
+        if not tailored:
+            s.tube([neck, neck+[0,0,70], head+[0,8,-69], head+[0,4,-20]],
+                   [(57,56),(51,52),(47,49),(48,50)], pigment(skin), SKIN, 32)
         face, skull = portrait(self.seed, get("jaw",0), style, skin, hair, eyes, get("cut","swept"))
         look = get("look", 0) + .9*sin(time*1.72)+turn*.15
         nod = get("nod",0) + .85*breath + bob*.52
         if pose:
             look += pose.lead
             nod -= 10*sin(pi*seated)
-        rot = rotate(-nod, 1.25*weight, look)*(1+style*.2)
+        rot = rotate(z=twist) @ rotate(-nod, 1.25*weight, look)*(1+style*.2)
+        if tailored:
+            shaped_neck(s,chest,chest_rot,head,rot,look-turn,skin)
         s.place(skull, head, rot)
         if locks:
             joints["hair_tip"],hits = movement.locks(s,head,rot,chest,pigment(hair),locks,time,
@@ -501,10 +543,12 @@ class Person:
             return np.array([.064*sin(2.32*i),.028*sin(3.97*i+.4)])
         gaze = get("gaze",fixation(hold)*(1-slide)+fixation(hold+1)*slide)
         mouth = face.expression(features,blink,gaze,get("smile",.16),get("brow",0),
-                                get("smirk",0),get("mouth"),get("speech"),time)
+                                get("smirk",0),get("mouth"),get("speech"),time,
+                                (get("brow_right",0),get("brow_left",0)))
         s.place(features, head, rot)
         p, n, surface, corners = s.shared()
         joints.update(head=head, eyes=head+rot @ [0,-78,0])
+        frames.update(head=rot, chest=chest_rot, pelvis=hip_rot)
         balance = {}
         if active:
             balance = movement.balance(joints,mass,load,displacement,contacts,scale,height)
@@ -513,9 +557,11 @@ class Person:
         if pose:
             p,n = p@facing.T,n@facing.T
             joints = {key:facing@point for key,point in joints.items()}
+            frames = {key:facing@frame for key,frame in frames.items()}
         p += origin
         mesh = Figure(p*height,n,surface,corners)
         mesh.joints = {name:(point+origin)*height for name, point in joints.items()}
+        mesh.frames = frames
         mesh.contacts = contacts
         mesh.balance = balance
         mesh.holds = holds or {}

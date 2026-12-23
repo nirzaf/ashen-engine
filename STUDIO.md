@@ -17,7 +17,7 @@ printf '%s\n' '{"action":"preview","scene":"start"}' | ./run.sh agent call
 
 For [a scored camera move](examples/lake.request.json), run `./run.sh agent call < examples/lake.request.json`. This request includes a small patch to the built-in scene, a Film render and a chime at 1.6 seconds. A movie with audio needs FFmpeg.
 
-- Pick any of the [13 tools](#all-13-tools). Drop the `ashen_` prefix for `action` and put the arguments beside it. Use `dry_run: true` on a render to inspect cost before exporting.
+- Pick any of the [15 tools](#all-15-tools). Drop the `ashen_` prefix for `action` and put the arguments beside it. Use `dry_run: true` on a render to inspect cost before exporting.
 - Request size is limited to 1 MiB. As with MCP, pass a scene object, built-in name or saved revision. For local paths, audio clips or Python, use the ordinary CLI.
 - Exit 0 means success. Open `file` for media and `receipt` for full settings. Reuse `revision` for scene edits and `take` for rescoring a movie. An error returns exit 1 and JSON with `error`, `path` and `message` from the agent command. Launcher failures during installation can occur before JSON is available.
 
@@ -114,7 +114,7 @@ Explicit flags override the preset. Adding any of the six Film controls to anoth
 
 The native renderer requires macOS 13 or later. MetalFX spatial scaling also requires a compatible GPU. Ray modes require Metal ray tracing in render passes. The hardware HEVC probe checks availability at 1080p. The final profile and size must also be supported. The engine reports an error when a requested mode is unavailable. Check `suggested_render` from the capability report for alternatives.
 
-For fast motion ask for more samples with `--subframes 24`. Above 8, in raster light with a closed lens, the scene is posed only at the start and end of the shutter and the GPU blends the samples in between. 32 samples then take a similar time to prepare as three. Each frame is checked against a pose in between. Fast spins, and objects that appear, leave or change geometry within one exposure, use a pose per sample as before. Film renders reflections in water at full size.
+For fast motion ask for more samples with `--subframes 24`. Above 8, in raster light and with the lens open or closed, the scene is posed only at the start and end of the shutter and the GPU blends the samples in between. 32 samples then take a similar time to prepare as three. Each frame is checked against a pose in between. Fast spins, and objects that appear, leave or change geometry within one exposure, use a pose per sample as before. Film renders reflections in water at full size.
 
 ### What the renderer computes
 
@@ -160,13 +160,16 @@ Compute motion from time so a single preview matches the same instant in a film.
 | `s.light(direction,power,color,ambient,fog,horizon,zenith,clouds,stars)` | Direction points toward the sun. Linear sun color, sky RGB, clouds and stars from 0 to 1. Use keyword arguments to change individual settings. |
 | `s.add(shape,color,pos,scale,rot)` | Supply a Core Mesh or a shape name. Color is hex. Scale is scalar or XYZ. Rotate about X then Y then Z. Returns the Core instance. |
 | `s.person(motion="walk", name="hero")` | Add a procedural adult character. [Character controls and movement](CHARACTERS.md) |
+| `s.bring(figure,pos,do="wave")` | Add a figure [brought in from a picture](PICTURES.md) by its name. Takes the same `do`, `pose`, `life` and `lit` as a JSON scene, with `heading` in degrees and `scale`. |
+| `s.sculpt(name,pos,do="walk")` | Add a [sculpture](SCULPTING.md) by its name, or straight from a dictionary of parts. Takes `do`, `pose`, `life`, `heading` and `scale` like `s.bring`. |
 | `s.mesh(vertices,faces,color,...)` | Indexed triangles with zero-based indices. Use [Core constructors](Ashen%20Core/API.md#constructors-and-limits) for custom smooth normals, revolved profiles, prisms and other reusable meshes. |
 | `s.swarm(shape,positions,rotation,scale,color,emission=...)` | Draw one mesh thousands of times from NumPy arrays. Positions are N×3. Rotation can be N×3×3 (see `studio.swarm.turns`). Scale, color and emission can vary per copy, colors are then linear RGB. Copies with `shadow=False` are skipped when they are outside the frame. Python only. |
+| `s.lamp(pos,color,power,radius,to=None)` | Light the scene from a glowing ball, or from a tube that ends at `to`. Up to 16 per frame, positions and radius in metres. A larger radius gives softer shadows. Choose `--lighting reflections` or `gi` for shadows and bounced light. Add the bulb itself with `s.add` and `traced=False`, so it does not block its own light. JSON scenes use [`lamps`](#lamps). |
 | `s.water(z=0,size=120)` | Add a reflective horizontal surface. Use one height per shot. |
 | `SOUNDTRACK` | Optional preset name or [mix dictionary](SOUND.md). For example, `SOUNDTRACK = "astra"`. |
 | `score(t)` | Optional NumPy function receiving a vector of absolute sample times at 48 kHz in blocks of up to one second. Return mono or N×2 stereo in −1 to 1. FFmpeg on PATH adds AAC while copying the native video stream. |
 
-Shapes include `sphere` and `ring` of radius 1, a unit `box` and `cylinder` rising from zero, a two-metre `terrain` or `city` tile, and ballistic `sparks`. Set `tube` on rings, `count` on cities or sparks, and `seed` on procedural shapes. Material options include `metallic`, `roughness`, `grain`, `reflection`, `emission` and `shadow`. Give subjects a `name` for inspection and a numeric `tag` to distinguish surfaces in Metal.
+Shapes include `sphere` and `ring` of radius 1, a unit `box` and `cylinder` that stand on their position, a two-metre `terrain` or `city` tile, and ballistic `sparks`. Set `tube` on rings, `count` on cities or sparks, and `seed` on procedural shapes. Material options include `metallic`, `roughness`, `grain`, `reflection`, `emission` and `shadow`. Pass `traced=False` to keep an object out of reflections, bounced light and traced shadows. Traced geometry that stands still is prepared once, so leaving out small moving parts saves time on every frame. Give subjects a `name` for inspection and a numeric `tag` to distinguish surfaces in Metal.
 
 ### Swarms and cloth
 
@@ -180,14 +183,62 @@ Shapes include `sphere` and `ring` of radius 1, a unit `box` and `cylinder` risi
 
 ### Custom Metal
 
-All four module-level strings are optional. They compile once per renderer. Keep scene-specific code in the shot file. See [First Light](examples/observatory.py) for a moving camera, custom geometry, four shader hooks and music.
+All six module-level strings are optional. Keep scene-specific code in the shot file. See [First Light](examples/observatory.py) for a moving camera, custom geometry, shader hooks and music, or [Meadow](examples/meadow.py) for wind in `MOVE`.
 
 | String | Available inputs and output |
 | --- | --- |
 | `COMMON` | Shared Metal Shading Language helpers. `coreGrain(float3)` and `studioHash(float3)` are available. |
 | `SKY` | Write `sky` using the world-space `ray` and time `t`. |
-| `SURFACE` | Write `rgb` after lighting and reflections. Use world position `p`, normal `n`, direction to camera `v`, `light`, `tag` and `t`. `in.local` is the position in the mesh's own coordinates, for detail that moves with an object. It runs in the raster mirror pass. Traced secondary hits use Core materials. |
-| `POST` | Write `color` in the final Metal pass with top-left `uv`, pixel `xy`, `t` and read-only `image`. Clamp neighboring coordinates. Enhanced modes supply linear light in `image` and display-encoded values in `color`. HDR values may exceed one before PQ conversion. |
+| `MOVE` | Bend or shift a mesh on the GPU before it is drawn. Change `at` in world space, and `normal`, `albedo` or `emission` if needed. Read `local` (the mesh's own coordinates), `tag`, `t` and `view`. It runs for each vertex and each motion sample. Shadows, traced rays and off-frame culling of swarms use the unmoved mesh. |
+| `MATERIAL` | Change a surface before light falls on it: `base` (linear color), `n`, `roughness`, `metalness` and `emission`. Set `clear` from 0 to 1 to let that share of the light behind come through. Set `unlit = true` to show `base` as it is and trace nothing, which suits glows, screens and holograms. Read `p`, `v`, `in.local`, `tag` and `t`. Traced secondary hits use the material passed to `s.add`. |
+| `SURFACE` | Write `rgb` after lighting and reflections. Use world position `p`, normal `n`, direction to camera `v`, `light`, `tag` and `t`. `in.local` is the position in the mesh's own coordinates, for detail that moves with an object. Set `clear` here too when it depends on the light. Set `mark` from 0 to 1 to hand `POST` a clean mask of the surface. It runs in the raster mirror pass. Traced secondary hits use Core materials. |
+| `POST` | Write `color` in the final Metal pass with top-left `uv`, pixel `xy`, `t` and read-only `image`. `mark` holds the mask written in `SURFACE`, and `1.f-image.read(at).a` reads it at a neighbor. Clamp neighboring coordinates. Enhanced modes supply linear light in `image` and display-encoded values in `color`. HDR values may exceed one before PQ conversion. |
+
+Give each kind of surface a whole-number `tag` from 0 to 63 and branch on it, as in `if (tag == 1.f)`. On the Mac `MOVE`, `MATERIAL` and `SURFACE` compile once for every tag in the picture, and each copy keeps only its own branches. A costly surface then slows only the objects that wear it. In a test shader with a heavy effect in eleven branches, a 1280 × 720 sample went from 108 to 13 ms on the M5 Max. Other tag values work and share one copy with every branch in it. The first frame of a new shader takes up to about a second longer while the copies compile.
+
+`clear` drops whole samples in a fixed pattern, so it needs many of them to look smooth. Use `--subframes 24` with `--quality film`. This shot stands a see-through figure in lamplight.
+
+```python
+DURATION = 4
+
+def build(s, t):
+    s.camera((3.4, -5.2, 1.7), (0, 0, .95), 30)
+    s.light((-.5, -.4, .7), power=0, ambient=.05, horizon=(.03,.03,.04), zenith=(.02,.02,.03))
+    s.add("box", "#6b6258", (0, 0, -.1), (9, 9, .2), roughness=.7)
+    s.add("box", "#8a5a3a", (-1.2, 1.1, .5), (.8, .8, 1), (0, 0, 20))
+    s.add("sphere", "#ffd9a8", (-1.6, -.5, 1.9), .06, emission=14, traced=False, shadow=False)
+    s.lamp((-1.6, -.5, 1.9), "#ffc58a", 5, .06)
+    s.add("sphere", "#49a8ff", (.4, 0, .9), .8, tag=1, traced=False, shadow=False)
+
+MATERIAL = """
+if (tag == 1.f) {
+    unlit = true;
+    float rim = pow(1.f-abs(dot(n, v)), 2.f); // abs treats the far side like the near one
+    base = float3(.05,.35,1.f)*(.35f+1.6f*rim);
+    clear = .75f*(1.f-rim);
+}
+"""
+SURFACE = "if (tag == 1.f) mark = 1.f;"
+```
+
+### Lamps
+
+A JSON scene lists its lamps by name beside `light`. `position` is required. Animate them with tracks such as `lamps.desk.power`.
+
+```json
+"lamps": {
+  "desk": {"position": [-1.6, -0.5, 1.9], "color": "#ffc58a", "power": 5, "radius": 0.06},
+  "strip": {"position": [-1, 2, 2.2], "to": [1, 2, 2.2], "color": "#a8d8ff", "power": 3}
+}
+```
+
+Every ray-lit frame casts soft shadows from each lamp. With more than eight samples per frame each sample tests one lamp, picked by how much light it gives, so nine lamps cost about as much as one.
+
+[Meadow](examples/meadow.py) plants 60,000 still blades once and lets `MOVE` blow them about. Its six seconds render in 15 seconds at 1080p60 on the M5 Max, with 24 motion samples per frame and an open lens.
+
+```sh
+./run.sh shot examples/meadow.py render --quality film --aperture 16 --subframes 24 --size full --fps 60
+```
 
 ## Data edits and agent tools
 
@@ -255,11 +306,11 @@ For setup alone, call `ashen_capabilities` with `{}` and `ashen_preview` with `{
 | `ashen_render` | `{"scene":"halo","quality":"cinema","dry_run":true}` | On a compatible Mac, expect 180 frames of 1080p60 HEVC HDR. |
 | `ashen_render` | `{"scene":"halo","quality":"cinema"}` | Use `file` and `receipt` to inspect the finished movie. |
 
-The example assumes Cinema support. Apply any required lighting and scale overrides to every draw and the codec only to the render. For an edit, pass `patch` as a JSON object and substitute the returned revision for `halo` on the next call. MCP accepts a scene object, built-in name or revision. File paths, Python scripts, custom Metal and soundtrack code stay on the CLI.
+The example assumes Cinema support. Apply any required lighting and scale overrides to every draw and the codec only to the render. For an edit, pass `patch` as a JSON object and substitute the returned revision for `halo` on the next call. MCP accepts a scene object, built-in name or revision. `ashen_bring` also reads a local picture by its path. Other file paths, Python scripts, custom Metal and soundtrack code stay on the CLI.
 
 Check `isError` and parse JSON in `content[0].text`. Use `path` and `message` to repair a bad argument. Previews and boards also return a JPEG thumbnail. Movies and receipts stay on the rendering Mac. A client without file access can report the returned path and render metadata. It cannot verify the movie from the path alone.
 
-### All 13 tools
+### All 15 tools
 
 The CLI column follows `./run.sh agent`. Replace `SCENE` with a built-in name, revision or local JSON path.
 
@@ -271,6 +322,8 @@ The CLI column follows `./run.sh agent`. Replace `SCENE` with a built-in name, r
 | `ashen_read` | `read SCENE` | Scene document |
 | `ashen_validate` | `validate SCENE` | Semantic checks, triangle count and duration |
 | `ashen_edit` | `edit SCENE --patch @changes.json` | Saved revision and JSON path |
+| `ashen_bring` | `bring PICTURE` | A picture turned into a [solid figure that moves](PICTURES.md). Repeat with `next` until `ready`. |
+| `ashen_sculpt` | `sculpt NAME` | A person, creature or thing [sculpted from plain strokes](SCULPTING.md). Send `set` until it looks right and `move` to see it walk, wave or fly. |
 | `ashen_inspect` | `inspect SCENE --at 1` | Projected bounds without drawing |
 | `ashen_frame` | `frame SCENE --subject orb` | Static camera on an object. For a [character](CHARACTERS.md#frame-a-portrait), use `hero.head`, `hero.chest`, `hero.left_hand` or `hero.right_hand`. |
 | `ashen_preview` | `preview SCENE --at 1` | One PNG and framing summary |

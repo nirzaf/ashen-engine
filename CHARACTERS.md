@@ -25,7 +25,7 @@ For [MCP](STUDIO.md#connecting-an-mcp-client), call `ashen_preview` with
 {"scene":"person","at":1,"size":"hd","patch":{"objects":{"hero":{"person":{"smile":0.7}}}}}
 ```
 
-Use `ashen_read` to recover the editable scene, `ashen_schema` for the fields and `ashen_inspect` for pose data. The same 13 tools handle characters and ordinary scenes.
+Use `ashen_read` to recover the editable scene, `ashen_schema` for the fields and `ashen_inspect` for pose data. The same 15 tools handle characters and ordinary scenes.
 
 ### Frame a portrait
 
@@ -76,7 +76,9 @@ The figure starts at ground height and faces −Y. A 90° heading turns it towar
 | `skin`, `hair`, `eyes`, `trousers`, `shoes` | Six-digit hex colors with a leading #. Use `cut` for `swept`, `bun` or `none`. |
 | `look`, `nod` | Head turn −85° to 85° and pitch −40° to 40°. Positive values turn toward the character's left and tilt up. |
 | `gaze`, `blink` | Pair of horizontal and vertical iris offsets from −0.65 to 0.65. Positive moves toward local +X and up. Blink 0 opens, 1 closes. Omit either control to keep its automatic motion. |
-| `smile`, `brow` | −1 to 1. Raise mouth corners or brows with positive values. |
+| `smile`, `brow` | −1 to 1. Raise mouth corners or brows with positive values. `brow_left` and `brow_right` move one brow alone and add to `brow`. |
+| `twist` | Turn the shoulders −60° to 60° over planted feet. The hips follow by a third. Turning the whole object instead slides the feet. |
+| `tailored` | Sloped shoulders, a low collar and a shaped neck. |
 | `left_wrist`, `right_wrist` | XYZ offsets from the respective shoulder in local metres at nominal height. Each axis accepts −1 to 1. Reach clamps to 0.075–0.569 m before overall height scaling. Omit for the normal arm swing. |
 | `left_grip`, `right_grip` | Keyframe each hand from 0 (open) to 1 (curled). Fingers bend at three joints and the thumb folds in. Defaults are 0.21 for idle or walk and 0.64 for run. |
 | `left_fingers`, `right_fingers` | Five curls from 0 to 1 in thumb, index, middle, ring, little order. A list overrides that side's grip. Try `[0.7,0,0.82,0.89,0.95]` for a pointing hand. |
@@ -173,8 +175,8 @@ This example keeps the existing walk timing. The character opens the right hand 
 - At default settings, a walk travels 1.16 m in 1.04 s and a run travels 1.82 m in 0.72 s. Multiply distance by `height / 1.75 × leg_length × stride` and divide the period by `tempo`. Adding another translation track adds to the travel. For a tracking camera, follow the pelvis or adjust the camera keys when changing speed.
 - Continuous walks and runs report `framing.hero.gait` or Python `hero.gait`. Read `cycle_seconds` and `travel_m` before extra object transforms. For a timed footstep, start at `first_left_s` or `first_right_s` and repeat every cycle within the film. An idle figure reports only its motion. For a JSON render, [add footsteps automatically](SOUND.md#follow-a-character).
 - Use `left_heel`, `left_toe`, `left_sole` and their right-side equivalents to check level ground. The sole marker follows the lowest point on the curved shoe, so it moves from heel to toe as the shoe rolls. During flat stance a planted shoe should stay put. Both feet can leave the ground in a run.
-- `joints` includes `eyes` (one aim point), `head`, `chest`, `pelvis` and left and right `shoulder`, `elbow`, `wrist`, `hip`, `knee` and `ankle`, for example `left_wrist`. Use the wrist to attach a prop or the eyes to frame a close-up. A camera locked to eye height will inherit the bounce of each step.
-- Keyframe `look`, `nod`, `gaze`, `blink`, `smile`, `brow`, either wrist or either grip. A smile lifts the cheeks and narrows the eyes. The eyelids follow vertical gaze. Put tracks at the scene root. The example walk already animates `look`, so change its track to redirect the face. Try the eyes leading the head by a few frames.
+- `joints` includes `eyes` (one aim point), `head`, `chest`, `pelvis` and left and right `shoulder`, `elbow`, `wrist`, `hip`, `knee` and `ankle`, for example `left_wrist`. Use the eyes to frame a close-up. In Python `s.add("sphere", "#cc3333", scale=.05, **hero.at("head", (0, 0, .15)))` fixes a prop to a joint, so it moves and turns with it. The offset is in metres along the body part. A camera locked to eye height will inherit the bounce of each step.
+- Keyframe `look`, `nod`, `gaze`, `blink`, `smile`, `brow`, either wrist or either grip. A smile lifts the cheeks and narrows the eyes. The eyelids follow vertical gaze. A quick glance takes about 0.3 s and a turn of the head past 45° closer to 0.8 s, so give wide turns time or start them with `twist`. Put tracks at the scene root. The example walk already animates `look`, so change its track to redirect the face. Try the eyes leading the head by a few frames.
 
 ```json
 {"tracks":{"objects.hero.person.gaze":[[0,[0,0]],[0.3,[0.35,0]],[1,[0,0]]],
@@ -195,6 +197,6 @@ This example keeps the existing walk timing. The character opens the right hand 
 
 ### Current limits
 
-The rig samples a named terrain tile and responds to directed pushes along the authored path. Extreme builds and poses can still produce intersections. Review contact, coat and hair from the side and mid-turn. Mouth poses and audio need separate timing. Skin and eye shading are approximate. Photoreal people remain a [development goal](QUALITY.md).
+The rig samples a named terrain tile and responds to directed pushes along the authored path. Extreme builds and poses can still produce intersections. Review contact, coat and hair from the side and mid-turn. Mouth poses and audio need separate timing. Skin and eye shading are approximate. Photoreal people remain a [development goal](QUALITY.md). To start from a drawing or photo of somebody, [bring in a picture](PICTURES.md).
 
 The example walking scene uses about 110,000 triangles before automatic geometry refinement. The 750,000-triangle [JSON budget](STUDIO.md#scene-format) includes the set. Run `agent validate` on the whole scene. Python can build larger scenes at a cost in memory and render time.

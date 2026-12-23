@@ -28,7 +28,7 @@ class Swarm:
     """
 
     def __init__(self, mesh, positions, rotation=None, scale=1, color="#ffffff", emission=0,
-                 roughness=.55, metallic=0, grain=0, tag=0, shadow=True):
+                 roughness=.55, metallic=0, grain=0, tag=0, shadow=True, traced=True):
         p = np.asarray(positions, "f4").reshape(-1, 3)
         n = self.count = len(p)
         size = np.asarray(scale, "f4")
@@ -36,7 +36,7 @@ class Swarm:
         if not (np.isfinite(p).all() and np.isfinite(size).all() and (size > 0).all()):
             raise ValueError("Swarm positions must be finite and scales positive")
         turn = np.broadcast_to(np.eye(3, dtype="f4") if rotation is None else np.asarray(rotation, "f4"), (n, 3, 3))
-        self.mesh, self.casts_shadow = mesh, bool(shadow)
+        self.mesh, self.casts_shadow, self.traced = mesh, bool(shadow), traced
         self.material = Surface("#ffffff" if not isinstance(color, str) else color, roughness, metallic, grain, 0, 0, tag)
         rgb = Material(color).linear_rgb() if isinstance(color, str) else np.asarray(color, "f4")
         r = self.records = np.zeros((n, 32), "f4")

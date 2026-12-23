@@ -263,13 +263,24 @@ out vec3 vLocal; // the mesh's own coordinates
 // Keep the receiver position on the covered triangle at multisample edges.
 centroid out vec4 vLightClip;
 void main() {
-    vec4 p = vec4(point, 1.0);
-    vWorldPoint = point;
-    vNormal = normal;
-    vAlbedo = albedo;
+    vec3 at = point, facing = normal, tint = albedo;
+    float glow = emission;
+    {
+        // Attributes are read-only. Give a hook copies under the same names.
+        vec3 normal = facing, albedo = tint;
+        float emission = glow;
+        // ASHEN_MOVE
+        facing = normal;
+        tint = albedo;
+        glow = emission;
+    }
+    vec4 p = vec4(at, 1.0);
+    vWorldPoint = at;
+    vNormal = facing;
+    vAlbedo = tint;
     vFinish = finish;
     vReflection = reflection;
-    vEmission = emission;
+    vEmission = glow;
     vTag = tag;
     vLocal = local;
     vLightClip = view.sunMatrix * p;
@@ -428,6 +439,7 @@ void main() {
 #if ASHEN_SCREEN
     vec3 drawn = rgb;
 #endif
+    float clear = 0.0, mark = 0.0; // Metal only, declared so the same shot compiles
     // ASHEN_SURFACE
 #if ASHEN_SCREEN
     // With reflections drawn, metals take most of their colour from what they
@@ -847,6 +859,7 @@ void main() {
     ivec2 size = textureSize(coreImage, 0);
     uvec2 xy = uvec2(uint(gl_FragCoord.x), uint(size.y - 1 - int(gl_FragCoord.y)));
     vec3 color = coreGrade(ivec2(gl_FragCoord.xy));
+    float mark = 0.0;
     // ASHEN_POST
     fragColor = vec4(saturate(color), 1.0);
 }

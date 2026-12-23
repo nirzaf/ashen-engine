@@ -39,7 +39,7 @@ For a trusted local [Python shot](../STUDIO.md#python-shots), use `python -I -B 
 2. Warp builds a triangle acceleration structure on the selected device. The ray kernel evaluates direct light, shadow visibility, material highlights, procedural sky, fog and one planar reflection. Choose 1, 2 or 4 spatial samples per pixel. Ray shadows ignore the Metal shadow-map resolution.
 3. The renderer returns RGB8 to Studio for image output or streaming through FFmpeg. A higher sample count can soften jagged edges. Detail and realism still depend on geometry, animation, lighting and the shader.
 
-Use the standard SDR preset at all sizes, including 4K. The CLI and MCP expose samples and geometry options for this backend. Use the Mac launcher for Film, Cinema, Master, MetalFX and HDR. This backend implements its own shading. Metal-specific `COMMON`, `SKY`, `SURFACE` and `POST` hooks require the Mac launcher. The two renderers can produce different images. Characters, glass, area lights, smoke and focus have the same limits as the [Linux OpenGL renderer](../LINUX.md#what-differs-from-the-mac). Bridge is outside the CUDA port.
+Use the standard SDR preset at all sizes, including 4K. The CLI and MCP expose samples and geometry options for this backend. Use the Mac launcher for Film, Cinema, Master, MetalFX and HDR. This backend implements its own shading. Metal-specific `COMMON`, `SKY`, `MOVE`, `MATERIAL`, `SURFACE` and `POST` hooks require the Mac launcher. The two renderers can produce different images. Characters, glass, area lights, smoke and focus have the same limits as the [Linux OpenGL renderer](../LINUX.md#what-differs-from-the-mac). Bridge is outside the CUDA port.
 
 ## Validation scope
 

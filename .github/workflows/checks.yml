@@ -45,6 +45,7 @@ jobs:
         run: |
           ./run.sh shot examples/observatory.py --at 3
           ./run.sh shot examples/astra_tidal_engine.py --at 4.95
+          ./run.sh shot examples/meadow.py --at 1
       - name: Movies with and without sound
         run: |
           ./run.sh agent render start --size draft --fps 24 --codec prores
@@ -103,6 +104,7 @@ jobs:
           ./run.sh agent preview person --at 0.8
           ./run.sh shot examples/astra_tidal_engine.py --at 4.95
           ./run.sh shot examples/standard.py --at 2.3 --quality film --subframes 24
+          ./run.sh shot examples/meadow.py --at 1 --quality film --aperture 16 --subframes 24
       - uses: actions/upload-artifact@v7
         if: always()
         with:
