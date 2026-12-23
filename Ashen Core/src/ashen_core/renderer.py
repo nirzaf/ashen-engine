@@ -1,7 +1,10 @@
 """Offscreen OpenGL pipeline. All targets belong to one Renderer."""
+# Modified after 0.1.0rc6: the offscreen context uses EGL on Linux (_standalone_context). Rendering is unchanged.
 from contextlib import ExitStack
 from importlib.resources import files
 from itertools import product
+import os
+import sys
 
 import moderngl as gl
 import numpy as np
@@ -46,6 +49,31 @@ def _sun_matrix(positions, direction):
     return proj @ view
 
 
+def _standalone_context():
+    """Create the offscreen OpenGL 3.3 context.
+
+    Windows and macOS keep moderngl's default. On Linux the default needs an X
+    display, so Ashen uses EGL there, which works on headless servers, in
+    containers and with Mesa's software rasteriser as well as on desktops.
+    ASHEN_GL_BACKEND=x11 restores the old behaviour and ASHEN_EGL_DEVICE picks
+    an EGL device by index on machines with several GPUs.
+    """
+    backend = os.environ.get("ASHEN_GL_BACKEND", "egl" if sys.platform.startswith("linux") else "").strip().lower()
+    options = {"require": 330}
+    if backend not in ("", "default", "x11"):
+        options["backend"] = backend  # glcontext names only "egl"; the platform default needs no name
+    if backend == "egl" and os.environ.get("ASHEN_EGL_DEVICE"):
+        options["device_index"] = int(os.environ["ASHEN_EGL_DEVICE"])
+    try:
+        return gl.create_standalone_context(**options)
+    except Exception as error:
+        if isinstance(error, gl.Error):
+            raise
+        hint = (" Install the EGL and Mesa drivers, for example libegl1 and libgl1-mesa-dri on Debian or Ubuntu."
+                if backend == "egl" else "")
+        raise RuntimeError(f"could not create an OpenGL 3.3 context ({backend or 'default'} backend): {error}.{hint}") from error
+
+
 class Renderer:
     def __init__(self, width=1280, height=720, shadow_size=1536, samples=4):
         if not all(isinstance(x,int) and x>0 for x in (width,height,shadow_size)) or samples not in (1,2,4):
@@ -53,7 +81,7 @@ class Renderer:
         self.width, self.height = width, height
         self._resources = ExitStack()
         try:
-            self.ctx = self._keep(gl.create_standalone_context(require=330))
+            self.ctx = self._keep(_standalone_context())
             ctx = self.ctx
             if max(width,height,shadow_size) > ctx.info["GL_MAX_TEXTURE_SIZE"] or samples > ctx.max_samples and samples != 1:
                 raise ValueError("target exceeds device limits; reduce dimensions, samples or shadow size")

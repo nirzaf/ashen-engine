@@ -1,0 +1,16 @@
+# Linux runtime for Ashen Core 0.1.0rc6, CPython 3.14 on x86_64 (wheels) and aarch64.
+# Same versions as windows-runtime.lock. moderngl and glcontext have no aarch64 wheels, so pip builds them
+# there from the hashed source archives, which needs a C compiler and the libgl and libx11 headers.
+# Install with: python -m pip install --require-hashes --only-binary numpy,pillow -r linux-runtime.lock
+glcontext==3.1.0 \
+    --hash=sha256:3a96f4424212e79358a105b4869faa0818bd18f36a55155cf67f01e9f37341d5 \
+    --hash=sha256:754d33f73aaf07e016e503b722e44c6ef914d9f101643be524cb185e1d55717f
+moderngl==5.13.0 \
+    --hash=sha256:e58fd41ce49b52701fec5a08d20733d64527e6efdabaf242b09e7f717734db1a \
+    --hash=sha256:7e8b39e85702e097c4d680f6cc0c51aabf0c1eac741719a159ac405d37c95404
+numpy==2.5.4 \
+    --hash=sha256:4054173604cd8658796053f1f3bc0befb68ec1c0762c57fdad61e199256a8617 \
+    --hash=sha256:d549420b8858885cea8838a727842249218b9c1da24dd517e25c9c7a948310a3
+pillow==13.0.0 \
+    --hash=sha256:5933fcea5a5ba64c686f55c886a115cbfd92f2900460784a1e79909fdbafd7b6 \
+    --hash=sha256:e91c2b1cbeae768c98752e67e717e283d68dae45717b41f2d91eaee648e37b7d
