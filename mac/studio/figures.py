@@ -307,13 +307,14 @@ def stage(name, figure, spots, at=0., aspect="wide", duration=4.):
             "materials": {"floor": {"color": "#8f9c98", "roughness": .9}}, "objects": {"ground": {"shape": "box", "material": "floor", "position": [0, 0, -.1], "scale": [40, 40, .1]}, **objects}}
 
 
-def views(name, figure, moves):
+def views(name, figure, moves, draw_fn=None):
     """Four sides, then the moves, drawn by the engine itself."""
     from .render import render
     from .scene import Shot
+    draw = draw_fn or render
     out = []
     for spots, words, at in (([{"rotation": [0, 0, a], "life": 0} for a in (0, 45, 90, 180)], ("front", "turned", "side", "back"), 0), ([{"do": m, "position": (-figure.mover.at(m, .42)[1]*[1, 1, 0]).round(4).tolist()} for m in moves], moves, .42)):
-        take = render(Shot(stage(name, figure, spots)), "preview", {"at": at, "size": "hd", "quality": "film"}, "0"*20); im = Image.open(take["file"]).convert("RGB"); d = ImageDraw.Draw(im)
+        take = draw(Shot(stage(name, figure, spots)), "preview", {"at": at, "size": "hd", "quality": "film"}, "0"*20); im = Image.open(take["file"]).convert("RGB"); d = ImageDraw.Draw(im)
         for i, word in enumerate(words): d.text((im.width*(i+.5)/len(words), im.height-16), word, font=font(26), fill="white", stroke_width=3, stroke_fill="black", anchor="mb")
         out.append(im)
     return out
@@ -354,7 +355,7 @@ def write(file, reading):
     file.write_text("{\n"+head+" \"parts\": {\n"+rows+"\n }\n}\n")
 
 
-def advance(source, change=None, kind=None, height=None, way="cli"):
+def advance(source, change=None, kind=None, height=None, way="cli", draw_fn=None):
     """Take a picture or a figure one step further and say what comes next, as a line to run, a JSON request or an MCP call."""
     path = Path(source).expanduser(); fresh = path.is_file() or path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"); name = re.sub(r"[^a-z0-9_-]+", "-", path.stem.lower()).strip("-_")[:40] or "figure"; here = HOME/name
     if HOME.is_symlink() or HOME.parent.is_symlink() or here.is_symlink(): raise Problem("figure", "Use a local, unlinked takes/figures directory")
@@ -397,7 +398,7 @@ def advance(source, change=None, kind=None, height=None, way="cli"):
         spots = [q["spot"] for q in wrong if "spot" in q]; ground = dict(not_the_figure=say(set={"background": spots})) if spots else {}
         return dict(step="2 of 3: put these right", do="; ".join(q["say"] for q in wrong[:4])+". Look at the sheet, then run `next` for the engine's own fix or send better points with `change`."+(" If an uncovered spot is background, run `not_the_figure` instead." if spots else ""), change=say(set={example: points[example]}), **ground, next=say(set=fix), ready=False, **answer)
     figure = build(here, reading, full, mask); can = figure.mover.can(); liked = [m for m in ("wave", "walk", "hop", "dance", "look", "sway", "turn") if m in can][:4]
-    sides, moving = views(name, figure, liked); left = chart(rgba, mask, full["parts"], sides.height+moving.height); page = Image.new("RGB", (left.width+sides.width, left.height)); page.paste(left, (0, 0)); page.paste(sides, (left.width, 0)); page.paste(moving, (left.width, sides.height)); page.save(sheet)
+    sides, moving = views(name, figure, liked, draw_fn=draw_fn); left = chart(rgba, mask, full["parts"], sides.height+moving.height); page = Image.new("RGB", (left.width+sides.width, left.height)); page.paste(left, (0, 0)); page.paste(sides, (left.width, 0)); page.paste(moving, (left.width, sides.height)); page.save(sheet)
     from .agent import save
     lead = liked[0]; scene = save(dict(stage(name, figure, [{"do": [{"move": lead, "from": .5, "to": 3.5}]}], aspect="square"), duration=4)); notes = figure.report["notes"]
     return dict(step="3 of 3: alive", do=f"Look at the sheet: the figure from four sides and in motion. If a limb looks wrong, send its points with `change`. Otherwise it is done, and `next` films it.{' Worth a look: '+'; '.join(notes[:3])+'.' if notes else ''}{soft}",

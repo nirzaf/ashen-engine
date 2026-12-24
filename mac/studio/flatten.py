@@ -3,12 +3,68 @@
 The Metal renderer uploads each mesh once and places it in the vertex stage.
 OpenGL and Warp take one packed row per corner instead: position, normal,
 albedo, finish, reflection, emission and tag. A swarm becomes one copy after
-another.
+another. Bent skeletal meshes (from bring/sculpt) are posed via the native
+ashen_bend library (with a NumPy fallback).
 """
+import ctypes as ct
+from functools import cache
 import numpy as np
 
 EYE = -4  # studio.sculpt surface kinds are negative. An eye runs down to -4.45.
 LIMIT = 8_000_000  # triangles, about 1.5 GB of rows
+
+
+@cache
+def _bend_native():
+    try:
+        from .cloth import LIBRARY
+        if not LIBRARY.is_file():
+            return None
+        lib = ct.CDLL(str(LIBRARY))
+        fn = getattr(lib, "ashen_bend", None)
+        if fn is None:
+            return None
+        ptr = ct.c_void_p
+        fn.argtypes = [ptr, ptr, ptr, ptr, ct.c_size_t, ptr, ct.c_size_t, ct.c_int, ptr, ptr]
+        fn.restype = None
+        return fn
+    except (OSError, ImportError):
+        return None
+
+
+def _pose_bent(mesh):
+    """Evaluate posed (positions, normals) for a Bent skeletal mesh."""
+    rest = mesh.rest
+    pts = np.ascontiguousarray(rest.positions, "f4")
+    nrm = np.ascontiguousarray(rest.normals, "f4")
+    bind = np.ascontiguousarray(mesh.bind)
+    bones = np.ascontiguousarray(mesh.bones, "f4")
+    corners = getattr(rest, "corners", None)
+    corner_arr = None if corners is None else np.ascontiguousarray(corners, np.uint32)
+    out_p = np.empty_like(pts)
+    out_n = np.empty_like(nrm)
+    fn = _bend_native()
+    if fn is not None:
+        do_faces = int(getattr(mesh, "alive", 0) != 11)
+        fn(
+            pts.ctypes.data, nrm.ctypes.data, bind.ctypes.data, bones.ctypes.data,
+            len(pts), 0 if corner_arr is None else corner_arr.ctypes.data,
+            0 if corner_arr is None else len(corner_arr), do_faces,
+            out_p.ctypes.data, out_n.ctypes.data,
+        )
+        return out_p, out_n
+    # Pure-NumPy fallback when no native library is built.
+    from .bones import bent as np_bent
+    out_p = np_bent(pts, bind, bones).astype("f4")
+    w = bind["weight"] / np.float32(65535)
+    b = bones[bind["bone"]]
+    q = b[:, :, 3].copy()
+    q[(q * q[:, :1]).sum(2) < 0] *= -1
+    q = (q * w[..., None]).sum(1)
+    q /= np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-9)
+    t = 2 * np.cross(q[:, :3], nrm)
+    out_n = (nrm + q[:, 3:] * t + np.cross(q[:, :3], t)).astype("f4")
+    return out_p, out_n
 
 
 def _figure(surface):
@@ -29,60 +85,90 @@ def _figure(surface):
     return out
 
 
-def _single(chunk, item, pick):
-    mesh, mat = item.mesh, item.material
-    chunk[:, :3] = (mesh.positions @ item.transform.T + item.position)[pick]
-    chunk[:, 3:6] = (mesh.normals @ np.linalg.inv(item.transform))[pick]
+def _single(chunk, item, pick, positions=None, normals=None):
+    mat = item.material
+    pos = item.mesh.positions if positions is None else positions
+    nrm = item.mesh.normals if normals is None else normals
+    chunk[:, :3] = (pos @ item.transform.T + item.position)[pick]
+    chunk[:, 3:6] = (nrm @ np.linalg.inv(item.transform))[pick]
     chunk[:, 6:15] = (*mat.linear_rgb(), mat.roughness, mat.metallic, mat.grain, mat.reflection,
                       getattr(mat, "emission", 0), getattr(mat, "tag", 0))
 
 
-def _swarm(chunk, item, pick):
+def _swarm(chunk, item, pick, positions=None, normals=None):
     """Place every copy from its record. See studio.swarm for the layout."""
-    r, mesh = item.records, item.mesh
+    r = item.records
+    pos = item.mesh.positions if positions is None else positions
+    nrm = item.mesh.normals if normals is None else normals
     copies = chunk.reshape(item.count, -1, chunk.shape[1])
     place, normal = r[:, :12].reshape(-1, 3, 4), r[:, 12:24].reshape(-1, 3, 4)
-    copies[..., :3] = mesh.positions[pick] @ place[:, :, :3].transpose(0, 2, 1) + place[:, None, :, 3]
-    copies[..., 3:6] = mesh.normals[pick] @ normal[:, :, :3].transpose(0, 2, 1)
+    copies[..., :3] = pos[pick] @ place[:, :, :3].transpose(0, 2, 1) + place[:, None, :, 3]
+    copies[..., 3:6] = nrm[pick] @ normal[:, :, :3].transpose(0, 2, 1)
     copies[..., 6:9], copies[..., 9:12], copies[..., 12:15] = r[:, None, 24:27], r[:, None, 28:31], normal[:, None, :, 3]
 
 
-def flatten(scene, shadows=True, local=False, figures=False):
-    """Return (vertices, casters). Smoke needs a translucent pass, so it is left out.
+def _pack_optics(mat):
+    """Pack transmission, brush and thickness identically to mac/ashen_core/renderer.py."""
+    return float(
+        round(getattr(mat, "transmission", 0) * 255)
+        + 256 * round(getattr(mat, "brush", 0) * 255)
+        + 65536 * round(getattr(mat, "thickness", 0) * 1000)
+    )
+
+
+def flatten(scene, shadows=True, local=False, figures=False, optics=False, smoke=False):
+    """Return (vertices, casters).
 
     local adds three columns with each corner's position in its own mesh.
     figures keeps a generated character's own surface data for a renderer that
     shades skin, hair and eyes itself, as the Linux film path does.
+    optics adds one column after tag containing packed transmission, brush and
+    thickness (0 for swarms and plain materials).
+    smoke keeps smoke meshes (with finish.z = 2 + seed) instead of filtering
+    them out; smoke meshes are always excluded from shadow casters.
     """
-    width = 18 if local else 15
-    items = [item for item in scene.objects if not hasattr(item.mesh, "smoke")]
+    optics_col = 1 if optics else 0
+    width = 15 + optics_col + (3 if local else 0)
+    items = scene.objects if smoke else [item for item in scene.objects if not hasattr(item.mesh, "smoke")]
     if not items:
         return np.empty((0, width), "f4"), None
     corners = [getattr(item.mesh, "corners", None) for item in items]
-    sizes = [len(item.mesh.positions if c is None else c)*getattr(item, "count", 1) for item, c in zip(items, corners)]
-    if sum(sizes) > 3*LIMIT:
+    bases = [getattr(item.mesh, "rest", item.mesh) for item in items]
+    sizes = [len(base.positions if c is None else c) * getattr(item, "count", 1)
+             for item, base, c in zip(items, bases, corners)]
+    if sum(sizes) > 3 * LIMIT:
         raise ValueError(f"This scene has {sum(sizes)//3:,} triangles and this renderer draws up to {LIMIT:,}. "
                          "Use fewer or simpler copies, or render it on a Mac")
     vertices = np.empty((sum(sizes), width), "f4")
     start = 0
-    for item, order, size in zip(items, corners, sizes):
+    for item, base, order, size in zip(items, bases, corners, sizes):
         mesh, count = item.mesh, getattr(item, "count", 1)
         pick = slice(None) if order is None else order
-        chunk = vertices[start:start+size]
+        chunk = vertices[start:start + size]
         start += size
         if not size:
             continue
-        (_swarm if hasattr(item, "records") else _single)(chunk, item, pick)
-        if hasattr(mesh, "surface"):
-            surface = np.asarray(mesh.surface, "f4") if figures else _figure(mesh.surface)
+        is_swarm = hasattr(item, "records")
+        if hasattr(mesh, "bones"):
+            posed_p, posed_n = _pose_bent(mesh)
+        else:
+            posed_p, posed_n = base.positions, base.normals
+        (_swarm if is_swarm else _single)(chunk, item, pick, posed_p, posed_n)
+        if hasattr(base, "surface"):
+            surface = np.asarray(base.surface, "f4") if figures else _figure(base.surface)
             chunk[:, 6:12] = np.tile(surface[pick], (count, 1))
+        elif hasattr(base, "smoke"):
+            # Grain is otherwise in [0, 1]. Reserve [2, 3] for plume seeds.
+            chunk[:, 11] = 2.0 + np.tile(np.asarray(base.smoke, "f4")[pick], count)
+        if optics:
+            chunk[:, 15] = 0.0 if is_swarm else _pack_optics(item.material)
         if local:
-            chunk[:, 15:] = np.tile(mesh.positions[pick], (count, 1))
+            chunk[:, 15 + optics_col:] = np.tile(base.positions[pick], (count, 1))
     normals = vertices[:, 3:6]
-    normals /= np.linalg.norm(normals, axis=1, keepdims=True)
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
     casters = None
     if shadows:
-        mask = np.repeat([item.casts_shadow for item in items], sizes)
+        mask = np.repeat([item.casts_shadow and not hasattr(base, "smoke") for item, base in zip(items, bases)], sizes)
         if mask.any():
             casters = np.ascontiguousarray(vertices[mask, :3])
     return vertices, casters

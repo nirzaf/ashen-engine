@@ -49,27 +49,31 @@ Linux runs the original Reach passes and GLSL shaders from `Ashen Bridge/` throu
 ./run.sh gallery scene "Take 2" --film
 ```
 
-Python shots, the data-only agent and MCP server, Core scenes, `./run.sh script` and the gallery behave as described in [STUDIO.md](STUDIO.md) and [AGENTS.md](AGENTS.md). They render with [linux/core.glsl](linux/core.glsl), an OpenGL port of the Mac's `Core.metal` with the same clouds, stars, emission, tags, reflections and shader hooks. The Meridian House regression test checks that the mean absolute difference from the original rc6 render stays below 0.5 on an 8-bit channel scale. Movies are H.264 MP4 (High profile, BT.709, the Mac bit rates) or ProRes 422 with `--codec prores`, written by FFmpeg. A shot's `score(t)` is mixed in as AAC.
+Python shots, the data-only agent and MCP server, Core scenes, `./run.sh script` and the gallery behave as described in [STUDIO.md](STUDIO.md) and [AGENTS.md](AGENTS.md). They render with [linux/core.glsl](linux/core.glsl), an OpenGL 4.1 port of the Mac's `Core.metal` with temporally stable stars and clouds, emission, tags, reflections, screen-space glass refraction, brushed metal, volumetric smoke, up to 16 capsule/point room lamps, area lights and shader hooks. The Meridian House regression test checks that the mean absolute difference from the original rc6 render stays below 0.5 on an 8-bit channel scale. Movies are exported via FFmpeg from 16-bit RGB streams as H.264 MP4 (High profile, CRF 15, BT.709, adaptive quantization, Lanczos chroma, B-frames, faststart), ProRes 422 HQ 10-bit MOV (`--codec prores`), or HDR10 HEVC Main 10 ST 2084 PQ BT.2020 MP4 (`--codec hdr`) when FFmpeg includes 10-bit `libx265`. A shot's `score(t)` is mixed in as AAC.
 
-The launcher translates a subset of Metal in `COMMON`, `SKY`, `MOVE`, `SURFACE` and `POST` hooks to GLSL. The translation handles the vector and matrix types, `constexpr`, `saturate`, `f` and `h` literal suffixes, scalar vector and array initialisers, `in.field` and `image.read`. It cannot translate everything Metal allows, such as comparisons between whole vectors. If a hook fails to compile, the error names the line. Add a `GLSL_SKY`, `GLSL_MOVE`, `GLSL_SURFACE`, `GLSL_POST` or `GLSL_COMMON` string to the shot with a GLSL version of that hook. Linux uses it and the Mac ignores it. In GLSL hooks write `vec3` and `fragIn.tag`, and read the frame with `imageRead(uvec2)`.
+The launcher translates a subset of Metal in `COMMON`, `SKY`, `MOVE`, `MATERIAL`, `SURFACE` and `POST` hooks to GLSL. The translation handles the vector and matrix types, `constexpr`, `saturate`, `f` and `h` literal suffixes, scalar vector and array initialisers, `in.field` and `image.read`. It cannot translate everything Metal allows, such as comparisons between whole vectors. If a hook fails to compile, the error names the line. Add a `GLSL_COMMON`, `GLSL_SKY`, `GLSL_MOVE`, `GLSL_MATERIAL`, `GLSL_SURFACE` or `GLSL_POST` string to the shot with a GLSL version of that hook. Linux uses it and the Mac ignores it. In GLSL hooks write `vec3` and `fragIn.tag`, and read the frame with `imageRead(uvec2)`.
 
 ## Quality
 
-Shots and agent scenes take `--quality standard`, `film` or `high`.
+Shots and agent scenes take `--quality standard`, `film`, `quick`, `high`, `cinema` or `master` (4K defaults to `film`).
 
-| Quality | What it adds | 1080p frame here, no GPU |
-| --- | --- | ---: |
-| `standard` | The plain raster pass, exactly as before | 0.6 s |
-| `film` | Four subframes for antialiasing and 180° shutter motion, bloom, local detail and exposure in linear light. Characters get the Mac's skin, hair, fabric and eye shading. | 4 s |
-| `high` | Film plus screen-space lighting: ambient occlusion in corners and under objects, reflections of what is on screen, and one bounce of light between nearby surfaces | 11 s |
+| Quality | What it adds |
+| --- | --- |
+| `standard` | The plain raster pass (matches rc6 Meridian House) |
+| `film` | 4 subframes for antialiasing and 180° shutter motion, bloom, local detail, smooth alpha-blended volumetric smoke, area/lamp lighting, brushed metal, living shaders, footprint-filtered stars/clouds/waves, triangular dither and exposure in linear light. |
+| `quick` | Fast screen-space GI draft (2 rays) rendered at 50% per axis with GPU edge-adaptive Lanczos-2 spatial upscaling |
+| `high` | Film plus 2-pass edge-stopping à-trous denoised screen-space ambient occlusion, contact shadows, reflections, two-interface dispersing glass refraction and 1-bounce GI (4 rays) |
+| `cinema` | High with 8 subframes, 8 diffuse rays and 2-bounce GI relight |
+| `master` | 16 subframes, 16 diffuse rays, 2-bounce GI relight and 10-bit HDR10 HEVC (or ProRes 422 HQ if FFmpeg lacks 10-bit `libx265`) |
 
 ```sh
-./run.sh agent preview halo --quality high
-./run.sh shot examples/observatory.py render --size full --quality high
+./run.sh agent preview glass --quality cinema --size hd --at 1.0
+./run.sh shot examples/observatory.py render --size full --quality cinema
+./run.sh agent render daybreak --quality master --size full --fps 60
 ./run.sh agent preview person --quality film --aperture 40 --focus 3
 ```
 
-`--subframes`, `--shutter`, `--aperture`, `--focus`, `--bloom`, `--detail` and `--exposure` work as on the Mac. `--lighting reflections` or `--lighting gi` with `--gi-samples N` choose the screen-space passes directly. On a Mac the same names trace rays. Here they can only use what is on screen: a reflection of something off-screen or hidden behind another object falls back to the sky sheen the standard pass draws, and a bounce only comes from visible surfaces. Rough surfaces read a blurred copy of the image instead of averaging noisy rays, so frames stay clean with four subframes. Shot hooks keep working; a surface whose colour a `SURFACE` hook replaces is drawn exactly as the hook leaves it, without the screen-space passes.
+`--subframes`, `--shutter`, `--aperture`, `--focus`, `--bloom`, `--detail` and `--exposure` work as on the Mac, including `scene.focus_m` focus pulls. `--lighting reflections` or `--lighting gi` with `--gi-samples N` choose the denoised screen-space passes directly. Screen-space passes use what is on screen with a 1024 × 512 equirectangular sky panorama fallback for reflections and refractions that miss the viewport. Rough surfaces read a blurred copy of the lit mip chain and pass through a 2-pass edge-stopping à-trous wavelet denoiser, keeping noise low and mirror reflections sharp. Static geometry, GPU VBOs/VAOs, shadow maps and sky panoramas are cached across subframes and static frames. Shot hooks keep working; `MATERIAL` supports `clear` and `unlit`, `SURFACE` supports `mark`, and a surface whose colour a `SURFACE` hook replaces preserves the hook's delta through the screen-space passes.
 
 ## Render times
 
@@ -89,13 +93,12 @@ Bridge setup (terrain, visibility and shadow maps) takes about 12 seconds per ta
 ## What differs from the Mac
 
 - Bridge uses the original OpenGL renderer, not the Mac's Metal port, so lighting and effects follow the original rc6 release.
-- Export uses FFmpeg and libx264 instead of VideoToolbox. Files carry the same codec, profile, colour tags and keyframe interval.
-- Standard quality draws generated characters with plain matte materials. Film and high use the Mac's skin, hair, fabric and eye shading and its softer shadows on faces.
-- Glass draws as a solid surface, area lights fall back to the sun direction and smoke is left out. Lens blur needs `--aperture` with film or high quality.
-- [Bringing in a picture](PICTURES.md) and [sculpting](SCULPTING.md) need the Mac.
-- Lamps, the `MATERIAL` hook, `clear` and `mark` need the Mac. A shot that uses them still draws here, lit by the sun and with solid surfaces.
-- Swarms become ordinary triangles, up to 8 million in a scene. Cloth from `studio.cloth` needs the Mac, so [Standard](examples/standard.py) stops with a message here.
-- The MCP server identifies itself as `ashen-opengl`. Check the device and sample counts with `./run.sh agent capabilities`. Studio renders SDR at native resolution with the standard, film and high presets and `--geometry auto` or `--geometry original`. Ray-traced lighting, the cinema and master presets, HDR and MetalFX are Metal only; high is the closest Linux setting.
+- Export uses FFmpeg (`libx264` CRF 15, `prores_ks` 422 HQ 10-bit, and `libx265` Main 10 HDR10 PQ when available) instead of VideoToolbox.
+- `linux/run.sh` builds `.build/libashen_linux.so` from `mac/metal/Cloth.cpp`, `mac/metal/Clay.cpp` and `linux/native/bend.cpp` (requiring `g++` or `clang++`). This enables `studio.cloth` (including [Standard](examples/standard.py)), [bringing in pictures](PICTURES.md), [sculpting](SCULPTING.md) and multi-threaded skeletal bone deformation on Linux.
+- Standard quality draws generated characters with plain matte materials. Film, high, cinema and master include full `living` shaders (skin/lips with pores and bump, refracted cornea/iris eyes, Marschner hair strands with camera-facing ribbon widening, and woven cloth).
+- Glass uses two-interface screen-space refraction with subtle chromatic dispersion and TIR fallback in `high`/`cinema`/`master` rather than multi-bounce ray-traced caustics. Area lights and up to 16 capsule/point room lamps render analytically with soft PCF shadows. Smoke renders via a smooth alpha-blended pass with depth-fade so low subframe counts remain clean without stipple grain. Lens blur needs `--aperture` with film or higher quality.
+- `--scale quality` (75%) and `--scale performance` (50%, used by `quick`) upscale on the GPU via an edge-adaptive Lanczos-2 filter with neighborhood anti-ringing clamping and mild contrast-adaptive sharpening.
+- The MCP server identifies itself as `ashen-opengl`. Check device, sample counts, HDR support, scales and presets with `./run.sh agent capabilities`. Ray-traced hardware BVH lighting and Apple MetalFX remain macOS Metal only; `cinema`/`master` provide 2-bounce denoised screen-space GI and `quick` provides GPU spatial upscaling.
 - Plan a movie without rendering frames with `./run.sh agent render start --size 4k --fps 60 --dry-run`.
 - For Core scenes and shots on an NVIDIA CUDA worker there is also the separate Warp backend in [gpu/README.md](gpu/README.md). It does not render Bridge.
 - Windows keeps the original guide in [WINDOWS.md](WINDOWS.md).

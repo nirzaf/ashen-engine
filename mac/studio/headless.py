@@ -11,6 +11,7 @@ class HeadlessStudio:
     codecs = {key: CODECS[key] for key in ("h264", "prores")}
     options = {key: OPTIONS[key] for key in ("geometry", "samples", "dry_run")}
     options["quality"] = choice("standard")
+    supports_figures = False
 
     def __init__(self, renderer, writer):
         self.render = partial(render, renderer_type=renderer, writer=writer, resolve_settings=self.resolve)

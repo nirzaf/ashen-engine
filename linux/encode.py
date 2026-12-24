@@ -1,9 +1,9 @@
-"""H.264 and ProRes export for Linux takes through FFmpeg.
+"""Production H.264, ProRes 422 HQ and HDR10 HEVC export for Linux through FFmpeg.
 
-Replaces the Mac VideoToolbox writer (mac/metal/Encode.mm) with the same
-settings: High profile H.264, BT.709 colour tags, no B-frames, a keyframe every
-two seconds and about 26 Mbps at 1080p30. FFmpeg comes from ASHEN_FFMPEG, the
-pinned imageio-ffmpeg build installed by ./run.sh, or the system PATH.
+Uses libx264 High profile CRF 15 (BT.709, adaptive quantization, Lanczos chroma,
+B-frames, faststart), prores_ks 422 HQ 10-bit, and libx265 Main 10 ST 2084 PQ
+BT.2020 when the installed FFmpeg supports 10-bit libx265. Accepts both 8-bit
+RGB8 (uint8) and 16-bit RGB16 (uint16) frame streams.
 """
 import argparse
 from functools import cache
@@ -46,44 +46,104 @@ def ffmpeg():
     return exe
 
 
+@cache
+def supports_hdr():
+    """True when FFmpeg's libx265 encoder supports 10-bit yuv420p10le output."""
+    try:
+        output = subprocess.check_output(
+            [ffmpeg(), "-hide_banner", "-h", "encoder=libx265"],
+            text=True, stderr=subprocess.STDOUT, timeout=10,
+        )
+    except (OSError, RuntimeError, subprocess.SubprocessError):
+        return False
+    return "yuv420p10le" in output
+
+
 def bitrate(width, height, fps):
-    # About 26 Mbps at 1080p30 and 52 Mbps at 1080p60, as on the Mac.
-    return min(max(14 * width * height * fps // 33, 2_000_000), 80_000_000)
+    # About 26 Mbps at 1080p30, 52 Mbps at 1080p60, capped at 150 Mbps as on Mac.
+    return min(max(14 * width * height * fps // 33, 2_000_000), 150_000_000)
 
 
-def command(destination, fps, width, height, codec="h264"):
-    base = [ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
-            "-f", "rawvideo", "-pix_fmt", "rgb24", "-s", f"{width}x{height}", "-framerate", str(fps),
-            "-i", "pipe:0", "-an", "-map_metadata", "-1",
-            "-color_primaries", "bt709", "-color_trc", "bt709", "-colorspace", "bt709", "-color_range", "tv"]
-    scale = "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int"
+def command(destination, fps, width, height, codec="h264", pix_fmt="rgb24"):
+    if pix_fmt not in ("rgb24", "rgb48le"):
+        raise ValueError(f"Unsupported input pixel format: {pix_fmt}")
+    input_args = [
+        ffmpeg(), "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-f", "rawvideo", "-pix_fmt", pix_fmt, "-s", f"{width}x{height}",
+        "-framerate", str(fps), "-i", "pipe:0", "-an", "-map_metadata", "-1",
+    ]
+    if codec == "hdr":
+        if not supports_hdr():
+            raise RuntimeError(
+                "This FFmpeg lacks 10-bit libx265 for HDR10 export. "
+                "Set ASHEN_FFMPEG to an FFmpeg build with 10-bit libx265 or use codec=prores/h264."
+            )
+        rate = bitrate(width, height, fps)
+        max_kbps = max(2000, rate * 3 // 2000)
+        buf_kbps = max(4000, rate * 2 // 1000)
+        params = (
+            "hdr-opt=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
+            "master-display=G(13250,34500)B(7500,3000)R(34000,16000)WP(15635,16450)L(10000000,1):"
+            f"max-cll=1000,400:vbv-maxrate={max_kbps}:vbv-bufsize={buf_kbps}"
+        )
+        return input_args + [
+            "-color_primaries", "bt2020", "-color_trc", "smpte2084",
+            "-colorspace", "bt2020nc", "-color_range", "tv",
+            "-vf", "scale=out_color_matrix=bt2020:out_range=tv:flags=accurate_rnd+full_chroma_int+lanczos,format=yuv420p10le",
+            "-c:v", "libx265", "-profile:v", "main10", "-preset", "medium", "-crf", "16",
+            "-tag:v", "hvc1", "-x265-params", params,
+            "-movflags", "+faststart", "-f", "mp4", str(destination),
+        ]
+    base = input_args + [
+        "-color_primaries", "bt709", "-color_trc", "bt709",
+        "-colorspace", "bt709", "-color_range", "tv",
+    ]
+    scale = "scale=out_color_matrix=bt709:out_range=tv:flags=accurate_rnd+full_chroma_int+lanczos"
     if codec == "prores":
-        return base + ["-vf", scale + ",format=yuv422p10le", "-c:v", "prores_ks", "-profile:v", "2",
-                       "-vendor", "apl0", "-f", "mov", str(destination)]
+        return base + [
+            "-vf", scale + ",format=yuv422p10le",
+            "-c:v", "prores_ks", "-profile:v", "3", "-quant_mat", "hq",
+            "-vendor", "apl0", "-f", "mov", str(destination),
+        ]
     rate = bitrate(width, height, fps)
-    return base + ["-vf", scale + ",format=yuv420p", "-c:v", "libx264", "-profile:v", "high",
-                   "-preset", "medium", "-b:v", str(rate), "-maxrate", str(rate * 3 // 2),
-                   "-bufsize", str(rate * 2), "-g", str(fps * 2), "-bf", "0",
-                   "-movflags", "+faststart", "-f", "mp4", str(destination)]
+    return base + [
+        "-vf", scale + ",format=yuv420p",
+        "-c:v", "libx264", "-profile:v", "high", "-preset", "slow", "-crf", "15",
+        "-maxrate", str(rate * 3 // 2), "-bufsize", str(rate * 2),
+        "-g", str(fps * 2), "-bf", "2", "-aq-mode", "3",
+        "-x264-params", "deblock=-1,-1:psy-rd=1.00,0.15:colorprim=bt709:transfer=bt709:colormatrix=bt709",
+        "-movflags", "+faststart", "-f", "mp4", str(destination),
+    ]
 
 
 def write(destination, frames, fps, width, height, codec="h264"):
-    """Encode an iterable of top-down RGB8 frames and atomically publish the file."""
+    """Encode an iterable of top-down RGB8 (uint8) or RGB16 (uint16) frames atomically."""
     destination = Path(destination)
     if os.path.lexists(destination):
         raise FileExistsError(f"Keeping existing movie at {destination}.")
     if any(type(x) is not int or x <= 0 or x % 2 for x in (width, height)):
-        raise ValueError("H.264 requires positive even frame dimensions.")
+        raise ValueError("H.264/HEVC requires positive even frame dimensions.")
+    iterator = iter(frames)
+    try:
+        first = np.ascontiguousarray(next(iterator))
+    except StopIteration:
+        raise ValueError("No frames to encode") from None
+    if first.shape != (height, width, 3) or first.dtype not in (np.uint8, np.uint16):
+        raise ValueError("Expected RGB8 (uint8) or RGB16 (uint16) frames at the requested dimensions")
+    expected_dtype = first.dtype
+    pix_fmt = "rgb48le" if expected_dtype == np.uint16 else "rgb24"
     with tempfile.TemporaryDirectory(prefix=".movie-", dir=destination.parent) as staging:
         temp = Path(staging) / destination.name
-        process = subprocess.Popen(command(temp, fps, width, height, codec),
+        process = subprocess.Popen(command(temp, fps, width, height, codec, pix_fmt),
                                    stdin=subprocess.PIPE, stderr=subprocess.PIPE)
         count = 0
         try:
-            for rgb in frames:
+            process.stdin.write(first.tobytes())
+            count += 1
+            for rgb in iterator:
                 rgb = np.ascontiguousarray(rgb)
-                if rgb.shape != (height, width, 3) or rgb.dtype != np.uint8:
-                    raise ValueError("Expected RGB8 frames at the requested dimensions")
+                if rgb.shape != (height, width, 3) or rgb.dtype != expected_dtype:
+                    raise ValueError(f"Expected {pix_fmt} frames at the requested dimensions")
                 process.stdin.write(rgb.tobytes())
                 count += 1
         except BrokenPipeError:

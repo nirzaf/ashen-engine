@@ -75,4 +75,24 @@ if [[ ! -x "$python" ]] || ! cmp -s linux.lock "$env_dir/installed.lock"; then
 fi
 
 mkdir -p .build takes
+library=.build/libashen_linux.so
+sources=(mac/metal/Cloth.cpp mac/metal/Clay.cpp linux/native/bend.cpp)
+headers=(linux/native/simd/simd.h linux/native/dispatch/dispatch.h)
+flags=(-std=c++17 -O3 -shared -fPIC -pthread -Wno-unknown-pragmas -Ilinux/native)
+key=$(printf '%s\n' "${flags[@]}" "$(sha256sum "${sources[@]}" "${headers[@]}")" | sha256sum)
+if [[ ! -f "$library" || ! -f .build/linux-compiler.key || "$key" != "$(cat .build/linux-compiler.key)" ]]; then
+    cxx=$(command -v g++ || command -v clang++ || true)
+    if [[ -z "$cxx" ]]; then
+        echo "Install g++ or clang++ to build the native Linux cloth, sculpt and skeletal library." >&2
+        exit 1
+    fi
+    echo "Building the native Linux cloth/sculpt/skeletal library…" >&2
+    temporary=$(mktemp -d "$PWD/.build/compile.XXXXXXXX")
+    trap 'rm -f "$temporary/libashen_linux.so"; rmdir "$temporary"' EXIT
+    "$cxx" "${flags[@]}" "${sources[@]}" -o "$temporary/libashen_linux.so"
+    mv "$temporary/libashen_linux.so" "$library"
+    rmdir "$temporary"
+    trap - EXIT
+    printf '%s\n' "$key" > .build/linux-compiler.key
+fi
 exec "$python" -I -B linux/main.py "$@"

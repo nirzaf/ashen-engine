@@ -223,13 +223,17 @@ def run(action, params, script=None, *, local=False, film=None, backend=None, wa
             raise Problem("film","Pass a movie path or the take ID returned by render")
         return sound.create(TAKES,action,params,film=film)
     if action == "bring":
-        if backend: raise Problem("action", "Bring pictures in on a Mac. This backend does not draw figures yet")
+        if backend and not getattr(backend, "supports_figures", False):
+            raise Problem("action", "Bring pictures in on a Mac or OpenGL backend. This backend does not draw figures yet")
         from .figures import advance
-        return advance(params["picture"], params.get("set"), params.get("kind"), params.get("height"), way)
+        return advance(params["picture"], params.get("set"), params.get("kind"), params.get("height"), way,
+                       draw_fn=backend.render if backend else None)
     if action == "sculpt":
-        if backend: raise Problem("action", "Sculpt on a Mac. This backend does not draw sculptures yet")
+        if backend and not getattr(backend, "supports_figures", False):
+            raise Problem("action", "Sculpt on a Mac or OpenGL backend. This backend does not draw sculptures yet")
         from .sculpture import advance
-        return advance(params["sculpture"], params.get("set"), params.get("start"), params.get("near"), params.get("move"), way)
+        return advance(params["sculpture"], params.get("set"), params.get("start"), params.get("near"), params.get("move"), way,
+                       draw_fn=backend.render if backend else None)
     if action == "capabilities":
         caps = backend.capabilities() if backend else feature_report()
         return dict(caps, sound=sound.capabilities())
