@@ -6,6 +6,7 @@ import math
 import numpy as np
 
 from ashen_core import Scene, Sun, Material
+from .focus import Attention, sharp
 from .schema import check, Problem
 from .world import geometry, settle, Sparks
 from . import dynamics
@@ -27,9 +28,9 @@ class Surface(Material):
             raise Problem("material","Use transmission and brush in 0..1, thickness in 0..0.255 metres")
 
 
-def pictured(bright=1.):
-    """The finish of a picture that keeps its own light."""
-    return Surface("#%02x%02x%02x" % ((round(255*bright),)*3), roughness=0)
+def pictured(bright=1., life=1.):
+    """The finish of a picture that keeps its own light. How metallic it is says how much light runs along its streaks."""
+    return Surface("#%02x%02x%02x" % ((round(255*bright),)*3), roughness=0, metallic=min(1., life))
 
 
 def sample(keys, t, smooth):
@@ -240,6 +241,13 @@ class Shot:
                        key.startswith(("objects.","materials.","light.direction","lamps.")) for key in data.get("tracks",{})))
         self.has_focus = (any("focus" in view for view in [data["camera"],*data.get("views",{}).values()])
                           or any(k.endswith(".focus") for k in data.get("tracks",{})))
+        words = [view["focus"] for view in [data["camera"],*data.get("views",{}).values()] if isinstance(view.get("focus"),str)]
+        self.soft = bool(words) and not any(k.endswith(".focus") for k in data.get("tracks",{}))      # the lens opens as far as looks right
+        if words:
+            self.attention = Attention(data)
+            scene, camera = self.frame(0)
+            for word in words:
+                sharp(self,scene,camera,word,0)                   # a wrong name is told at once
 
     def interval(self,time):
         view,lo,hi = "camera",0.,self.data["duration"]
@@ -266,8 +274,11 @@ class Shot:
         scene.lamps = [glow(**{k:v[k] for k in v if k!="show"}) for v in p.get("lamps",{}).values()]
         view = self.interval(time)[0]
         camera = dict(p["camera"] if view=="camera" else p["views"][view])
-        scene.focus_m = camera.pop("focus",None)
-        breathing = camera.pop("breathing",0)
+        focus = camera.pop("focus",None)
+        word = focus if isinstance(focus,str) else None
+        scene.focus_m = None if word else focus
+        breathing = 0 if word else camera.pop("breathing",0)
+        camera.pop("breathing",None)
         if breathing:
             distance = scene.focus_m or np.linalg.norm(np.subtract(camera["eye"],camera["target"]))
             zoom = 1+breathing/max(.5,distance)
@@ -275,7 +286,7 @@ class Shot:
         if frozen is not None:
             scene.objects = frozen.objects
             scene._static_token = frozen._static_token
-            return scene, self.lens(camera)
+            return self.focused(scene, self.lens(camera), word, time)
         materials = {k: Surface(**m) for k, m in p["materials"].items()}
         def transform(name):
             prop = p["objects"][name]
@@ -315,7 +326,7 @@ class Shot:
                 made = self.places[key]
                 shown[key] = made.at(time,item.get("life",1),item.get("only"),item.get("without",()),item.get("blinks"))
                 (_, mesh, bright, shift), look = shown[key][0], None
-                look = pictured(bright)
+                look = pictured(bright, item.get("life",1))
             if item["shape"] == "model":                                  # it brings its own colours
                 look = Surface("#ffffff", emission=look.emission)
             if item["shape"] == "picture":
@@ -362,9 +373,14 @@ class Shot:
         for key in self.places:
             item = p["objects"][key]
             for _, mesh, bright, shift in shown[key][1:]:
-                one = scene.add(mesh, pictured(bright), casts_shadow=False, **{k: item[k] for k in ("position","rotation","scale") if k in item})
+                one = scene.add(mesh, pictured(bright, item.get("life",1)), casts_shadow=False, **{k: item[k] for k in ("position","rotation","scale") if k in item})
                 one.position = one.transform @ shift+one.position
-        return scene, self.lens(camera)
+        return self.focused(scene, self.lens(camera), word, time)
+
+    def focused(self, scene, camera, word, time):
+        if word:
+            scene.focus_m, scene.aperture_mm = sharp(self,scene,camera,word,time)
+        return scene, camera
 
     def lens(self, camera):
         """A model can be a ring or a harbour, so its shots see as near and as far as they need to."""

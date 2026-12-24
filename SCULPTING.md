@@ -33,25 +33,54 @@ Over MCP call `ashen_sculpt` with `{"sculpture":"NAME"}`. The sheet comes back a
 ./run.sh agent sculpt sam --start person
 ```
 
-The answer is a dressed adult, right from every side. Say who it is.
+The answer is a dressed adult woman, right from every side. Say who it is.
+
+These people are ready to begin from. Each one has a face, a build and hair of their own.
+
+| `--start` | Who you get |
+| --- | --- |
+| `person` | A woman with warm skin and dark brown hair in a ponytail, in a tank top and shorts |
+| `amara` | A woman with deep brown skin and full, wavy black hair |
+| `mei` | A woman with light skin and straight black hair |
+| `sofia` | A woman with olive skin and long dark waves |
+| `man` | A man with light skin, short brown hair and stubble |
+| `marcus` | A man with dark skin, close-cut hair and a short beard |
+| `rafael` | A man with tan skin, longer dark hair and a beard |
 
 Begin from any finished sculpture the same way. `--start traveler` copies a person in a jacket, vest, belt, trousers and laced boots, and `--start sam` copies one of your own. The copy is yours to change and the first one stays as it is.
 
 ```bash
-./run.sh agent sculpt sam --set '{"measures": {"male": 1, "jaw": 1.05}, "hair": {"length": 6, "color": "#2b1d15"}, "skin": {"color": "#a8714f"}, "shirt": {"color": "#2f4d63"}}'
+./run.sh agent sculpt sam --set '{"measures": {"jaw": 1.0, "lips": 1.2, "age": 0.3}, "hair": {"color": "#6b4a30", "ponytail": null, "length": 40}, "skin": {"color": "#a8714f"}, "shirt": {"color": "#2f4d63"}}'
 ```
 
 | Part | What to send |
 | --- | --- |
-| `measures` | `male` and `muscle` from 0 to 1. `jaw`, `cheeks`, `lips`, `nose`, `build`, `waist`, `hips`, `shoulders` and `bust` around 1. `smile` from 0 to 1. The mouth opens and shows its teeth from about 0.25, and `open` says how far, with 0 for closed lips. `full` from 0 to 1 rounds the cheeks. |
+| `measures` | `male` and `muscle` from 0 to 1. A trained stomach shows once `muscle` is up. `jaw`, `cheeks`, `lips`, `nose`, `build`, `waist`, `hips`, `shoulders` and `bust` around 1. `smile` from 0 to 1. The mouth opens and shows its teeth from about 0.25, and `open` says how far, with 0 for closed lips. `full` from 0 to 1 rounds the cheeks. `age`, `freckles`, `pores` and `oil` [change the skin](#skin). |
 | `skin` | `color`, and any stroke you name to sculpt further |
 | `eyes` | `color`, `iris`, `gaze` as `[right, up]` in degrees |
-| `hair` | `color`, `length` in centimetres, `part`, `wave`, `sweep`, `volume`. `bun` as `[x, y, z, radius]`, or a list of them, puts it up, and `loose` above 1 lets more curls escape. `locks` are strands you draw yourself, each a path of `[x, y, z, radius]`. |
+| `hair` | `color`, `length` in centimetres, `part`, `wave`, `sweep`, `volume`. `bun` as `[x, y, z, radius]`, or a list of them, puts it up, and `loose` above 1 lets more curls escape. `ponytail` as `[x, y, z]` ties it there and lets `length` hang down. `locks` are strands you draw yourself, each a path of `[x, y, z, radius]`. |
 | `brows`, `lashes` | `color`, with `volume` for brows and `length` for lashes |
 | `beard` | Add it with `{"grow": "beard", "on": "skin", "color": "#1d1511", "length": 0.14}`. The length in centimetres takes it from stubble to a full beard. |
-| `shirt`, `jeans`, `shoes` | `color`. `slack` above 1 gives a garment more folds. Remove a garment with `null` and a fitted suit takes its place. |
+| `shirt`, `jeans`, `shoes` | `color`. `from` picks the cut: `shirt` or `tank`, and `jeans` or `shorts`. `slack` above 1 gives a garment more folds. Remove a garment with `null` and a fitted suit takes its place. |
 
 Use `--near face` for the face.
+
+### Skin
+
+A person's skin needs no settings. Pores open on the nose and cheeks, lips and knuckles crease, the nose, ears and knuckles run redder, and palms are paler on dark skin. The marks stay in place when the figure moves, and a `smile` creases the corners of the eyes. Four words in `measures` change it.
+
+| Word | What it does |
+| --- | --- |
+| `age` | 0 is a young adult, 0.5 about fifty and 1 about eighty. Adds folds to the face and neck, hollow cheeks and temples, a softer jaw, finer lines everywhere, thinner lips, veins and sun spots. Hair keeps its color, so make it gray yourself. |
+| `freckles` | 0 for none to 1 for many, mostly where the sun reaches |
+| `pores` | 1 is usual, 0 hides them and 1.6 opens them wide |
+| `oil` | 1 is usual, 0 is dry and powdered, 1.6 shines on the nose, cheeks and forehead |
+
+```bash
+./run.sh agent sculpt sam --near face --set '{"measures": {"age": 0.8, "oil": 0.7}, "hair": {"color": "#8d8882"}}'
+```
+
+Colors painted from [a picture](#make-it-look-like-a-picture) replace the colors here. The pores and lines stay.
 
 ### Change a face by its places
 
@@ -246,7 +275,7 @@ In JSON a sculpture is one object. Its size in metres comes from its centimetres
 
 In Python use `s.sculpt("dragon", (0, 0, 0), do="walk", heading=40)`. `do`, `pose` and `life` work [as they do for figures](PICTURES.md#use-it-in-a-scene). `tag` can be a dictionary with one for each part, so a shader can treat skin, hair and cloth differently. A floor far larger than the subject should have `"casts_shadow": false`, which keeps the shadows under it sharp.
 
-Draw people and fur with `--quality cinema --lighting gi --subframes 16` for the closest look at skin, eyes and hair.
+Draw people and fur with `--quality cinema --lighting gi --subframes 16` for the closest look at skin, eyes and hair. Pores show when a face fills most of the picture, in every preset. A light from the side brings them out.
 
 ## Limits
 

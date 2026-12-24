@@ -13,7 +13,7 @@ sudo apt install libegl1 libgl1-mesa-dri          # Debian, Ubuntu
 sudo dnf install mesa-libEGL mesa-dri-drivers      # Fedora
 ```
 
-The cinematic presets and precision controls below require this checkout. The older [Linux release archive](https://github.com/embwl0x/ashen-engine/releases/download/studio-places-1.1/Ashen-Linux-Engine.tar.gz) predates these features. From the repository root, run
+The cinematic presets and precision controls below require this checkout. The upstream [Studio Figures Linux archive](https://github.com/embwl0x/ashen-engine/releases/download/studio-figures/Ashen-Linux-Engine.tar.gz) predates these features. From the repository root, run
 
 ```sh
 ./run.sh setup

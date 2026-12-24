@@ -268,8 +268,13 @@ class Renderer:
         dy = 368 * np.linalg.norm(np.array(view.up)) / self.height
         view.star_width = float(1. + 62.*(dx*dx+dy*dy)/(12.*self.subframes*self.samples))
         view.cloud_phase = (i+.5) / self.subframes
-        if self.aperture:
-            self._focus_m = lens(view, camera, scene, self.aperture, self.focus, i, self.subframes)
+        aperture = (self.aperture or getattr(scene, "aperture_mm", 0)) if self.subframes > 1 else 0
+        if not 0 <= aperture <= 150:
+            raise ValueError("Expected a scene aperture between 0 and 150 mm")
+        self._stats["aperture_mm"] = aperture
+        self._focus_m = None
+        if aperture:
+            self._focus_m = lens(view, camera, scene, aperture, self.focus, i, self.subframes)
             self._focus_samples.append(self._focus_m)
         wp.launch(film.accumulate, dim=self._linear.shape, inputs=[world, view, cfg], outputs=[self._linear])
         return geometry is not None

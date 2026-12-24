@@ -7,6 +7,7 @@ The original [Windows rc6 kits](../WINDOWS.md) define the Core and Bridge refere
 | Capability | Windows rc6 | macOS Metal | Linux OpenGL | Linux Warp / CUDA |
 | --- | --- | --- | --- | --- |
 | Original Core scenes | I, reference | I, port | I, rc6 compatibility for plain Core | P, translated materials |
+| Figures textured from several photographs | — | I, Metal texture projection | —, rejected | —, rejected |
 | Original Bridge flight | I, reference | I, port | I, unchanged original GL route | — |
 | Studio JSON, Python, MCP | — | I | I | P, single shots |
 | Metal and GLSL shot hooks | P, original GLSL | I, Metal | P, native GLSL and a Metal subset | —, rejected |

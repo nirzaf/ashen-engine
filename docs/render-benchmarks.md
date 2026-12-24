@@ -1,6 +1,6 @@
 # Linux visual regression
 
-Two snapshots of Ashen Studio's OpenGL renderer drew the same 86 frames from the same eight example files. The baseline is `112474f` from the fork's main branch. The second set uses the cinematic Linux renderer at `965619e`. No reference frames from a Mac or Windows machine were available in this comparison.
+Two snapshots of Ashen Studio's OpenGL renderer drew the same 86 frames from the same eight example files. The baseline is `112474f` from the fork's main branch. The second set uses the cinematic Linux renderer at `965619e`. Both captures precede the Studio Figures sync at `9a4c20b`, which changes shared character geometry. For an exact repeat use the original two commits and the current benchmark scripts. No reference frames from a Mac or Windows machine were available in this comparison.
 
 **The timing differences cannot establish a speedup.** Early baseline captures shared the machine with other jobs, and CPU clock rates sometimes dropped below 500 MHz. The second run used one CPU core and deliberate GPU cooldowns after several shaders had already run. These differences matter especially for Halo and Glass.
 
@@ -106,7 +106,7 @@ Clipping counts the percentage of pixels with at least one channel at 255. As a 
 
 ## Optional light filter
 
-After the two runs, I checked the optional OpenGL filter on the same High center frames. Use `./run.sh agent preview glass --at 0.8 --size draft --quality high --fps 24 --denoise 1` and repeat with `--denoise 0`. For Halo, use 1.5 seconds. The default is zero.
+After the two runs, I checked the optional OpenGL filter on the same High center frames. With the filter disabled both images matched the earlier pixels exactly. Use `./run.sh agent preview glass --at 0.8 --size draft --quality high --fps 24 --denoise 1` and repeat with `--denoise 0`. For Halo, use 1.5 seconds. The default is zero.
 
 In the floor region (zero-based columns 419–605 and rows 282–332), I averaged each pixel's three 8-bit channels, then measured the mean absolute difference from the average of its left and right neighbors, excluding the outer columns. With full filtering, this local horizontal contrast fell from 1.210 to 0.642 for Glass and 2.458 to 2.161 for Halo. Average brightness went from 129.02 to 129.10 and 73.23 to 73.86 respectively. This measure includes real detail as well as noise. The Glass floor looks smoother, but the filter also softens fine reflections in Halo. Review moving highlights before choosing a strength.
 

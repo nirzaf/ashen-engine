@@ -11,6 +11,7 @@
 | To know how a movie looks and sounds without playing it | [One picture of the whole movie, and what stands out](FILMS.md#watch-any-movie) | `./run.sh agent watch movie.mp4` |
 | A whole picture turned into a place the camera flies through, with the people in it breathing and blinking | [A picture as a place](PICTURES.md#a-whole-picture-as-a-place) | `./run.sh agent bring citadel` |
 | A drawing or photo turned into a figure that walks, waves or dances | [One command, repeated](PICTURES.md) | `./run.sh agent bring fox` |
+| A person or character you have pictures of from several sides, as a figure that matches each picture and moves | [Put them in a folder](PICTURES.md#a-person-from-several-pictures). With too few, the answer has the words to get the rest drawn. | `./run.sh agent bring FOLDER` |
 | A model made in Blender, Maya or bought in a store, up to millions of polygons, with its pictures, bones, clips and face shapes | [Bring in its `.glb`, `.gltf`, `.fbx`, `.obj`, `.stl` or `.ply` file](MODELS.md) | `./run.sh agent bring robot.glb` |
 | A lifelike person, an animal or any object made from scratch, standing, walking or flying | [Sculpt it with one command, repeated](SCULPTING.md) | `./run.sh agent sculpt sam --start person` |
 | A finished, dressed person to begin with, and a face changed place by place | [Copy the traveler](SCULPTING.md#start-with-a-person), then [move the chin, eyes or lips by centimetres](SCULPTING.md#change-a-face-by-its-places) | `./run.sh agent sculpt mia --start traveler` |

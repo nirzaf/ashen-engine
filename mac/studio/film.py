@@ -2,6 +2,7 @@
 helpers at once. A finished piece is kept until something it was made from changes, so a
 second look costs only what is new and a stopped film goes on where it was."""
 import ast
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import redirect_stdout
 from hashlib import sha256
 import json
@@ -30,6 +31,7 @@ RGB16 = getattr(quality, "RGB16", False)
 ROOT = Path(__file__).resolve().parents[2]
 FILMS = ROOT/"takes"/"films"
 MOVIES = (".mp4", ".mov", ".m4v")
+PICTURES = (".jpg", ".jpeg", ".png", ".webp")
 SOUNDS = (".wav", ".mp3", ".m4a", ".aiff", ".aif", ".aac", ".flac", ".caf")
 LOOK = {k: v for k, v in OPTIONS.items() if k != "dry_run"}
 WORD = {"type": "string"}
@@ -43,16 +45,18 @@ TITLE = record({
     "opacity": number(0, 1), "shade": {**number(0, 1), "description": "The soft dark behind the letters. Default 0.5."},
     "align": choice("left", "center", "right"), "spacing": number(-1, 20), "line": number(.1, 20),
     "fade": {**number(0, 5), "description": "Seconds to come and go. Default 0.35."}}, "text")
+FOCUS = {"anyOf": [WORD, {"type": "boolean"}, number(.001, 10000)], "description": "Who stays sharp while the rest falls soft. auto, the default where there are people, follows whoever speaks, else whoever acts, else whoever the camera looks at. A name such as hero stays with them. false keeps everything sharp."}
 SHOT = record({
     "name": {"type": "string", "pattern": r"^[A-Za-z0-9][A-Za-z0-9 _.-]{0,47}$"},
-    "scene": {"anyOf": [WORD, {"type": "object"}], "description": "A scene .json, a trusted .py shot, a movie, a built-in scene, a saved revision, or a scene object. Files are found beside film.json."},
+    "scene": {"anyOf": [WORD, {"type": "object"}], "description": "A picture, a scene .json, a trusted .py shot, a movie, a built-in scene, a saved revision, or a scene object. A picture comes alive by itself: the camera flies through it, people breathe and blink, and light runs along its streaks. Files are found beside film.json."},
+    "camera": {"anyOf": [choice("push", "pull", "drift", "orbit", "rise", "into", "still"), {"type": "object"}], "description": "How the camera goes through a picture: a move, or {\"move\": \"orbit\", \"look\": \"person_1\", \"strength\": 1, \"close\": 0.4}. close runs from 0, the whole picture, to 1, right up to who it looks at."},
     "patch": {"type": "object", "description": "Changes to a JSON scene for this shot alone."},
     "seconds": {**number(.1, 600), "description": "Length in the film. Defaults to what is left of the scene."},
     "from": {**number(0, 3600), "description": "Second of the scene to start at."},
     "fade": {**number(0, 5), "description": "Seconds to blend in over the end of the shot before. The first shot fades in from black."},
     "cues": {**array(sound.CUE, 0, 64), "description": "Sound effects, timed from the start of this shot, so they move along with it."},
     "titles": {**array(TITLE, 0, 32), "description": "Words on the picture: a title, a name, a caption."},
-    "footsteps": {"type": "boolean"}, "impacts": {"type": "boolean"},
+    "focus": FOCUS, "footsteps": {"type": "boolean"}, "impacts": {"type": "boolean"},
     "look": record(LOOK)}, "scene")
 FILM = record({
     "title": WORD, "shots": array(SHOT, 0, 200),
@@ -60,7 +64,7 @@ FILM = record({
     "size": {**SIZE, "description": "Of the finished film: hd, full, 4k, or exact pixels such as 1080x1350. Default full."},
     "aspect": choice("wide", "portrait", "square"),
     "fps": {"type": "integer", "enum": [24, 25, 30, 50, 60, 120], "description": "Default 60."},
-    "codec": choice(*(key for key in CODECS if key != "png16")), "look": record(LOOK),
+    "codec": choice(*(key for key in CODECS if key != "png16")), "look": record(LOOK), "focus": FOCUS,
     "fade_out": {**number(0, 10), "description": "Seconds to go to black at the end."},
     "fine": {**array(WORD, 0, 200), "description": "What `found` names that is meant to be so, by its id, such as \"open jump\". It is not brought up again."},
     "sound": {"anyOf": [WORD, {"type": "boolean"}, record({**sound.OPTIONS, **sound.LOCAL})],
@@ -149,6 +153,113 @@ def length(file):
     print(json.dumps(list(Script(file).data.values())))
 
 
+def watched(data, want, chosen=False):
+    """Set the lens of a scene for a film. Where a scene has its own focus, only the shot itself can change it."""
+    from .focus import PEOPLE
+    if not isinstance(data, dict) or not isinstance(data.get("camera"), dict) or not isinstance(data.get("objects"), dict):
+        return data
+    views = [data["camera"], *(v for v in data.get("views", {}).values() if isinstance(v, dict))]
+    own = any("focus" in v for v in views) or any(k.endswith(".focus") for k in data.get("tracks", {}))
+    people = any(isinstance(q, dict) and q.get("shape") in PEOPLE for q in data["objects"].values())
+    if own and not chosen or want in (True, "auto") and not people:
+        return data
+    keep = lambda v: {**{k: q for k, q in v.items() if k != "focus"}, **({} if want is False else {"focus": "auto" if want is True else want})}
+    out = {**data, "camera": keep(data["camera"])}
+    if data.get("views"):
+        out["views"] = {k: keep(v) for k, v in data["views"].items()}
+    if own:
+        out["tracks"] = {k: v for k, v in data["tracks"].items() if not k.endswith(".focus")}
+    return out
+
+
+def alive(file, known={}):
+    """The place a picture became."""
+    from . import places
+    key = mark(file)
+    if known.get(key) is None:
+        list_ = read(places.HOME/"pictures.json")
+        name = list_.get(key)
+        if not name or not (places.HOME/name/"reading.json").is_file():
+            name = places.take(file)
+            write(places.HOME/"pictures.json", {**read(places.HOME/"pictures.json"), key: name})
+        known[key] = name
+    return known[key]
+
+
+def awake(files):
+    """Read many pictures at once, each with a helper of its own, and build their places."""
+    from . import places
+    (ROOT/"takes"/"places").mkdir(parents=True, exist_ok=True)
+    known = read(places.HOME/"pictures.json")
+    new = [f for f in files if not (known.get(mark(f)) and (places.HOME/known[mark(f)]/"built.json").is_file())]
+    def one(file):
+        done = subprocess.run(python(f"one_place; one_place({str(file)!r})"), capture_output=True, text=True)
+        said = (done.stdout.strip().splitlines() or [""])[-1]
+        if done.returncode or not said.startswith("{"):
+            raise Problem(Path(file).name, (done.stderr.strip().splitlines() or ["This picture could not be read"])[-1])
+        return json.loads(said)
+    with ThreadPoolExecutor(max(1, min(4, os.cpu_count()//3))) as pool:
+        made = list(pool.map(one, new))
+    for m in made:
+        if "failed" in m:
+            raise Problem(m["failed"]["path"], m["failed"]["message"])
+    if made:
+        write(places.HOME/"pictures.json", {**read(places.HOME/"pictures.json"), **{mark(f): m["place"] for f, m in zip(new, made)}})
+
+
+def one_place(file):
+    from . import places
+    try:
+        with redirect_stdout(sys.stderr):
+            name = places.take(file)
+        print(json.dumps({"place": name}))
+    except Exception as exc:
+        from .agent import failure
+        print(json.dumps({"failed": failure(exc)}))
+
+
+def pictures_in(folder):
+    """The pictures of a folder in the order of their names, and what was left out: contact sheets and the like, and
+    pictures without a number where most have one."""
+    number_ = lambda p: [int(q) if q.isdigit() else q.lower() for q in re.split(r"(\d+)", p.name)]
+    every = sorted((p for p in folder.iterdir() if p.is_file() and p.suffix.lower() in PICTURES and not p.name.startswith(".")), key=lambda p: [(isinstance(q, str), q) for q in number_(p)])
+    own = [p for p in every if not re.search(r"contact.?sheet|storyboard|thumbnail|preview", p.name, re.I)]
+    told_ = [p for p in own if p.name[0].isdigit()]
+    if len(told_) >= 3 and 2*len(told_) >= len(own):
+        own = told_
+    return own, [p.name for p in every if p not in own]
+
+
+def from_pictures(folder, pictures):
+    """A film of every picture: how the camera goes through each, how long, and music that lands on the cuts."""
+    from . import places
+    awake(pictures)
+    names = [alive(p) for p in pictures]
+    long = [5.] if len(names) == 1 else [4.5, 5, 4, 5.5, 4, 4.5]
+    shots = []
+    for i, (p, camera) in enumerate(zip(pictures, places.direct(names))):
+        stem = re.sub(r"[^A-Za-z0-9 _.-]+", " ", p.stem).strip(" ._-")[:40] or f"picture {i+1}"
+        shots.append({"name": stem, "scene": str(p), "seconds": 6 if 0 < i == len(names)-1 else long[i % len(long)], "camera": camera, **({"fade": .5} if i and i % 4 == 0 else {})})
+    shots[0]["fade"] = .6
+    return {"title": folder.name.replace("-", " ").replace("_", " ").title(), "shots": shots, "sound": {"soundtrack": "auto"}, "fade_out": 1.2}
+
+
+def by_name(doc, change):
+    """Changes to single shots, given by their names. The rest of the list stays."""
+    out = [dict(s) for s in doc.get("shots", [])]
+    from .agent import merge
+    at = {s.get("name") or (Path(s["scene"]).stem if isinstance(s["scene"], str) else f"shot {i+1}"): i for i, s in enumerate(out)}
+    for name, q in change.items():
+        near = [n for n in at if n == name] or [n for n in at if n.lower().startswith(str(name).lower())]
+        if len(near) == 1:
+            out[at[near[0]]] = q if q is None else merge(out[at[near[0]]], q)
+        elif near or not isinstance(q, dict) or "scene" not in q:
+            raise Problem(f"set.shots.{name}", "Shots here: "+", ".join(at)+". A new one needs a scene")
+        else:
+            out.append({"name": name, **q})
+    return [s for s in out if s is not None]
+
+
 class Film:
     """film.json, checked and laid out in frames."""
 
@@ -211,6 +322,8 @@ class Film:
 
     def source(self, item, path):
         """How to draw one shot, and how long it is by itself."""
+        from .agent import decode, load, merge, own_pictures
+        from .schema import SCENE
         scene, start = item["scene"], item.get("from", 0)
         kind = Path(scene).suffix.lower() if isinstance(scene, str) else ""
         one = dict(kind="scene", aspect=None, look={**self.doc.get("look", {}), **item.get("look", {})}, **{"from": start},
@@ -220,6 +333,23 @@ class Film:
             file = self.find(scene, path+".scene")
             whole = media.info(file)["seconds"]
             one.update(kind="movie", file=str(file))
+        elif kind in PICTURES:
+            from . import places
+            file = self.find(scene, path+".scene")
+            one["place"] = alive(file)
+            camera = item.get("camera")
+            camera = {"move": camera} if isinstance(camera, str) else camera
+            if camera:
+                reading = json.loads((places.folder(one["place"])/"reading.json").read_text())
+                places.edit({"things": {}}, {"camera": camera}, (100, 100))
+                if camera.get("look") not in (None, *reading["things"]):
+                    raise Problem(path+".camera.look", "This picture has "+(", ".join(reading["things"]) or "nothing that stands in front"))
+            lasts = start+item.get("seconds", (camera or {}).get("seconds", 5))
+            shape = self.doc.get("aspect") or "wide"
+            data = merge(places.shot(one["place"], camera, lasts, shape), item.get("patch", {}))
+            data = watched(data, item.get("focus", self.doc.get("focus", True)))
+            validate(data, SCENE, path+".scene")
+            whole, one["aspect"], one["data"] = lasts, shape, data
         elif kind == ".py":
             file = self.find(scene, path+".scene")
             try:
@@ -230,16 +360,17 @@ class Film:
                 raise Problem(path+".scene", f"{file.name}: {exc}") from None
             one.update(kind="shot", file=str(file))
         else:
-            from .agent import decode, load, merge, own_pictures
-            from .schema import SCENE
             old = decode(self.find(scene, path+".scene").read_bytes()) if kind == ".json" else load(scene)
             data = merge(old, item.get("patch", {}))
             if not self.local:
                 own_pictures(data, None if isinstance(scene, dict) else old, path+".scene")
+            data = watched(data, item.get("focus", self.doc.get("focus", True)), chosen="focus" in item)
             validate(data, SCENE, path+".scene")
             data["objects"] = dict(sorted(data["objects"].items()))
             whole, one["aspect"] = data["duration"], data.get("aspect", "wide")
             one["data"] = data
+        if "camera" in item and "place" not in one:
+            raise Problem(path+".camera", "This moves the camera through a picture. A JSON scene has its own camera, which patch can change")
         if item.get("patch") and one["kind"] != "scene":
             raise Problem(path+".patch", "Only JSON scenes take a patch. Change the file instead")
         if (one["footsteps"] or one["impacts"]) and one["kind"] != "scene":
@@ -383,7 +514,9 @@ class _Drawn:
         look = dict(draw["look"])
         if getattr(shot, "places", None) and look.get("subframes") == 24:
             look["subframes"] = 48                                             # as many as the glow round a thing cut from a picture wants
-        if getattr(shot, "has_focus", False) and look.get("subframes", 4) > 1:
+        elif getattr(shot, "soft", False) and look.get("subframes") in (4, 24):
+            look["subframes"] = 32 if look["subframes"] == 24 else 16 if getattr(shot, "places", None) else 8                   # a soft edge is many sharp ones
+        if getattr(shot, "has_focus", False) and not getattr(shot, "soft", False) and look.get("subframes", 4) > 1:
             look.setdefault("aperture", 6)
         plan, settings = resolve(dict(look, codec=job["codec"]), "render", job["name"], w, h, 1, job["fps"])
         shot.data["duration"] = max(shot.data["duration"], self.first+draw["seconds"])
@@ -744,7 +877,10 @@ def place(name, local=True):
     elif path.name == "film.json":
         return path.resolve().parent
     elif path.is_dir() and ("/" in name or (path/"film.json").is_file()):
-        return path.resolve()
+        path = path.resolve()
+        if not (path/"film.json").is_file() and pictures_in(path)[0]:            # pictures stay alone, and their film gets a folder of its own
+            return FILMS/(re.sub(r"[^A-Za-z0-9_-]+", "-", path.name).strip("-_")[:47] or "pictures")
+        return path
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_-]{0,47}", name):
         raise Problem("film", "Name the film with letters, digits, - and _, or pass its folder")
     if any(p.is_symlink() for p in (FILMS.parent, FILMS, FILMS/name, FILMS/name/"film.json", FILMS/name/"pieces")):
@@ -757,6 +893,9 @@ def advance(name, change=None, final=False, near=None, wait=None, stop=False, wa
     from .agent import merge
     local = way == "cli"
     folder = place(name, local)
+    given = Path(name).expanduser() if local else None
+    given = given.resolve() if given and given.is_dir() and folder != given.resolve() and "/" in name else None
+    name = folder.name if given else name
     call = {"film": name}
 
     def go(**more):
@@ -772,10 +911,18 @@ def advance(name, change=None, final=False, near=None, wait=None, stop=False, wa
     if local and folder == FILMS/name and not listed.exists() and (ROOT/"examples"/name/"film.json").is_file():
         shutil.copytree(ROOT/"examples"/name, folder, dirs_exist_ok=True, ignore=shutil.ignore_patterns("pieces", "*.mp4", "*.jpg", "__pycache__"))
     (folder/"pieces").mkdir(parents=True, exist_ok=True)
+    left_out = None
+    if given and not (read(listed).get("shots")):
+        found_, left_out = pictures_in(given)
+        write(listed, validated(from_pictures(folder, found_[:200])))
     if not listed.exists():
         write(listed, {"title": folder.name.replace("-", " ").replace("_", " ").title(), "shots": []})
     if change:
         before = listed.read_text()
+        if isinstance(change.get("shots"), dict):
+            change = {**change, "shots": by_name(json.loads(before), change["shots"])}
+        beside = [(folder/s["scene"] if not Path(s["scene"]).expanduser().is_absolute() else Path(s["scene"]).expanduser()) for s in change.get("shots") or [] if isinstance(s, dict) and isinstance(s.get("scene"), str) and Path(s["scene"]).suffix.lower() in PICTURES]
+        awake([p for p in beside if p.is_file() and (local or p.resolve().is_relative_to(folder.resolve()))])
         write(listed, validated(merge(read(listed), change)))
         try:
             Film(folder, final, local)
@@ -784,14 +931,16 @@ def advance(name, change=None, final=False, near=None, wait=None, stop=False, wa
             raise
     film = Film(folder, final, local)
     answer = dict(film=folder.name, folder=str(folder), ready=False, seconds=round(film.seconds, 3),
-                  shots=[dict(name=s["name"], start=round(s["start"]/film.fps, 3), seconds=round(s["frames"]/film.fps, 3)) for s in film.shots])
+                  shots=[dict(name=s["name"], start=round(s["start"]/film.fps, 3), seconds=round(s["frames"]/film.fps, 3), **({"place": s["place"], "camera": (item["camera"]["move"] if isinstance(item.get("camera"), dict) else item.get("camera")) or "push"} if "place" in s else {})) for s, item in zip(film.shots, film.doc["shots"])])
+    if left_out:
+        answer["left_out"] = left_out[:20]
     now = running(folder)
     if stop:
         if now:
             halt(now)
         return dict(answer, do="Stopped. Finished pieces are kept, so the next run goes on from here.", next=go(**({"final": True} if final else {})))
     if not film.shots:
-        return dict(answer, do=f"Write the shots as JSON scenes or Python files in {folder}, then list them with set. `example` shows two. "
+        return dict(answer, do=f"Have pictures? Pass their folder, ./run.sh agent film FOLDER, and every one becomes a living shot. Otherwise write the shots as JSON scenes or Python files in {folder}, then list them with set. `example` shows two. "
                     "A scene can also be a built-in such as halo, or a movie.", example=EXAMPLE, next=go(set={"shots": [{"name": "open", "scene": "halo", "seconds": 3}]}))
     key, note = plan_key(film), folder/"pieces"/("final.json" if final else "draft.json")
     more = {"final": True} if final else {}
@@ -850,10 +999,16 @@ def advance(name, change=None, final=False, near=None, wait=None, stop=False, wa
         do = (f"Look at the sheet. {first['what']} {first['fix']}"+(f" {len(wrong)-1} more in `found`." if len(wrong) > 1 else "")
               + f" If it is meant to be so, set fine to {json.dumps([*film.doc.get('fine', []), first['id']])}.")
         return dict(answer, do=do, next=go(**more))
+    lively = next((s for s in answer["shots"] if "place" in s), None)
+    if lively:                                                          # what an agent can say about a picture, by the name of its shot
+        answer["change"] = go(set={"shots": {lively["name"]: {"camera": {"move": "orbit", "close": .4}, "seconds": 5}}})
+        from .place import MOVES
+        answer["moves"] = list(MOVES)
+        answer["picture"] = {"tool": "ashen_bring", "arguments": {"picture": lively["place"]}} if way == "mcp" else {"action": "bring", "picture": lively["place"]} if way == "call" else f"./run.sh agent bring {lively['place']}"
     if final:
         give = " ".join(f"{answer[k]} is the {w}." for k, w in (("share", "copy to share"), ("phone", "small one for a phone")) if k in answer)
         return dict(answer, ready=True, do=f"Finished. Look at the sheet once more, then give the person {answer['movie']}. {give}".strip(), next=go(final=True))
-    return dict(answer, ready=True, do="Look at the sheet and compare every shot with what you wanted. Change a shot's file and run film again to redraw only that. "
+    return dict(answer, ready=True, do=("Look at the sheet. Change a shot by its name as in `change`: its camera, its length, or null to leave it out. The order is the order of the list. To put right what a picture shows, such as an outline or the eyes, run `picture` with its place. Only what changed is drawn again. " if lively else "Look at the sheet and compare every shot with what you wanted. Change a shot's file and run film again to redraw only that. ")
                 + ("Read `found` too. " if found else "")+"When it is right, run next for the full size.", next=go(final=True))
 
 

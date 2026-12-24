@@ -381,6 +381,25 @@ class Cinematic(unittest.TestCase):
         with self.assertRaises(ValueError):
             focus_distance(None,scene,camera,camera.eye)
 
+    def test_named_focus_opens_lens_and_resets_on_cut(self):
+        from ashen_core import Renderer
+        from studio.scene import Shot
+        data = dict(version="1", duration=1, camera=dict(eye=[0,-3,1],target=[0,0,1],focus="ball"),
+                    views=dict(wide=dict(eye=[0,-5,1],target=[0,0,1])),
+                    cuts=[dict(at=.5,view="wide")], materials={"paint":{"color":"#ffaa00"}},
+                    objects={"ball":{"shape":"sphere","material":"paint","position":[0,-1,1]}})
+        shot = Shot(data)
+        scene, camera = shot.frame(.25)
+        self.assertGreater(scene.aperture_mm,0)
+        self.assertAlmostEqual(scene.focus_m,2)
+        with Renderer(96,64,128,1,subframes=2) as r:
+            r.render(scene,camera)
+            self.assertEqual(r.device["aperture_mm"],scene.aperture_mm)
+            self.assertEqual(r.device["focus_samples_m"],[scene.focus_m]*2)
+            r.render(*shot.frame(.5))
+            self.assertEqual(r.device["focus_samples_m"],[])
+            self.assertEqual(r.device["aperture_mm"],0)
+
     def test_offscreen_emission_and_static_bvh(self):
         from ashen_core import Renderer
         from studio.direct import Stage

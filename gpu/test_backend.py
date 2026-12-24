@@ -147,6 +147,15 @@ class HeadlessTests(unittest.TestCase):
             np.testing.assert_array_equal(flat,fixed)
             self.assertEqual(r.device["focus_samples_m"], [2., 2.])
 
+        with self.renderer(96,64,samples=1,subframes=2) as r:
+            scene, camera = pose(2.)
+            scene.aperture_mm = 120
+            np.testing.assert_array_equal(r.render(scene,camera), flat)
+            self.assertEqual(r.device["focus_samples_m"], [2., 2.])
+            r.render(*pose(None))
+            self.assertEqual(r.device["focus_samples_m"], [])
+            self.assertIsNone(r.device["focus_m"])
+
     def test_hdr_precision_and_gi(self):
         scene = Scene()
         scene.add(box(1,1,1), Surface("#ffbb88",emission=5))

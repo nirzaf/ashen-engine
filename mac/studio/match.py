@@ -222,11 +222,13 @@ def meet(doc, spots, skin, loose=.5, tell=False):
     """Solve a sculpture's `match`. Returns the shape, a view for every picture and how far, in cm, each mark still is."""
     pictures = {}
     for n, q in doc.items():
-        if len(q.get("points") or {}) >= 5:
-            names = list(q["points"]); pictures[n] = {"names": names, "at": np.array([spots[k] for k in names]), "to": np.array([q["points"][k] for k in names], float), "edges": [np.array(l, float) for l in q.get("edges") or ()]}
+        read = q.get("read") or {}
+        if len(q.get("points") or {}) >= 5 or read:
+            names = list(q.get("points") or {}); pictures[n] = {"names": names, "at": np.array([*(spots[k] for k in names), *read.get("at", ())], float), "to": np.array([*(q["points"][k] for k in names), *read.get("to", ())], float), "edges": [np.array(l, float) for l in q.get("edges") or ()]}
     if not pictures: return None, {}, {}
-    every = np.concatenate([q["at"] for q in pictures.values()]); wide = spread(every); mid = (every.min(0)+every.max(0))/2; P, N = skin; near = np.flatnonzero(np.linalg.norm(P-mid, axis=1) < .75*wide); near = near[np.random.default_rng(0).permutation(len(near))[:9000]]
+    every = np.concatenate([q["at"] for q in pictures.values()]); wide = spread(every); mid = (every.min(0)+every.max(0))/2; P, N = skin; wide = max([wide, *(q["read"]["wide"] for q in doc.values() if q.get("read"))]); near = np.flatnonzero(np.linalg.norm(P-mid, axis=1) < .75*wide); near = near[np.random.default_rng(0).permutation(len(near))[:9000]]
     for q in pictures.values(): q["trust"] = np.array([(.012 if "ear" in k else .006 if "brow" in k else .003)*wide for k in q["names"]])
+    for n, q in pictures.items(): q["trust"] = np.r_[q["trust"], np.array((doc[n].get("read") or {}).get("trust", ()), float)*wide]
     shape, views, _ = solve(pictures, (P[near].astype(float), N[near].astype(float)), wide, stiff=loose, tell=tell)
     misses = {n: {k: ((views[n](v)-t)/np.exp(views[n].v[3])*[1, -1]).round(2)[0].tolist() for k, v, t in zip(q["names"], [shape(a) for a in q["at"]], q["to"])} for n, q in pictures.items()}
     return shape, views, misses

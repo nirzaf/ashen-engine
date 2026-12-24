@@ -12,7 +12,7 @@ from PIL import Image, ImageOps
 
 from . import human, match as match_
 from .bones import bent, told
-from .clay import KEPT, keep
+from .clay import held, keep
 from .match import JOINTS
 from .schema import Problem
 
@@ -127,14 +127,14 @@ def embodied(doc, made, key):
             if odd: raise Problem(f"set.match.{k}.points", f"No place called {', '.join(odd)}. There are: {', '.join((*JOINTS, *allowed))}")
     def make(d, m=made, known=()): f = Sculpture(d, m, key, known); f.key = key; return f
     stamp = [Path(f).stat().st_mtime_ns for f in (__file__, match_.__file__)]; faces = {k: [q.get("points"), q.get("edges")] for k, q in (doc.get("match") or {}).items() if k not in todo}; same = [key, stamp, faces, {k: doc.get(k) for k in ("shift", "push", "proportions", "flesh", "spots", "bones")}]
-    kept = KEPT/hashlib.sha1(("whole"+json.dumps([same, {k: [q["points"], q.get("edges"), q.get("same"), q.get("from")] for k, q in todo.items()}])).encode()).hexdigest()[:20]
+    kept = held(hashlib.sha1(("whole"+json.dumps([same, {k: [q["points"], q.get("edges"), q.get("same"), q.get("from")] for k, q in todo.items()}])).encode()).hexdigest()[:20])
     try: got = json.loads(np.load(kept/"text.npy").tobytes().decode())
     except (OSError, ValueError, EOFError): got = solved(doc, make); keep(kept, {"text": np.frombuffer(json.dumps(got).encode(), "u1")})
     done = {**doc, "proportions": got["proportions"], **({"flesh": got["flesh"]} if got["flesh"] else {})}; known = (); paint = {k: q for k, q in todo.items() if q.get("paint") and q.get("picture")}
     if paint:
         for k, q in paint.items():
             if not Path(q["picture"]).expanduser().is_file(): raise Problem(f"set.match.{k}.picture", f"No picture at {q['picture']}")
-        kept = KEPT/hashlib.sha1(("wear"+json.dumps([kept.name, {k: [q["paint"], q["picture"], Path(q["picture"]).expanduser().stat().st_mtime_ns] for k, q in paint.items()}, doc["parts"]])).encode()).hexdigest()[:20]
+        kept = held(hashlib.sha1(("wear"+json.dumps([kept.name, {k: [q["paint"], q["picture"], Path(q["picture"]).expanduser().stat().st_mtime_ns] for k, q in paint.items()}, doc["parts"]])).encode()).hexdigest()[:20])
         try: worn = {n: np.load(kept/f"{n}.npy") for n in json.loads(np.load(kept/"text.npy").tobytes().decode())}
         except (OSError, ValueError, EOFError): worn = painted(doc, made, make(done), got["stood"]); keep(kept, {**worn, "text": np.frombuffer(json.dumps(list(worn)).encode(), "u1")})
         made = dict(made); known = tuple(worn)

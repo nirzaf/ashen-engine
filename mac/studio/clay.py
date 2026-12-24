@@ -15,6 +15,7 @@ from functools import cache
 from pathlib import Path
 import hashlib
 import json
+import os
 
 import numpy as np
 from scipy.interpolate import CubicSpline, PchipInterpolator
@@ -99,17 +100,25 @@ def spread(strokes):
 KEPT = Path(tempfile.gettempdir())/"ashen-clay"                         # sculpted parts that have not changed are read back from here
 
 
+def held(name):
+    """Where something is kept. Asking for it counts as using it, so what is in use outlives what is not."""
+    folder = KEPT/name
+    try: os.utime(folder)
+    except OSError: pass
+    return folder
+
+
 def keep(folder, arrays):
-    """Write arrays whole or not at all, and drop the oldest once they fill more than four gigabytes."""
+    """Write arrays whole or not at all, and drop what was used longest ago once they fill an eighth of the free disk, 4 to 40 gigabytes."""
     try:
         KEPT.mkdir(exist_ok=True); new = Path(tempfile.mkdtemp(dir=KEPT, prefix="new-"))
         for k, a in arrays.items(): np.save(new/f"{k}.npy", a)
         try: new.rename(folder)
         except OSError: shutil.rmtree(new, ignore_errors=True)
-        size = 0
+        size, room = 0, min(max(shutil.disk_usage(KEPT).free/8, 4e9), 4e10)
         for old in sorted(KEPT.iterdir(), key=lambda q: -q.stat().st_mtime):
             size += sum(q.stat().st_size for q in old.iterdir())
-            if size > 4e9: shutil.rmtree(old, ignore_errors=True)
+            if size > room: shutil.rmtree(old, ignore_errors=True)
     except OSError: pass
 
 
@@ -274,7 +283,7 @@ class Clay:
         size = float((hi-lo).max()); coarse = coarse or min(size/36, float(self.parts[part].get("coarse", 1e9))); layer = [abs(s.get("out", 0)) for s in self.parts[part]["strokes"] if s.get("add") == "wrap" and not s.get("own")]     # a layer hides what is finer than itself
         finest = finest or max(size/1800, float(self.parts[part].get("finest", min(layer) if layer else 0)))/self.fine; lo, hi = lo-coarse*2, hi+coarse*2
         box = np.r_[lo, hi].astype("f4"); cells = np.array([coarse, finest], "f4"); n = np.zeros(2, "i8"); L = _native()
-        kept = KEPT/hashlib.sha1((self.key()+part+repr((box.tolist(), cells.tolist(), Path(L._name).stat().st_mtime_ns))).encode()).hexdigest()[:20]
+        kept = held(hashlib.sha1((self.key()+part+repr((box.tolist(), cells.tolist(), Path(L._name).stat().st_mtime_ns))).encode()).hexdigest()[:20])
         try: return tuple(np.load(kept/f"{k}.npy") for k in "pqsi")
         except (OSError, ValueError, EOFError): pass
         L.ashen_clay(_at(rows), len(rows), _at(data), len(self.names), self.names.index(part), _at(self.bases[part]), _at(box), _at(cells), _at(n))
@@ -348,9 +357,20 @@ def subdivide(p, s, t):
     m = k.reshape(3, -1).T+n; return np.vstack((new, mid)).astype("f4"), np.vstack((s, (s[a]+s[b])/2)), np.concatenate((np.stack((t[:, 0], m[:, 0], m[:, 2]), 1), np.stack((t[:, 1], m[:, 1], m[:, 0]), 1), np.stack((t[:, 2], m[:, 2], m[:, 1]), 1), m))
 
 
+def told(pores=.35, lines=.25, *, oil=1., size=1., freckles=0., age=0., seed=0):
+    """What skin is like, in the two numbers each of its points can spare. How open its pores are and how lined it is
+    change from place to place. The rest is one whole number for the whole body, which blending between points keeps."""
+    step = lambda v, most: int(round(min(max(v/most, 0), 1)*15))
+    return 4*(step(oil, 2)+16*step(size, 2)+256*step(freckles, 1))+np.clip(pores, 0, 1.9), 4*(step(age, 1)+16*(int(seed) % 64))+np.clip(lines, 0, 1.9)
+
+
 def coat(p, q, s, i, cut=None, scale=.01):
     """A mesh the engine can draw, in metres, with coordinates that ride on its surface. `cut` is where cloth lay before it hung."""
-    s = s.copy(); own = (s[:, 5] < 0) & (s[:, 5] != LOOKS["eye"]); c = p if cut is None else cut; s[own, 3], s[own, 4] = 10*(c[own, 0]+.37*c[own, 1]), 10*(c[own, 2]-.57*c[own, 1])
+    s = s.copy(); own = (s[:, 5] < 0) & (s[:, 5] != LOOKS["eye"]); c = p if cut is None else cut
+    skin = own & (s[:, 5] > -9.6)                                        # skin finds its own place. A creature's is alike all over, a person's comes with what each place is like
+    if skin.any() and not s[skin, 3].any(): s[skin, 3], s[skin, 4] = told()
+    own &= ~skin
+    s[own, 3], s[own, 4] = 10*(c[own, 0]+.37*c[own, 1]), 10*(c[own, 2]-.57*c[own, 1])
     out = Figure(p*np.float32(scale), q, s, i); kind = -float(s[0, 5])
     if kind > 8.5: out.alive = 9 if kind < 9.6 else round(kind)
     return out

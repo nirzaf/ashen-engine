@@ -37,9 +37,9 @@ void check(id object, const char *what, NSError *error = nil) {
 // floats and the renderer fills in the mesh addresses.
 struct Object {
     float place[12], turn[12], albedo[4], finish[4];
-    uint64_t points, normals, surface, smoke, corners, later, wrap, paint;
+    uint64_t points, normals, surface, smoke, corners, later, wrap, paint, wear, spare;
 };
-static_assert(sizeof(Object) == 192);
+static_assert(sizeof(Object) == 208);
 constexpr NSUInteger rowBytes = 3 * sizeof(float);
 constexpr NSUInteger bindBytes = 28, boneBytes = 32 * sizeof(float); // CoreBind and CoreBone in Core.metal
 
@@ -59,6 +59,13 @@ struct Paint {
 };
 struct PaintRecord { MTLResourceID pictures[4]; float numbers[16]; };
 static_assert(sizeof(PaintRecord) == 96);
+
+// Pictures taken all round a figure. CoreWorn, CoreSeen and CoreWear in Core.metal.
+constexpr int wornMost = 32, wornSteps = 12;
+struct Worn { std::vector<Texture> pictures; Buffer record; };
+struct WornRecord { MTLResourceID pictures[wornMost]; float from[wornMost][4], even[wornMost*wornSteps][4]; int rings[4]; };
+struct Wear { uint64_t set, seen, bind, bones; float middle[2][4]; int kind[4]; };
+static_assert(sizeof(WornRecord) == 8*wornMost + 16*wornMost*(1+wornSteps) + 16 && sizeof(Wear) == 80);
 
 struct Mesh {
     Storage memory;
@@ -82,6 +89,8 @@ struct Mesh {
     struct Change { uint32_t first, count; float amount; };
     std::vector<Change> changes;
     const Paint *paint = nullptr;
+    const Worn *worn = nullptr;
+    Buffer spots, wear;        // where every vertex is on the pictures it wears, and how the figure has turned since
     const Mesh &shared() const { return rest ? *rest : *this; }
 };
 
@@ -126,6 +135,7 @@ struct CoreRenderer {
     unsigned builds = 0, tracedFrames = 0;
     std::unordered_map<Mesh *, std::unique_ptr<Mesh>> meshes;
     std::unordered_map<Paint *, std::unique_ptr<Paint>> paints;
+    std::unordered_map<Worn *, std::unique_ptr<Worn>> coats;
     std::vector<Storage> spare;
     // The pose on the GPU. Its shadow map and ray structure stay valid until
     // an object, a mesh or the light moves.
@@ -174,15 +184,15 @@ struct CoreRenderer {
     // Pictures are read by code of their own as well. A shot without any keeps the code it always had.
     static constexpr int painted = 4096, among = 8192, veil = 16384; // it has pictures, another thing has, light passes it
     // Lamps throw shadows, for which rays are needed. A shot without lamps keeps its lighter code.
-    static constexpr int lamplit = 32768, many = 65536; // many: the picture has several samples a pixel
+    static constexpr int lamplit = 32768, many = 65536, dressed = 131072; // many: the picture has several samples a pixel, dressed: it wears pictures
     static constexpr int alive(int kind) { return (kind & (painted - 1))/living; }
     int added = 0;            // what this frame adds to every kind
-    int special(const Object &o, const Paint *paint) const {
+    int special(const Object &o, const Paint *paint, const Worn *worn = nullptr) const {
         const float tag = o.turn[11];
         return (tagged && tag >= 0 && tag < 64 && tag == std::floor(tag) ? int(tag) : anyTag)
              + (o.smoke || o.finish[2] > 1.5f ? porous : 0)
              + (o.finish[2] < -8.5f && o.finish[2] > -12.5f ? living*int(-o.finish[2]-7.5f) : 0)
-             + (paint ? painted + (paint->veil ? veil : 0) : 0);
+             + (paint ? painted + (paint->veil ? veil : 0) : 0) + (worn ? dressed : 0);
     }
 
     id<MTLLibrary> compile(int kind = anyTag, bool depthOnly = false) {
@@ -196,6 +206,7 @@ struct CoreRenderer {
         macros[@"ASHEN_SOLID"] = @(kind & porous ? 0 : 1);
         macros[@"ASHEN_LIFE"] = @(alive(kind));
         macros[@"ASHEN_PAINT"] = @(kind & painted ? 1 : 0);
+        macros[@"ASHEN_WORN"] = @(kind & dressed ? 1 : 0);
         macros[@"ASHEN_VEIL"] = @(kind & veil ? 1 : 0);
         macros[@"ASHEN_AMONG"] = @(kind & among ? 1 : 0);
         macros[@"ASHEN_MANY"] = @(kind & many ? 1 : 0);
@@ -493,6 +504,60 @@ struct CoreRenderer {
         return key;
     }
 
+    // Pictures taken all round a figure, 8-bit RGBA with the distance to the outline in the last.
+    Worn *addWorn(const uint8_t *const *pixels, const unsigned *sizes, int count, const float *from, const float *even, const int *rings) {
+        if (count < 1 || count > wornMost) throw std::runtime_error("A figure can wear 1 to 32 pictures");
+        auto worn = std::make_unique<Worn>();
+        WornRecord record = {};
+        std::memcpy(record.from, from, count*sizeof(record.from[0]));
+        std::memcpy(record.even, even, count*wornSteps*sizeof(record.even[0]));
+        std::memcpy(record.rings, rings, sizeof(record.rings));
+        Command cmd = [queue commandBuffer];
+        id<MTLBlitCommandEncoder> e = [cmd blitCommandEncoder];
+        check(e, "Could not encode pictures");
+        for (int k = 0; k < count; ++k) {
+            const NSUInteger w = sizes[2*k], h = sizes[2*k+1];
+            auto desc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm_sRGB width:w height:h mipmapped:YES];
+            desc.storageMode = MTLStorageModePrivate;
+            desc.usage = MTLTextureUsageShaderRead;
+            Texture t = [device newTextureWithDescriptor:desc];
+            Buffer bytes = [device newBufferWithBytes:pixels[k] length:4*w*h options:MTLResourceStorageModeShared];
+            check(t && bytes ? t : nil, "Not enough memory for the pictures of this figure");
+            [e copyFromBuffer:bytes sourceOffset:0 sourceBytesPerRow:4*w sourceBytesPerImage:4*w*h sourceSize:MTLSizeMake(w,h,1)
+                    toTexture:t destinationSlice:0 destinationLevel:0 destinationOrigin:MTLOriginMake(0,0,0)];
+            if (t.mipmapLevelCount > 1) [e generateMipmapsForTexture:t];
+            worn->pictures.push_back(t);
+            record.pictures[k] = t.gpuResourceID;
+        }
+        [e endEncoding];
+        [cmd commit];
+        worn->record = [device newBufferWithBytes:&record length:sizeof(record) options:MTLResourceStorageModeShared];
+        check(worn->record, "Not enough memory for the pictures of this figure");
+        Worn *key = worn.get();
+        coats.emplace(key, std::move(worn));
+        return key;
+    }
+
+    // `seen` is given for a mesh at rest. A pose of it brings only where head and trunk are.
+    void wearMesh(Mesh *mesh, const Worn *worn, const void *seen, const float *turned, const int *kind) {
+        const Mesh &rest = mesh->shared();
+        if (seen) {
+            mesh->worn = worn;
+            const NSUInteger bytes = mesh->count*kind[2]*10;
+            mesh->spots = [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+            check(mesh->spots, "Not enough memory for what this figure wears");
+            copy(static_cast<char *>(mesh->spots.contents), seen, bytes);
+        }
+        if (!rest.worn) throw std::runtime_error("This mesh wears no pictures");
+        const bool bends = mesh->rest && rest.bind;
+        Wear wear = {rest.worn->record.gpuAddress, rest.spots.gpuAddress, bends ? rest.bind.gpuAddress : 0,
+                     bends ? mesh->memory.data.gpuAddress + mesh->boneOffset : 0, {}, {}};
+        std::memcpy(wear.middle, turned, sizeof(wear.middle));
+        std::memcpy(wear.kind, kind, sizeof(wear.kind));
+        mesh->wear = [device newBufferWithBytes:&wear length:sizeof(wear) options:MTLResourceStorageModeShared];
+        check(mesh->wear, "Not enough memory for what this figure wears");
+    }
+
     // Bones and shapes of a model from a file.
     void skinMesh(Mesh *rest, const uint16_t *skin, unsigned ways, const void *looks, size_t rows) {
         if (skin) {
@@ -733,8 +798,10 @@ struct CoreRenderer {
             o.smoke = m.detail == 1 ? shared + 2*block : 0;
             o.corners = m.corners ? shared + m.cornerOffset : 0;
             o.later = 0;
-            o.wrap = m.detail == 3 ? shared + 2*block : 0;
+            o.wrap = m.detail == 3 ? shared + 2*block : m.detail == 6 ? shared : 0; // or a figure's points at rest
             o.paint = m.shared().paint ? m.shared().paint->record.gpuAddress : 0;
+            o.wear = m.wear ? m.wear.gpuAddress : 0;
+            o.spare = 0;
         }
         if (!closing && known && members == cast && pose.size() == count &&
             (!count || !std::memcmp(next.data(), pose.data(), count*sizeof(Object)))) return false;
@@ -760,7 +827,7 @@ struct CoreRenderer {
         for (NSUInteger i = 0; i < count && !pictures; ++i) pictures = order[i]->shared().paint;
         for (NSUInteger i = 0; i < count; ++i) {
             const Paint *paint = order[i]->shared().paint;
-            extend(drawn, i, special(pose[i], paint));
+            extend(drawn, i, special(pose[i], paint, order[i]->wear ? order[i]->shared().worn : nullptr));
             if (casts[i] & Casts) extend(casting, i, paint && paint->veil ? anyTag | painted | veil : anyTag);
         }
         for (NSUInteger i = 0; i < total; ++i) {
@@ -769,6 +836,13 @@ struct CoreRenderer {
                 m->seen = serial;
                 live.push_back(m);
                 vertexMemory.push_back(m->memory.data);
+                if (m->wear) vertexMemory.push_back(m->wear), paintMemory.push_back(m->wear);
+                if (m->worn) {
+                    paintMemory.push_back(m->spots); paintMemory.push_back(m->memory.data);
+                    if (m->bind) vertexMemory.push_back(m->bind);
+                    paintMemory.push_back(m->worn->record);
+                    for (Texture t : m->worn->pictures) paintMemory.push_back(t);
+                }
                 if (!m->paint) continue;
                 paintMemory.push_back(m->paint->record);
                 for (Texture t : m->paint->pictures) if (t) paintMemory.push_back(t);
@@ -1166,6 +1240,35 @@ extern "C" void *ashen_paint_create(void *handle, const uint8_t *const *pixels, 
 
 extern "C" void ashen_paint_release(void *handle, void *paint) {
     @autoreleasepool { static_cast<CoreRenderer *>(handle)->paints.erase(static_cast<Paint *>(paint)); }
+}
+
+extern "C" void *ashen_worn_create(void *handle, const uint8_t *const *pixels, const unsigned *sizes, int count, const float *from,
+                                   const float *even, const int *rings, char *error, size_t length) {
+    @autoreleasepool {
+        try {
+            return static_cast<CoreRenderer *>(handle)->addWorn(pixels, sizes, count, from, even, rings);
+        } catch (const std::exception &e) {
+            std::snprintf(error, length, "%s", e.what());
+            return nullptr;
+        }
+    }
+}
+
+extern "C" void ashen_worn_release(void *handle, void *worn) {
+    @autoreleasepool { static_cast<CoreRenderer *>(handle)->coats.erase(static_cast<Worn *>(worn)); }
+}
+
+extern "C" int ashen_mesh_wear(void *handle, void *mesh, const void *worn, const void *seen, const float *turned, const int *kind,
+                               char *error, size_t length) {
+    @autoreleasepool {
+        try {
+            static_cast<CoreRenderer *>(handle)->wearMesh(static_cast<Mesh *>(mesh), static_cast<const Worn *>(worn), seen, turned, kind);
+            return 0;
+        } catch (const std::exception &e) {
+            std::snprintf(error, length, "%s", e.what());
+            return -1;
+        }
+    }
 }
 
 extern "C" void ashen_mesh_paint(void *mesh, const void *paint) {

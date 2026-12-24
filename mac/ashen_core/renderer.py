@@ -47,6 +47,12 @@ def _library():
     lib.ashen_paint_release.restype = None
     lib.ashen_mesh_paint.argtypes = [ptr, ptr]
     lib.ashen_mesh_paint.restype = None
+    lib.ashen_worn_create.argtypes = [ptr, ptr, ptr, ct.c_int, ptr, ptr, ptr, char, size]
+    lib.ashen_worn_create.restype = ptr
+    lib.ashen_worn_release.argtypes = [ptr, ptr]
+    lib.ashen_worn_release.restype = None
+    lib.ashen_mesh_wear.argtypes = [ptr, ptr, ptr, ptr, ptr, ptr, char, size]
+    lib.ashen_mesh_wear.restype = ct.c_int
     lib.ashen_mesh_skin.argtypes = [ptr, ptr, ptr, uint, ptr, size, char, size]
     lib.ashen_mesh_skin.restype = ct.c_int
     lib.ashen_mesh_move.argtypes = [ptr, ptr, ptr, size, ptr, size, char, size]
@@ -90,6 +96,20 @@ def _rays(item):
     return bool(item.casts_shadow) + 2*(not getattr(item, "traced", True))
 
 
+def _wear(renderer, handle, worn, turned, seen=None):
+    """Lay the pictures of a figure on a mesh, or tell a pose of it how far head and trunk have turned."""
+    error, turned, kind = ct.create_string_buffer(1024), np.ascontiguousarray(turned, "f4"), np.array([worn.cut, worn.features, len(worn.set.pictures), 0], np.int32)
+    if turned.shape != (4, 4):
+        raise ValueError("A figure that wears pictures needs the middle and the turn of its head and its trunk")
+    if seen is not None:
+        seen = np.ascontiguousarray(seen)
+        if seen.dtype.itemsize != 10 or seen.ndim != 2 or seen.shape[1] != kind[2]:
+            raise ValueError("Every vertex needs its place on every picture")
+    if renderer._lib.ashen_mesh_wear(renderer._handle, handle, renderer._worn(worn.set), None if seen is None else seen.ctypes.data,
+                                     turned.ctypes.data, kind.ctypes.data, error, len(error)):
+        raise RuntimeError(error.value.decode(errors="replace"))
+
+
 class _Upload:
     """The GPU copy of one Mesh, and the arrays it was made from."""
 
@@ -113,6 +133,8 @@ class _Upload:
         if hasattr(mesh, "wrap"):
             self.paint = renderer._paint(mesh.paint)
             renderer._lib.ashen_mesh_paint(self.handle, self.paint)
+        if getattr(mesh, "worn", None) is not None:
+            _wear(renderer, self.handle, mesh.worn, mesh.worn.still, mesh.worn.seen)
 
     def _read(self):
         # Keep the converted arrays. The bounds scan reads the points again.
@@ -147,6 +169,8 @@ class _Posed:
         self.handle = lib.ashen_mesh_pose(renderer._handle, rest.handle, self.bones.ctypes.data, len(self.bones), error, len(error))
         if not self.handle:
             raise RuntimeError(error.value.decode(errors="replace"))
+        if getattr(mesh.rest, "worn", None) is not None:
+            _wear(renderer, self.handle, mesh.rest.worn, getattr(mesh, "turned", mesh.rest.worn.still))
         # The light only needs to know how far the body reaches.
         self.reach = np.ascontiguousarray(mesh.reach, "f4")
         self.address, self.count, self.triangles = self.reach.ctypes.data, len(self.reach), rest.triangles
@@ -401,17 +425,31 @@ class Renderer:
             self._paints[key] = handle, ref(paint, lambda _: gone.append((key, None)))
         return self._paints[key][0]
 
+    def _worn(self, coat):
+        """The pictures a figure wears go up once and leave with it."""
+        key = id(coat)
+        if key not in self._paints:
+            pictures = [np.ascontiguousarray(a, "u1") for a in coat.pictures]
+            pixels, sizes = (ct.c_void_p*len(pictures))(*[a.ctypes.data for a in pictures]), (ct.c_uint*(2*len(pictures)))(*[n for a in pictures for n in a.shape[1::-1]])
+            start, even, rings, error = np.ascontiguousarray(coat.start, "f4"), np.ascontiguousarray(coat.even, "f4"), np.array(coat.rings, np.int32), ct.create_string_buffer(1024)
+            handle = self._lib.ashen_worn_create(self._handle, pixels, sizes, len(pictures), start.ctypes.data, even.ctypes.data, rings.ctypes.data, error, len(error))
+            if not handle:
+                raise RuntimeError(error.value.decode(errors="replace"))
+            gone = self._gone
+            self._paints[key] = handle, ref(coat, lambda _: gone.append((key, None))), self._lib.ashen_worn_release
+        return self._paints[key][0]
+
     def _place(self, scene, shadows):
         faded = []
         while self._gone:
             key, entry = self._gone.pop()
             if entry is None and key in self._paints and self._paints[key][1]() is None:
-                faded.append(self._paints.pop(key)[0])
+                faded.append(self._paints.pop(key))
             if entry is not None and self._meshes.get(key) is entry:
                 self._lib.ashen_mesh_release(self._handle, entry.handle)
                 del self._meshes[key]
         for paint in faded:                            # after every mesh that wore it
-            self._lib.ashen_paint_release(self._handle, paint)
+            (paint[2] if len(paint) > 2 else self._lib.ashen_paint_release)(self._handle, paint[0])
         items = scene.objects
         count = len(items)
         if not count:
@@ -604,11 +642,12 @@ class Renderer:
             else:
                 offset = self._offsets[i]
             jitter = 2*np.asarray(offset)/self._internal
-            if self._aperture:
+            aperture = self._aperture or getattr(scene, "aperture_mm", 0)        # a scene can open its own lens
+            if aperture:
                 # Off-axis thin lens. Translate the pupil and counter-shift
                 # projection so all rays agree on the chosen focal plane.
                 at = i if lens is None else lens
-                radius = .0005*self._aperture*np.sqrt((at//2+.5)/((total+1)//2))
+                radius = .0005*aperture*np.sqrt((at//2+.5)/((total+1)//2))
                 angle = (at//2)*2.3999632297+(at%2)*np.pi
                 pupil = radius*np.array([np.cos(angle),np.sin(angle)])
                 distance = self._focus or getattr(scene,"focus_m",None) or np.linalg.norm(np.asarray(camera.target)-eye)

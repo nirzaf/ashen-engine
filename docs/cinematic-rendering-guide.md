@@ -48,7 +48,7 @@ Warp uses `--lighting direct|reflections|gi`. The primary spatial sample count i
 
 The shutter duration is the angle divided by 360 and then by the playback rate. At 60 fps a 180° shutter covers 1/120 s. Use 0° to isolate spatial aliasing, and add `--shutter 180` to Cinema or Master for motion blur. Each subframe gets a pose and a subpixel offset. The timeline limits shutter samples to the active shot. No previous frame is fed back into the next frame.
 
-Set `--aperture` in millimeters, with zero for a pinhole. A positive aperture defaults to eight poses when a count is omitted. Focus is in meters. Each shutter sample uses the explicit override first, then that pose’s scene focus, then the eye-to-target distance. To see a focus pull, leave `--focus` unset. Use the [Reverse example](../examples/reverse.json) to check the focus track and cut. A Python shot can set focus in `s.camera`. Keep focus distances finite and positive.
+Set `--aperture` in millimeters. A positive setting overrides the scene. With zero or no setting, a named subject or `"focus": "auto"` can open the lens per pose, otherwise it stays a pinhole. A positive aperture defaults to eight poses when a count is omitted. Focus is in meters. Each shutter sample uses the explicit override first, then that pose’s scene focus, then the eye-to-target distance. To see a focus pull, leave `--focus` unset. Use the [Reverse example](../examples/reverse.json) to check the focus track and cut. A Python shot can set focus in `s.camera`. Keep focus distances finite and positive.
 
 ## Controls and cost
 

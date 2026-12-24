@@ -1,12 +1,12 @@
 # Linux cinematic rendering
 
-Unreleased changes on `feature/linux-cinematic`, based on the fork’s merged main tree at `112474f`. Use the [rendering guide](cinematic-rendering-guide.md) and [backend comparison](rendering-parity.md) to choose a renderer. The original rc6 kits and Metal rendering kernels are unchanged.
+Unreleased changes on `feature/linux-cinematic`, started at `112474f` and synced through Studio Figures at `9a4c20b`. Use the [rendering guide](cinematic-rendering-guide.md) and [backend comparison](rendering-parity.md) to choose a renderer. The original rc6 kits and Metal kernels match the synchronized main branch.
 
 ## Picture and motion
 
 * OpenGL adds Draft, Cinema and Master. High keeps screen lighting. Cinema and Master trace secondary rays against scene triangles, including off-camera geometry and emissive objects. The key can cast soft ray shadows. The number of diffuse bounces and the specular path depth are independent.
 * High and the traced modes share a revised material response for polished and rough metal, brushed finishes, skin, eyes, fibers and cloth. Sampling patterns repeat on a held frame. Edge-aware filtering preserves separation across depth and normal changes. Apply optional `--denoise` to smooth grain on grazing surfaces. Check reflections and exposure again on existing High shots, especially dark metals.
-* Each shutter pose resolves focus using the override, the animated scene value or the camera target distance in that order. The timeline bounds samples at the current camera cut. Lens and motion samples share an exposure. Cinema and Master start at a zero-degree shutter to keep still detail. Choose a positive shutter angle for motion blur.
+* Each shutter pose resolves focus using the override, the animated scene value or the camera target distance in that order. OpenGL and Warp also follow the per-pose aperture for a named subject or automatic focus. The timeline bounds samples at the current camera cut. Lens and motion samples share an exposure. Cinema and Master start at a zero-degree shutter to keep still detail. Choose a positive shutter angle for motion blur.
 * Plain Core renders follow the original rc6 material response. The stricter Meridian check compares against an actual render from the original kit. The Linux Bridge launcher still uses the original rendering code.
 
 ## NVIDIA workers

@@ -95,7 +95,7 @@ COLOR = array(number(0, 8))
 SEED = number(0, 2147483647, "integer")
 CAMERA = {"eye": XYZ, "target": XYZ, "fov": number(3, 140),
           "roll": {**number(-3600,3600),"description":"Lean in degrees, to the right above zero. Animate it to bank into a turn. Default 0."},
-          "focus": {**number(.001,10000),"description":"Lens focus distance in metres. Animate for a focus pull."},
+          "focus": {"anyOf":[number(.001,10000),{"type":"string"}],"description":"What the lens keeps sharp while the rest falls soft. auto follows whoever speaks, else whoever acts, else whoever the camera looks at. A name such as hero or hero.left_hand stays there. Or metres, which can be animated for a focus pull."},
           "breathing": {**number(-.15,.15),"description":"Fractional focal length change at one metre, default zero."}}
 LIGHT = {"direction": array(number(-1, 1)), "power": number(0, 32),
          "area_position":{**XYZ,"description":"Centre of the area light in world metres. Set area_radius above zero."},
@@ -231,6 +231,8 @@ ANIMATED = {"camera": CAMERA, "light": LIGHT, "objects": TRANSFORM,
 def track_spec(name, data):
     parts = name.split(".")
     group = parts[0]
+    if parts[-1]=="focus" and group in ("camera","views") and len(parts)==(2 if group=="camera" else 3):
+        return number(.001,10000)                          # a word in focus moves by itself
     if group=="views" and len(parts)==3 and parts[1] in data.get("views",{}) and parts[2] in CAMERA:
         return CAMERA[parts[2]]
     if (len(parts)==4 and group=="objects" and parts[2]=="person" and parts[3] in PERFORMANCE

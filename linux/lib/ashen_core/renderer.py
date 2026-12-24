@@ -537,13 +537,18 @@ class Renderer:
             else:
                 offset = self._offsets[i]
             jitter = 2 * np.asarray(offset) / self._size
-            if self._aperture:
-                radius = .0005 * self._aperture * np.sqrt((i // 2 + .5) / ((total + 1) // 2))
+            # A named subject can open its own lens, independently for each pose.
+            aperture = self._aperture or getattr(scene, "aperture_mm", 0)
+            if not 0 <= aperture <= 150:
+                raise ValueError("Expected a scene aperture between 0 and 150 mm")
+            if i == 0:
+                self._device["focus_samples_m"] = []
+            self._device.update(aperture_mm=aperture, focus_m=self._focus or "target")
+            if aperture:
+                radius = .0005 * aperture * np.sqrt((i // 2 + .5) / ((total + 1) // 2))
                 angle = (i // 2) * 2.3999632297 + (i % 2) * np.pi
                 pupil = radius * np.array([np.cos(angle), np.sin(angle)])
                 distance = focus_distance(self._focus, scene, camera, eye)
-                if i == 0:
-                    self._device["focus_samples_m"] = []
                 self._device["focus_samples_m"].append(distance)
                 self._device["focus_m"] = distance
                 focal = np.linalg.norm(vp[:2, :3], axis=1)
