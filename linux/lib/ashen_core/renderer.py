@@ -154,7 +154,7 @@ def focus_distance(override, scene, camera, eye):
 
 
 class Renderer:
-    """Offscreen OpenGL renderer. A render returns a top-down RGB8 NumPy array."""
+    """Return top-down RGB arrays in uint8, uint16 (SDR) or float16 (linear HDR)."""
 
     def __init__(self, width=1280, height=720, shadow_size=1536, samples=None, *, source=None,
                  lighting="raster", gi_samples=8, scale="native", hdr=False, exposure=0,
@@ -214,6 +214,7 @@ class Renderer:
             if self._budget < 0:
                 raise ValueError(f"Base targets need about {targets/2**20:.1f} MiB, increase memory_mb")
         self._lock = RLock()
+        self.ctx = None
         self._resources = ExitStack()
         self._mirror = None
         self._uploads = ExitStack()
@@ -236,7 +237,7 @@ class Renderer:
         kind = (("film",) if self._linear else ()) + (("screen",) if self._screen else ())
         scene_dtype = "f2" if pixel == 8 else "f1"
         try:
-            self.ctx = self._keep(create_standalone_context(require=410))
+            self.ctx = create_standalone_context(require=410)
             ctx = self.ctx
             limit = ctx.info["GL_MAX_TEXTURE_SIZE"]
             if max(width, height, 2 * shadow_size) > limit:
@@ -295,13 +296,13 @@ class Renderer:
             self.dummy = self._keep(ctx.texture((1, 1), 4, bytes(4)))
             self.dummy.filter = gl.NEAREST, gl.NEAREST
         except BaseException:
-            self._resources.close()
+            self.close()
             raise
         info = ctx.info
         self._device = dict(backend="OpenGL", name=info["GL_RENDERER"], samples=self._samples,
                             internal_size=list(self._size), output_size=list(self._size),
                             scene_format="RGBA16Float" if pixel == 8 else "RGBA8",
-                            output_format="RGB16Float" if hdr else f"RGB{bit_depth}", tone_map=tone_map,
+                            output_format="RGB16Float" if hdr else f"RGB{bit_depth}", tone_map="linear HDR" if hdr else tone_map,
                             shadow_size=shadow_size, geometry_uploads=0, geometry_reuses=0,
                             base_target_estimate=targets,
                             **{k: info[k] for k in ("GL_VENDOR", "GL_RENDERER", "GL_VERSION",
@@ -399,10 +400,27 @@ class Renderer:
     def device(self):
         return self._device.copy()
 
+    def _context(self):
+        # A film fade keeps two renderers alive on one thread. A second
+        # renderer or a capabilities probe can change the current context.
+        if self.ctx is None:
+            raise RuntimeError("This renderer is closed")
+        return self.ctx
+
     def close(self):
         with self._lock:
-            self._resources.close()
-            self.ctx = None
+            ctx = self.ctx
+            if ctx is None:
+                return
+            try:
+                with ctx:
+                    self._resources.close()
+                    for _, texture in self._paints.values():
+                        texture.release()
+                    self._paints.clear()
+            finally:
+                self.ctx = None
+                ctx.release()
 
     def __enter__(self):
         return self
@@ -433,7 +451,7 @@ class Renderer:
 
     def still(self, scene, camera, *, shadows=True):
         """Start a frame of one frozen pose. With subframes only the camera sample changes."""
-        with self._lock:
+        with self._lock, self._context():
             geometry = self._geometry(scene, shadows)
             for i in range(self._subframes):
                 result = self._sample(scene, camera, shadows, i, scene.surface_time, geometry)
@@ -444,7 +462,7 @@ class Renderer:
 
     def submit(self, poses, frame_time, *, shadows=True):
         """Draw one pose per subframe and return a function that gives the pixels."""
-        with self._lock:
+        with self._lock, self._context():
             it = iter(poses)
             for i in range(self._subframes):
                 scene, camera = next(it)
@@ -893,14 +911,14 @@ class Renderer:
         for unit_, t in ((5, self.depth), (6, self.direct), (7, self.ambient), (8, self.normals),
                          (9, self.material), (10, self.mirror_term), (4, self.hook), (3, self.lean)):
             t.use(unit_)
+        self.sky_panorama.use(15)
         for name in steps:
             _set(self.programs[name], "glass", glass)
             if name == "ao":
                 self.lit.build_mipmaps()
                 self.lit.use(14)
             if name == "compose":
-                for unit_, t in ((11, self.occlusion), (12, self.reflections), (13, self.bounce),
-                                 (15, self.sky_panorama)):
+                for unit_, t in ((11, self.occlusion), (12, self.reflections), (13, self.bounce)):
                     t.use(unit_)
             target = self.screen_targets[name]
             target.use()

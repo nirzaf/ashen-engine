@@ -392,6 +392,30 @@ class Cinematic(unittest.TestCase):
             # Screen space has the same environment for either off-camera panel.
             np.testing.assert_array_equal(r.render(s.scene,s.view),r.render(control.scene,control.view))
 
+    def test_ray_miss_sees_sky_hook_and_glass_uses_one_material_share(self):
+        from ashen_core import Renderer
+        from studio.direct import Stage, shader
+        def sample(sky, transmission=None):
+            s = Stage(0,1)
+            s.light(power=0,ambient=0,fog=0,horizon=(0,0,0),zenith=(0,0,0))
+            s.camera((0,-3,1),(0,0,1),40)
+            if transmission is None:
+                s.add("box","#ffffff",(0,1,0),(4,.1,3),metallic=1,roughness=.04)
+            else:
+                s.add("box","#ffffff",(0,1,0),(4,.1,3),transmission=transmission,roughness=.04)
+                s.add("box","#ffffff",(0,2,0),(4,.1,3),emission=1)
+            source = shader({"GLSL_SKY":"sky = vec3(" + sky + ");"})
+            with Renderer(64,36,128,1,source=source,lighting="ray",hdr=True,gi_samples=1) as r:
+                return r.render(s.scene,s.view)[18,32].astype(float)
+        red = sample("1,0,0")
+        blue = sample("0,0,1")
+        self.assertGreater(red[0]-red[2],.5)
+        self.assertGreater(blue[2]-blue[0],.5)
+        full = sample("0",1)
+        half = sample("0",.5)
+        self.assertGreater(full.min(),.7)
+        np.testing.assert_allclose(half/full, .5, atol=.04)
+
     def test_precision_and_budget(self):
         from ashen_core import Renderer
         from studio.direct import Stage
@@ -412,6 +436,30 @@ class Cinematic(unittest.TestCase):
             Renderer(1920,1080,memory_mb=1)
         with self.assertRaisesRegex(ValueError,"samples"):
             Renderer(128,72,128,4,lighting="gi")
+
+    def test_two_live_draws_keep_their_context(self):
+        from ashen_core import Renderer
+        from ashen_core.renderer import capabilities
+        from studio.direct import shader
+        from studio.film import _blend
+        s = lighting_stage()
+        def layer(color):
+            source = shader({"GLSL_POST": "color = vec3(" + color + ");"})
+            return Renderer(64,36,128,1,source=source,bit_depth=16,subframes=2)
+
+        task = dict(layers=[dict(at=0,fade=None),dict(at=0,fade=(0,1))],dim=None)
+        with layer("1,0,0") as first:
+            red = first.render(s.scene,s.view)
+            with layer("0,0,1") as second:
+                blue = second.render(s.scene,s.view)
+                capabilities()  # A plan can also create and release a context.
+                draws = [lambda t: first.still(s.scene,s.view),
+                         lambda t: second.submit([(s.scene,s.view)]*2,t)]
+                mixed = _blend(draws,task,0,24,False)()
+                np.testing.assert_allclose(mixed[12,24],[32768,0,32768],atol=2)
+                np.testing.assert_array_equal(second.render(s.scene,s.view),blue)
+            np.testing.assert_array_equal(first.render(s.scene,s.view),red)
+        first.close()
 
     def test_sdr_fade_and_title_preserve_rgb16(self):
         from studio.film import _blend

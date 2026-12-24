@@ -67,7 +67,8 @@ def resolve(args, action, size, w, h, frames, fps):
         codec = args.get("codec", "h264")
         if "codec" not in args and "tone_map" not in args and quality in ("cinema", "master"):
             supported = available_codecs(args.get("encoder","software"))
-            codec = next((key for key in ("hdr", "prores_hq", "h264") if key in supported), "h264")
+            order = ("hdr","h264") if "crf" in args or "bitrate" in args else ("hdr","prores_hq","h264")
+            codec = next((key for key in order if key in supported), "h264")
             if codec != "hdr":
                 fallback.append(f"HDR encoder unavailable. Using {codec} SDR")
     if codec == "hdr" and "tone_map" in args:
@@ -118,6 +119,8 @@ def resolve(args, action, size, w, h, frames, fps):
             raise Problem("codec",str(exc)) from exc
         settings.update(bit_depth=16, hdr=codec=="hdr")
         plan.update(fps=fps, codec=codec, format=CODECS[codec], encoding=encoding)
+        if codec == "hdr":
+            plan["tone_map"] = "PQ"
     plan.update(color_space=plan["encoding"]["color_space"] if codec else "SDR display RGB",
                 precision="FP16 scene, FP32 accumulation" if film or lighting!="raster" or settings["exposure"] else
                           "FP16 display RGB" if codec else "RGB8",

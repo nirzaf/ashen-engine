@@ -22,6 +22,9 @@ Use ./run.sh full --help for the available camera and output options.
   ./run.sh shot examples/observatory.py render --size 4k --fps 60
   ./run.sh agent guide                       JSON scene and command guide
   ./run.sh agent preview start               Render a data-only scene
+  ./run.sh agent capabilities                Probe GL, software codecs and NVENC
+  ./run.sh agent preview halo --quality high --at 1.5
+  ./run.sh agent render daybreak --size 4k --fps 60 --quality film --codec h264 --resume
   ./run.sh agent serve                       Local MCP over stdio
 
   ./run.sh core render meridian --output takes/meridian.png
@@ -32,7 +35,9 @@ Use ./run.sh full --help for the available camera and output options.
 
 ASHEN_GL_BACKEND=x11 uses an X display instead of EGL. ASHEN_EGL_DEVICE=N picks
 an EGL device. ASHEN_FFMPEG=/path/to/ffmpeg replaces the bundled FFmpeg.
-Use a new name for each take. Relative paths start at the checkout root. See LINUX.md.
+Quality presets: draft, standard, film (default), high, cinema and master.
+Movie and sequence codecs: h264, hevc, prores, prores_hq, hdr and png16.
+Each take gets its own folder. Paths start at the checkout root. See LINUX.md.
 HELP
         exit 0
         ;;

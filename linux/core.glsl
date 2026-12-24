@@ -316,9 +316,20 @@ vec3 coreAround(vec3 dir, float rough) {
     return mix(ground, max(sky, .7 * fill), up);
 }
 
+uniform sampler2D skyMap;
+vec3 coreSkyReflection(vec3 r, float rough) {
+    vec2 uv = vec2(atan(r.y, r.x) / 6.2831853 + .5, asin(clamp(r.z, -1.0, 1.0)) / 3.1415927 + .5);
+    float levels = log2(float(textureSize(skyMap, 0).x));
+    return textureLod(skyMap, uv, rough * levels * .85).rgb;
+}
+
 // What a clear mirror sees where it meets nothing: the sky, and the sun or the area light in it.
 vec3 coreOpen(vec3 from, vec3 dir) {
+#if ASHEN_RAY
+    vec3 sky = coreSkyReflection(dir, 0.0);
+#else
     vec3 sky = coreLinear(mix(view.horizonAndFog.xyz, view.zenithAndTime.xyz, pow(saturate(dir.z), .58)));
+#endif
     if (view.lamp.w <= 0.0)
         return sky + pow(saturate(dot(dir, view.directionAndPower.xyz)), 340.0) * view.directionAndPower.w * view.sunlightAndAmbient.xyz;
     vec3 to = view.lamp.xyz - from;
@@ -1087,7 +1098,12 @@ void main() {
             // The tint of what is seen through it: two walls of a vessel, or a solid.
             vec2 thick = texelFetch(thickMap, ivec2(gl_FragCoord.xy), 0).rg;
             bool hollow = optics.z > 0.0 || thick.g > 3.5;
+#if ASHEN_RAY
+            // Carry the entry material to the exit. Path length is known only after traversal.
+            gMirror = vec4(base, optics.z);
+#else
             gMirror = vec4(glassFilter(base, optics.z > 0.0 ? 2.0 * optics.z / max(.12, abs(dot(n, dir))) : max(thick.r, 0.0)), 0.0);
+#endif
             gHook.a = hollow ? -transmission : transmission;
         }
     }
@@ -1343,7 +1359,7 @@ void main() {
     vec3 r = reflect(-v, h);
     if (dot(r, n) <= 0.0) r = reflect(-v, n);
 #if ASHEN_RAY
-    vec3 incoming = transport(p+n*.0006,r,false,vec2(u1,u2),false);
+    vec3 incoming = transport(p+n*.0006,r,false,vec2(u1,u2),vec4(-1.0));
     fragColor = vec4(incoming,1.0);
     return;
 #endif
@@ -1384,7 +1400,7 @@ void main() {
         float r = sqrt(u1), a = 6.2831853 * u2;
         vec3 d = t * (r * cos(a)) + b * (r * sin(a)) + n * sqrt(max(0.0, 1.0 - u1));
 #if ASHEN_RAY
-        sum += transport(p+n*.0006, d, true, vec2(u1,u2),false);
+        sum += transport(p+n*.0006, d, true, vec2(u1,u2),vec4(-1.0));
 #else
         vec3 hit = coreTrace(p + n * (.006 * distance), d, reach, 20, coreTraceHash(vec2(g), 83.0 + float(i)));
         vec3 open = mix(view.horizonAndFog.xyz, view.zenithAndTime.xyz, pow(saturate(d.z), .58));
@@ -1406,17 +1422,10 @@ uniform sampler2D mirrorMap;
 uniform sampler2D occlusionMap;
 uniform sampler2D reflectionMap;
 uniform sampler2D bounceMap;
-uniform sampler2D skyMap;
 uniform sampler2D hookMap;
 uniform sampler2D leanMap;
 uniform sampler2D behindMap; // the finished picture without the glass
 uniform int glass;
-
-vec3 coreSkyReflection(vec3 r, float rough) {
-    vec2 uv = vec2(atan(r.y, r.x) / 6.2831853 + .5, asin(clamp(r.z, -1.0, 1.0)) / 3.1415927 + .5);
-    float levels = log2(float(textureSize(skyMap, 0).x));
-    return textureLod(skyMap, uv, rough * levels * .85).rgb;
-}
 
 // A small depth- and normal-aware blur keeps the noisy terms on their own surfaces.
 vec4 coreSmooth(sampler2D map, ivec2 g, float depth, vec3 n, int radius) {
@@ -1498,7 +1507,8 @@ void main() {
         // Start just inside this interface. The exit normal, internal
         // reflections and distance travelled are resolved against triangles.
         vec3 bent = refract(-v, face, 1.0/1.5);
-        vec3 through = transport(p+bent*.0003,bent,false,coreScatter(vec2(g),view.shutter.z),true);
+        vec3 through = transport(p+bent*.0003,bent,false,coreScatter(vec2(g),view.shutter.z),mirror);
+        mirror.a = 0.0;
         color += abs(hook.a)*through*(1.0-fresnel);
 #else
         vec4 clip = view.camera * vec4(p + refract(-v, face, 1.0 / 1.5) * (hollow ? .02 : .12), 1.0);
@@ -1818,7 +1828,8 @@ float keyVisibility(vec3 p, vec3 n, CoreEmitter light, vec2 rnd) {
 
 // Follow either specular or cosine-weighted diffuse paths. Secondary
 // surfaces use the underlying triangle material and geometric emitters.
-vec3 transport(vec3 p, vec3 d, bool diffuse, vec2 seed, bool inside) {
+vec3 transport(vec3 p, vec3 d, bool diffuse, vec2 seed, vec4 medium) {
+    bool inside = medium.w >= 0.0;
     vec3 throughput = vec3(1), result = vec3(0);
     int remaining = diffuse ? diffuseDepth : rayDepth;
     for (int step_ = 0; step_ < 12; ++step_) {
@@ -1826,7 +1837,8 @@ vec3 transport(vec3 p, vec3 d, bool diffuse, vec2 seed, bool inside) {
         float travel = 1e6;
         int id = intersectScene(p, d, travel, uv, false);
         if (id < 0) {
-            vec3 env = diffuse ? coreAround(d,.8) * view.sunlightAndAmbient.w : coreOpen(p,d);
+            if (inside) throughput *= glassFilter(medium.rgb, medium.w > 0.0 ? medium.w : .006);
+            vec3 env = diffuse ? coreSkyReflection(d,.8) * view.sunlightAndAmbient.w : coreOpen(p,d);
             result += throughput * env;
             break;
         }
@@ -1836,14 +1848,20 @@ vec3 transport(vec3 p, vec3 d, bool diffuse, vec2 seed, bool inside) {
         vec4 paint = tree(id+6), mat = tree(id+7);
         vec3 optical = coreOptics(mat.z);
         if (optical.x > .01) {
-            if (inside) throughput *= glassFilter(paint.rgb, optical.z > 0.0 ?
-                min(travel,optical.z/max(.1,-dot(d,n))) : travel);
+            float cosine = saturate(-dot(d,n));
+            if (inside) throughput *= glassFilter(medium.rgb, medium.w > 0.0 ?
+                min(travel,medium.w/max(.1,cosine)) : travel);
             vec3 bend = refract(d,n,inside ? 1.5 : 1.0/1.5);
             if (dot(bend,bend) < .01) d = reflect(d,n);
             else {
                 d = bend;
+                // Apply the material share once per solid, Fresnel at both boundaries.
+                if (!inside) {
+                    medium = vec4(paint.rgb,optical.z);
+                    throughput *= optical.x;
+                }
                 inside = !inside;
-                throughput *= .96*optical.x;
+                throughput *= .96*(1.0-pow(1.0-cosine,5.0));
             }
             p += d*.0003;
             continue;
