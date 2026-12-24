@@ -114,14 +114,26 @@ def _set(program, name, value):
         member.value = value
 
 
-def _runs(chosen, starts, sizes, most=0):
-    """Vertex ranges (first, count) of the chosen parts. Past `most` ranges the smallest gaps are drawn too."""
+def _runs(chosen, starts, sizes, most=0, eligible=None):
+    """Vertex ranges of chosen parts. Only bridge gaps containing eligible parts."""
     at = np.flatnonzero(np.diff(np.r_[False, chosen, False].astype(np.int8)))
     if not len(at):
         return []
-    first, last = starts[at[::2]], (starts + sizes)[at[1::2] - 1]
+    begin, end = at[::2], at[1::2] - 1
+    first, last = starts[begin], starts[end] + sizes[end]
     if most and len(first) > most:
-        keep = np.sort(np.argpartition(first[1:] - last[:-1], -most)[-most:])
+        # Off-camera casters may be cheaper to draw than to skip. An object
+        # excluded from this light must stay out even if that costs more draws.
+        gaps = first[1:] - last[:-1]
+        required = np.zeros(len(gaps), bool)
+        if eligible is not None and not eligible.all():
+            excluded = np.cumsum(~eligible)
+            required = excluded[begin[1:]] != excluded[end[:-1]]
+        room = most - 1 - required.sum()
+        if room > 0:
+            gaps[required] = -1
+            required[np.argpartition(gaps, -room)[-room:]] = True
+        keep = np.flatnonzero(required)
         first, last = np.r_[first[0], first[1:][keep]], np.r_[last[:-1][keep], last[-1]]
     return list(zip(first.tolist(), (last - first).tolist()))
 
@@ -712,7 +724,7 @@ class Renderer:
         texture.anisotropy = min(8., self.ctx.max_anisotropy)
         return texture
 
-    def _render(self, name, geometry, chosen, most=0):
+    def _render(self, name, geometry, chosen, most=0, eligible=None):
         """Draw the chosen parts of a pose with the caster or the surface program."""
         if not chosen.any():
             return
@@ -730,15 +742,15 @@ class Renderer:
         plain = geometry.paint < 0
         if through and not plain.all():
             plain = plain | np.array([k >= 0 and not geometry.paints[k].veil for k in geometry.paint])
-        for first, count in _runs(chosen & plain, geometry.starts, geometry.sizes, most):
+        for first, count in _runs(chosen & plain, geometry.starts, geometry.sizes, most, eligible):
             self._vaos[name].render(vertices=count, first=first)
 
-    def _cast(self, geometry, chosen, light, fit=(1, 1, 0, 0)):
+    def _cast(self, geometry, eligible, visible, light, fit=(1, 1, 0, 0)):
         for name in ("caster", "caster paint"):
             if name in self.programs:
                 self.programs[name]["light"].write(np.asarray(light, "f4").T.tobytes())
                 self.programs[name]["fit"].value = tuple(map(float, fit))
-        self._render("caster", geometry, chosen, 0 if geometry.extra is not None else 48)
+        self._render("caster", geometry, eligible & visible, 0 if geometry.extra is not None else 48, eligible)
 
     def _draw_sun(self, scene, camera, eye, geometry, i):
         """The four maps of the sun, again and again through the exposure, each time from another
@@ -765,7 +777,7 @@ class Renderer:
             for k, level in enumerate(levels):
                 if not k or level[0]:
                     ctx.viewport = size*(k & 1), size*(k >> 1), size, size
-                    self._cast(geometry, geometry.casts & (within >> k & 1 > 0), light, level)
+                    self._cast(geometry, geometry.casts, (within >> k & 1) > 0, light, level)
         return self._light[:2]
 
     def _draw_lamps(self, lamps, area, geometry, i):
@@ -842,7 +854,7 @@ class Renderer:
                 deep = to @ way
                 inside = (deep > near-reach) & (np.maximum(abs(to @ right), abs(to @ up))-wide*deep < reach*np.sqrt(1+wide*wide))
                 ctx.viewport = side*(j % ROW), side*(j//ROW), side, side
-                self._cast(geometry, geometry.shades & inside, light)
+                self._cast(geometry, geometry.shades, inside, light)
         return lamps, shade, shades
 
     def _draw(self, geometry, main, reflected, i, total):
