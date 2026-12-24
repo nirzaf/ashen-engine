@@ -193,6 +193,74 @@ class ProfessionalExport(Fresh):
             self.assertEqual(draw.report["resumed_frames"], 1)
             self.assertEqual(list(encode.CHECKPOINTS.iterdir()), [])
 
+    def test_resume_detects_damaged_and_misplaced_pixels(self):
+        def draw(t):
+            i = round(t * 24)
+            calls.append(i)
+            if interrupt and i == 6:
+                raise RuntimeError("Interrupted")
+            return lambda: np.full((32, 32, 3), 1000 + i, np.uint16)
+
+        calls, interrupt = [], True
+        draw.plan = {"codec": "png16", "checkpoint": "scene"}
+        draw.report = {"shader": "v1"}
+        dest = self.folder / "frames"
+        with patch.object(encode, "CHECKPOINTS", self.folder / "cache"):
+            with self.assertRaisesRegex(RuntimeError, "Interrupted"):
+                encode.stream(dest, draw, 7, 24, 32, 32)
+            saved = sorted(encode.CHECKPOINTS.glob("*/*.npy"))
+            self.assertEqual(len(saved), 6)
+            # The shape, dtype and file length survive a pixel edit or a frame swap.
+            pixels = np.load(saved[1], mmap_mode="r+")
+            pixels[0, 0, 0] ^= 1
+            pixels.flush()
+            del pixels
+            original = saved[2].read_bytes()
+            saved[2].write_bytes(saved[3].read_bytes())
+            saved[3].write_bytes(original)
+            # A legacy frame has a complete payload without a checksum.
+            np.save(saved[4], np.full((32, 32, 3), 1004, np.uint16))
+            calls, interrupt = [], False
+            encode.stream(dest, draw, 7, 24, 32, 32)
+            self.assertEqual(calls, [1, 2, 3, 4, 6])
+            self.assertEqual(draw.report["resumed_frames"], 2)
+            self.assertFalse(list(encode.CHECKPOINTS.iterdir()))
+            for i in range(7):
+                _, data = self.decode(dest / f"{i:08d}.png")
+                np.testing.assert_array_equal(data, 1000 + i)
+
+    def test_resume_rejects_hdr_pixels_from_another_render(self):
+        # Exercise both renderer formats independently of installed HDR codecs.
+        def consume(path, frames, *args, **kwargs):
+            return list(frames)
+
+        for precision, dtype in (("linear FP16", np.float16), ("linear FP32", np.float32)):
+            def draw(t):
+                i = round(t * 24)
+                if interrupted and i == 2:
+                    raise RuntimeError("Interrupted")
+                return lambda: np.full((8, 8, 3), level + i, dtype)[:, ::-1]
+
+            draw.report = {"shader": "v1"}
+            draw.plan = {"codec": "hdr", "output_precision": precision}
+            cache = self.folder / precision
+            with self.subTest(precision=precision), patch.object(encode, "CHECKPOINTS", cache), \
+                    patch.object(encode, "write", consume):
+                interrupted = True
+                for level in (1, 2):
+                    draw.plan["checkpoint"] = str(level)
+                    with self.assertRaisesRegex(RuntimeError, "Interrupted"):
+                        encode.stream(self.folder / "film.mp4", draw, 3, 24, 8, 8)
+                    if level == 1:
+                        foreign = next(cache.glob("*/00000000.npy"))
+                local = next(f for f in cache.glob("*/00000000.npy") if f != foreign)
+                shutil.copyfile(foreign, local)
+                interrupted = False
+                frames = encode.stream(self.folder / "film.mp4", draw, 3, 24, 8, 8)
+                self.assertEqual(draw.report["resumed_frames"], 1)
+                self.assertEqual([frame[0, 0, 0] for frame in frames], [2, 3, 4])
+                self.assertTrue(foreign.is_file())
+
     def test_120fps_audio_remux_keeps_frame_times(self):
         """Mux digital silence through the existing AAC path and check both playback clocks."""
         import media
