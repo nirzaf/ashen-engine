@@ -1,10 +1,10 @@
-# Ashen Core on NVIDIA GPUs
+# Ashen Core and Studio on NVIDIA GPUs
 
-Run Core 0.1.0rc6 scenes, Python shots or the data-only Studio tools on a CUDA worker. The backend uses [NVIDIA Warp](https://pypi.org/project/warp-lang/1.20.1/) and runs without a desktop or window server. The existing Mac launcher, Bridge and both upstream release trees remain separate.
+Use [NVIDIA Warp](https://pypi.org/project/warp-lang/1.20.1/) for native-resolution triangle rays without a window server. The same kernels also run on an explicitly selected CPU. For custom GLSL hooks or Bridge use the [Linux OpenGL launcher](../LINUX.md).
 
-## Setup on a Linux worker
+## Install and check a worker
 
-From the checkout root, use CPython 3.14 and a driver compatible with the installed Warp wheel. Run `nvidia-smi` on the worker first. For movie export, install FFmpeg with libx264 and/or prores_ks on PATH. The checkout needs writable `takes/` and the user needs a writable Warp kernel cache.
+Use CPython 3.14 and a driver compatible with the Warp wheel. Check `nvidia-smi`. Movie export also needs FFmpeg on PATH or an executable named by `ASHEN_FFMPEG`. The checkout needs writable `takes/` and the user needs a writable Warp kernel cache.
 
 ```sh
 python3.14 -m venv .venv
@@ -12,42 +12,59 @@ python3.14 -m venv .venv
 python -m pip install --only-binary=:all: --require-hashes -r gpu/requirements.lock
 python -m pip check
 python -I -B gpu core doctor
+python -I -B gpu agent capabilities
 python -I -B gpu/test_backend.py
 ```
 
-The default lock uses the CUDA 13 distribution. For a Linux x86-64 CUDA 12 worker, substitute `gpu/requirements-cu12.lock` in the install command. The latter pins NVIDIA's CUDA 12 wheel and was exercised on a driver 570 RTX 4090. Use a fresh environment when switching wheels. The lock files constrain the platform and Python version by wheel hash.
+The default lock uses CUDA 13. For CUDA 12 on Linux x86-64 use `gpu/requirements-cu12.lock` in a fresh environment. Use the CUDA 12 wheel for older architectures such as the sm_61 MX330. The lock files constrain platform and Python version by wheel hash.
 
-The first render compiles the kernels. Check that the doctor returns `passed: true`, a CUDA device name and a positive number of changed shadow pixels. The default is `cuda:0`. Use `python -I -B gpu --device cuda:1 core doctor` for a second visible card. If CUDA is missing, the command fails. To test the same kernel on a CPU explicitly, add `--device cpu` before `core`, `agent` or `shot`, or run `python -I -B gpu/test_backend.py --device cpu`.
+The first render compiles the kernels. Check that the doctor returns `passed: true`, a CUDA device name and a positive number of changed shadow pixels. The default is `cuda:0`. Choose a second visible card with `python -I -B gpu --device cuda:1 core doctor`. An unavailable CUDA device is an error. To test on CPU, add `--device cpu` before `core`, `agent` or `shot`, or run `python -I -B gpu/test_backend.py --device cpu`.
 
-## Render
+## Choose a look
 
 ```sh
-python -I -B gpu agent capabilities
-python -I -B gpu agent preview start --at 0.75
-python -I -B gpu agent board start
-python -I -B gpu agent render start --size 4k --samples 4 --fps 60
+python -I -B gpu agent preview glass --at 0.8 --quality high --size draft
+python -I -B gpu agent preview halo --at 1.5 --quality cinema --aperture 8
+python -I -B gpu agent board reverse --quality film --fps 60
+python -I -B gpu agent render daybreak --size 4k --fps 60 --dry-run
+python -I -B gpu agent render daybreak --quality high --size full --codec hevc --crf 16 --resume
 python -I -B gpu core render colonnade --output colonnade.png
 ```
 
-Studio writes a new directory per take. Its JSON receipt records the device, samples, shader hash, dimensions, timing and output path. Use `--codec prores` for an editing copy. FFmpeg encodes on the CPU, so cards without an onboard video encoder can export movies. On a preemptible worker, keep source assets and completed frames off the worker. For resumable ranges of a built-in scene, use `core sequence --help` and select a distinct directory per range. Copy the outputs and check them before stopping an ephemeral worker.
+| Preset | Shutter samples | Specular or transmission depth | Diffuse paths per primary sample | Default movie |
+| --- | ---: | ---: | ---: | --- |
+| Draft | 1 | Core planar mirror | 0 | H.264 SDR |
+| Standard | 1 | Core planar mirror | 0 | H.264 SDR |
+| Film | 4 at 180° | 3 | 0 | H.264 SDR |
+| High | 4 at 180° | 4 | 4 × 1 bounce | H.264 SDR |
+| Cinema | 4 at 0° | 5 | 8 × 1 bounce | HEVC PQ if available |
+| Master | 8 at 0° | 6 | 24 × 2 bounces | HEVC PQ if available |
 
-For a trusted local [Python shot](../STUDIO.md#python-shots), use `python -I -B gpu shot takes/my_shot.py board`. The same command with `render --size 4k --fps 60` exports the shot and includes its optional Python score. Local Python files can execute arbitrary code. The MCP stdio command `python -I -B gpu agent serve` only exposes the data tools.
+Standard is the default below 4K. Film is automatic at 4K. Draft traces one primary ray per pixel. Standard normally traces four, or one at draft size. Other presets normally use one jittered primary ray per shutter sample. `--samples 1|2|4` selects spatial samples. Warp has no raster MSAA stage. Effective MSAA is one in receipts. All presets use full output resolution.
 
-## What runs where
+Use `--lighting direct|reflections|gi` to override lighting. The advanced ray kernel supports anisotropic GGX highlights, Fresnel reflection, traced glass with an index of 1.5, thickness-limited absorption, emissive geometry, area keys and up to 64 local lamps. A finite light samples a different position on each shutter step. Skin, eyes, hair, fabric, smoke shells and water use approximations. Film samples the sky at fixed cloud strata and filters star cores by pixel size.
 
-1. The shared Python scene code builds world-space triangles, normals, material parameters and a shadow-caster subset each frame. The camera supplies perspective, clipping and the viewing basis.
-2. Warp builds a triangle acceleration structure on the selected device. The ray kernel evaluates direct light, shadow visibility, material highlights, procedural sky, fog and one planar reflection. Choose 1, 2 or 4 spatial samples per pixel. Ray shadows ignore the Metal shadow-map resolution.
-3. The renderer returns RGB8 to Studio for image output or streaming through FFmpeg. A higher sample count can soften jagged edges. Detail and realism still depend on geometry, animation, lighting and the shader.
+* `--subframes` selects 1–128 full poses and `--shutter` selects 0–360°. Add `--shutter 180` to Cinema or Master for motion blur. The shared timeline bounds samples at cuts, without history blending. An open aperture in mm defaults to eight samples. Explicit focus in metres takes priority over the animated scene focus, then camera target distance. The renderer reads focus at every shutter sample.
+* `--ray-depth` controls 1–12 specular or glass segments beyond the primary hit. With GI, use `--gi-samples` from 1 to 64 and `--bounces` from 1 to 4. Diffuse paths gather incident light, including emissive hits. `--adaptive 0.05` lets paths stop after at least four samples once estimated luminance error is low enough. Zero uses the entire requested count. `--denoise` blends in a spatial, color-aware filter from 0 to 1.
+* `--tone-map classic|aces` selects the SDR response. Exposure is in stops. `--bloom` and `--detail` run on the linear image. HDR skips SDR tone mapping. Static pixel dither follows the SDR curve.
+* The CLI, JSON requests, trusted Python shots and MCP share these render settings. MCP uses underscores, for example `ray_depth`. Inspect with `python -I -B gpu agent describe render`. Only the local CLI executes scripts. Review a trusted [Python shot](../STUDIO.md#python-shots) before executing `python -I -B gpu shot path/to/shot.py preview`.
 
-Use the standard SDR preset at all sizes, including 4K. The CLI and MCP expose samples and geometry options for this backend. Use the [Linux OpenGL backend](../LINUX.md#quality) for Film and High, or the Mac launcher for Film, Cinema, Master, MetalFX and HDR. This backend implements its own shading. Metal-specific `COMMON`, `SKY`, `MOVE`, `MATERIAL`, `SURFACE` and `POST` hooks require the Mac or Linux OpenGL launcher. The two renderers can produce different images. Generated characters get plain matte materials, glass draws as a solid surface, area lights fall back to the sun direction, and lamps, smoke and focus are left out. Bridge is outside the CUDA port. Pictures, letters, models, sculptures and [whole films](../FILMS.md) need the Mac, and pictures and films also draw with the Linux OpenGL launcher.
+## Memory and delivery
+
+The CPU assembles world-space triangles once per changing pose. Warp builds a linear bounding volume hierarchy (BVH) on CUDA, or a surface-area hierarchy on CPU. Static Studio scenes keep geometry and acceleration data on the device across shutter samples and frames. Compatible moving geometry reuses allocations and refits the hierarchy. A separate caster BVH is necessary only for a subset. Warp caches compiled kernels. Intermediate light and film accumulation stay FP32 on the selected device.
+
+`--memory-mb` sets an estimated device working-set budget in MiB. CUDA also checks 90% of the free memory reported at renderer creation. The estimate includes frame buffers, geometry and acceleration scratch space. Driver, compiler and host allocations are separate. A job over budget stops with a size estimate. Lower resolution or simplify geometry explicitly. The decision is made when the renderer sees a pose, so a dry run cannot confirm that a scene fits.
+
+Previews are RGB8. Studio exports SDR through RGB16 and HDR through scene-linear FP32. The shared [Linux encoder](../linux/encode.py) converts HDR to BT.2020 PQ, takes an asynchronous frame copy for FFmpeg and checks the requested encoder. Choose `h264`, `hevc` (Main 10 SDR), `prores`, `prores_hq`, `hdr` or `png16`. Capabilities list available software and NVENC encoders separately. Use `--encoder nvenc` only for supported combinations. Choose `--crf` or `--bitrate` in bits per second for H.264 and HEVC.
+
+For local JSON movies, use `--resume` on the first run and repeat the identical command after interruption. Keep scene inputs, assets and rendering code unchanged. Completed raw frames remain in `.build/checkpoints/` until successful export. Budget six bytes per pixel per frame for SDR or twelve for HDR, plus filesystem overhead. Studio writes a new take with settings and a receipt. Look at `plan` for effective settings and fallback reasons, and `device` for estimated memory, geometry packs, refits and reuses.
+
+## Scope
+
+The simple direct-light Core path retains its earlier appearance, including plain generated materials and one optional water reflection. Use Film or higher for Studio optics and lamps. Ray shadows have no shadow-map resolution. A single inside/outside state tracks glass, so nested media and caustics remain approximate. The reflection component at a glass boundary uses the sky. GI clamps bright path outliers, which can reduce energy from small high-intensity emitters. Lamp shafts and smoke are approximations. Denoising can soften texture and the appearance differs from Metal and OpenGL.
+
+The Warp backend does not render Bridge, textured geometry, Metal or GLSL shot hooks, MetalFX or [whole films](../FILMS.md). Use the corresponding native launcher. Check a short take on each cloud or consumer device before scheduling a long render. Compilation alone does not verify image quality, usable memory or throughput.
 
 ## Validation scope
 
-| GPU | CUDA target | Evidence |
-| --- | --- | --- |
-| GeForce RTX 4090 | sm_89 | Daytona Spot hardware. Doctor, renderer tests, 4K preview and movie export passed. |
-| GeForce RTX 5090 | sm_120 | Kernels compiled. Hardware run pending. |
-| A100 | sm_80 | Kernels compiled. Hardware run pending. |
-| H100 | sm_90 | Kernels compiled. Hardware run pending. |
-
-For other cloud workers, use the doctor and test suite on the actual device. Architecture compilation alone cannot verify driver compatibility, image quality, available memory or throughput.
+Earlier Standard-only checks covered the RTX 4090 (sm_89, driver 570) on Daytona Spot hardware, including doctor, renderer tests, 4K preview and movie export. Older kernels compiled for the RTX 5090 (sm_120), A100 (sm_80) and H100 (sm_90). Those checks do not establish support or performance for the new film kernel.

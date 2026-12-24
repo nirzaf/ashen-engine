@@ -2,15 +2,12 @@
 import argparse
 from functools import partial
 import importlib.util
+import json
 from pathlib import Path
 import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "mac"))
-# Movies and sound go through FFmpeg here, as they do on any Linux machine.
-spec = importlib.util.spec_from_file_location("media", ROOT / "linux" / "lib" / "media.py")
-sys.modules["media"] = importlib.util.module_from_spec(spec)
-spec.loader.exec_module(sys.modules["media"])
 
 
 def main():
@@ -19,7 +16,19 @@ def main():
     parser.add_argument("command", choices=("core", "agent", "shot"))
     parser.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
-    from backend import Renderer
+    try:
+        # Use Linux's media helpers while keeping the isolated Studio imports.
+        spec = importlib.util.spec_from_file_location("media", ROOT / "linux" / "lib" / "media.py")
+        sys.modules["media"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules["media"])
+        from backend import Renderer
+    except ModuleNotFoundError as exc:
+        package = {"PIL": "Pillow", "warp": "warp-lang", "numpy": "numpy", "scipy": "scipy"}.get(exc.name)
+        if package is None:
+            raise
+        message = f"Missing {package}. Install gpu/requirements.lock or gpu/requirements-cu12.lock in the selected Python environment."
+        print(json.dumps(dict(error="ModuleNotFoundError", path="dependency", message=message)))
+        return 1
     renderer = partial(Renderer, device=args.device)
     if args.command == "core":
         from ashen_core.cli import main as core

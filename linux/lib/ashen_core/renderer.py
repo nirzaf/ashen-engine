@@ -13,7 +13,8 @@ second time and look for what they show in the picture without them.
 Film settings (subframes, shutter, lens, bloom, detail, exposure) work in linear
 light like the Metal renderer. lighting="reflections" and "gi" use screen-space
 passes in place of rays: ambient occlusion, reflections of what is on screen and,
-for "gi", one diffuse bounce.
+for "gi", one diffuse bounce. Cinema and Master use a triangle BVH for
+world-space secondary rays. Movies retain linear HDR or 16-bit display RGB.
 """
 from contextlib import ExitStack
 from hashlib import sha256
@@ -28,7 +29,7 @@ import numpy as np
 
 from gl import create_standalone_context, describe
 from studio.flatten import flatten
-from .scene import Camera, Scene, unit, vector, view_matrix
+from .scene import Camera, Material, Scene, unit, vector, view_matrix
 
 # How the sun's maps follow the camera is worked out in one place, for the Mac and here.
 _spec = importlib.util.spec_from_file_location("ashen_core.metal_renderer", Path(__file__).resolve().parents[3] / "mac/ashen_core/renderer.py")
@@ -86,6 +87,8 @@ def stage_source(parts, stage, defines=None):
         text = head + "#version 410 core\n" + "".join(f"#define {k} {int(v)}\n" for k, v in defines.items()) + rest
     if stage.endswith(".frag"):
         text += parts["fragment"]
+    if defines and defines.get("ASHEN_RAY") and stage in ("surface.frag", "ssr.frag", "gi.frag", "compose.frag"):
+        text += parts["rays"]
     for name in SHARED.get(stage, ()):
         if not (name in ("trace", "looking") and stage == "surface.frag" and defines and defines["ASHEN_SCREEN"]):
             text += parts[name]
@@ -140,22 +143,45 @@ def capabilities():
         context.release()
 
 
+def focus_distance(override, scene, camera, eye):
+    """Re-evaluate at every shutter time, even for a reused static mesh."""
+    value = override if override is not None else getattr(scene, "focus_m", None)
+    if value is None:
+        value = np.linalg.norm(np.asarray(camera.target) - eye)
+    if not np.isfinite(value) or value <= 0:
+        raise ValueError("Focus distance must be finite and positive")
+    return float(value)
+
+
 class Renderer:
     """Offscreen OpenGL renderer. A render returns a top-down RGB8 NumPy array."""
 
-    def __init__(self, width=1280, height=720, shadow_size=1536, samples=4, *, source=None,
+    def __init__(self, width=1280, height=720, shadow_size=1536, samples=None, *, source=None,
                  lighting="raster", gi_samples=8, scale="native", hdr=False, exposure=0,
-                 subframes=1, aperture=0, focus=None, bloom=None, detail=0):
+                 subframes=1, aperture=0, focus=None, bloom=None, detail=0, bit_depth=8,
+                 tone_map="classic", ray_depth=2, bounces=1, memory_mb=None):
         if not all(isinstance(n, int) and 0 < n <= 16384 for n in (width, height, shadow_size)):
             raise ValueError("Dimensions and shadow size must be integers from 1 to 16384")
+        ray = lighting == "ray"
+        if samples is None:
+            samples = 4 if lighting == "raster" else 1
         if not isinstance(samples, int) or samples not in (1, 2, 4):
             raise ValueError("Expected 1, 2 or 4 samples")
-        if lighting not in ("raster", "reflections", "gi"):
-            raise ValueError("Use lighting raster, reflections or gi")
+        if lighting not in ("raster", "reflections", "gi", "ray"):
+            raise ValueError("Use lighting raster, reflections, gi or ray")
+        if lighting != "raster" and samples != 1:
+            raise ValueError("Deferred lighting needs samples=1. Use subframes for antialiasing")
+        if bit_depth not in (8, 16) or tone_map not in ("classic", "aces"):
+            raise ValueError("Use bit_depth 8 or 16 and tone_map classic or aces")
+        if not 1 <= ray_depth <= 6 or not 1 <= bounces <= 4:
+            raise ValueError("Use 1–6 specular segments and 1–4 diffuse bounces")
+        if hdr and tone_map != "classic":
+            raise ValueError("HDR requires the linear output path")
+        self._ray, self._ray_depth, self._bounces = ray, ray_depth, bounces
+        self._output_type = "f2" if hdr else "u2" if bit_depth == 16 else "f1"
+        self._budget = None if memory_mb is None else memory_mb * 2**20
         if scale != "native":
             raise ValueError("MetalFX scaling needs Metal. Use scale=native on Linux")
-        if hdr:
-            raise ValueError("The OpenGL backend exports SDR only. Use codec h264, hevc or prores")
         if type(gi_samples) != int or not 1 <= gi_samples <= 64 or not -6 <= exposure <= 6:
             raise ValueError("Use 1 to 64 diffuse samples and exposure from -6 to 6")
         if type(subframes) != int or not 1 <= subframes <= 128 or not 0 <= aperture <= 150:
@@ -165,19 +191,28 @@ class Renderer:
         if not 0 <= detail <= 1 or (bloom is not None and not 0 <= bloom <= 1):
             raise ValueError("Bloom and detail must be in [0,1]")
         self._size = (width, height)
-        self._screen = {"raster": 0, "reflections": 1, "gi": 2}[lighting]
+        self._screen = {"raster": 0, "reflections": 1, "gi": 2, "ray": 3}[lighting]
         # Screen-space passes read one depth and normal per pixel. The subframe
         # jitter does the antialiasing there, as on Metal with ray tracing.
         self._samples = 1 if self._screen else samples
-        self._rays = gi_samples if lighting == "gi" else 0
+        self._rays = gi_samples if self._screen >= 2 else 0
         self._exposure = 2.0 ** exposure
         self._subframes, self._aperture, self._focus = subframes, aperture, focus
         rank = np.arange(subframes)
         order = lambda step: np.argsort(np.argsort((rank * step) % 1))
         self._offsets = (np.column_stack((order(.754877666), order(.569840291))) + .5) / subframes - .5
         self._bloom, self._detail = bloom or 0, detail
-        self._film = subframes > 1 or bloom is not None or detail > 0
+        self._film = subframes > 1 or bloom is not None or detail > 0 or hdr or tone_map == "aces"
         self._linear = self._film or exposure != 0 or bool(self._screen)
+        # Bound base render targets and per-pose uploads separately from the driver cache.
+        pixel = 8 if self._linear or bit_depth == 16 else 4
+        output = 8 if hdr or bit_depth == 16 else 4
+        draw = 124 if self._screen else (pixel+4)*self._samples + (pixel if samples > 1 else 0)
+        targets = width*height*(draw+output+20*self._linear) + 32*shadow_size**2
+        if self._budget is not None:
+            self._budget -= targets
+            if self._budget < 0:
+                raise ValueError(f"Base targets need about {targets/2**20:.1f} MiB, increase memory_mb")
         self._lock = RLock()
         self._resources = ExitStack()
         self._mirror = None
@@ -186,17 +221,20 @@ class Renderer:
         self._geometry_key = self._packed = self._loaded = self._sunlit = self._lamplit = self._seen = None
         self._turns = (None,)                            # how many lamps, and which of them share the maps
         self._paints = {}
+        self._plain = not self._linear and source is None
         if source is None:
             source = SOURCE.read_bytes()
         self.shader_sha256 = sha256(source.encode() if isinstance(source, str) else source).hexdigest()
-        defines = dict(ASHEN_LINEAR=self._linear, ASHEN_FILM=self._film, ASHEN_SCREEN=bool(self._screen))
+        defines = dict(ASHEN_LINEAR=self._linear, ASHEN_FILM=self._film, ASHEN_SCREEN=bool(self._screen),
+                       ASHEN_RAY=ray, ASHEN_HDR=hdr, ASHEN_ACES=tone_map=="aces",
+                       ASHEN_LEVELS=2**bit_depth-1)
         programs = dict(PROGRAMS)
         if self._linear:
             programs.update(FILM)
         if self._screen:
             programs.update(SCREEN)
         kind = (("film",) if self._linear else ()) + (("screen",) if self._screen else ())
-        scene_dtype = "f2" if self._linear else "f1"
+        scene_dtype = "f2" if pixel == 8 else "f1"
         try:
             self.ctx = self._keep(create_standalone_context(require=410))
             ctx = self.ctx
@@ -253,7 +291,7 @@ class Renderer:
                 self.glow = self._keep(ctx.texture(half, 4, dtype="f2"))
                 self.glow.repeat_x = self.glow.repeat_y = False
                 self.glow_target = self._keep(ctx.framebuffer([self.glow]))
-            self.output = self._keep(ctx.framebuffer([self._keep(ctx.renderbuffer((width, height), 4))]))
+            self.output = self._keep(ctx.framebuffer([self._keep(ctx.renderbuffer((width, height), 4, dtype=self._output_type))]))
             self.dummy = self._keep(ctx.texture((1, 1), 4, bytes(4)))
             self.dummy.filter = gl.NEAREST, gl.NEAREST
         except BaseException:
@@ -261,11 +299,18 @@ class Renderer:
             raise
         info = ctx.info
         self._device = dict(backend="OpenGL", name=info["GL_RENDERER"], samples=self._samples,
-                            shadow_size=shadow_size,
+                            internal_size=list(self._size), output_size=list(self._size),
+                            scene_format="RGBA16Float" if pixel == 8 else "RGBA8",
+                            output_format="RGB16Float" if hdr else f"RGB{bit_depth}", tone_map=tone_map,
+                            shadow_size=shadow_size, geometry_uploads=0, geometry_reuses=0,
+                            base_target_estimate=targets,
                             **{k: info[k] for k in ("GL_VENDOR", "GL_RENDERER", "GL_VERSION",
                                                     "GL_MAX_TEXTURE_SIZE", "GL_MAX_SAMPLES")})
+        if ray:
+            self._device.update(ray_depth=ray_depth, bounces=bounces, bvh_builds=0,
+                                secondary_materials="base mesh without shader deformation or textures")
         if self._linear:
-            self._device.update(lighting=lighting, lighting_method="screen space" if self._screen else "raster",
+            self._device.update(lighting=lighting, lighting_method="GLSL BVH" if ray else "screen space" if self._screen else "raster",
                                 diffuse_rays=self._rays, exposure=exposure, scene_format="RGBA16Float",
                                 subframes=subframes, aperture_mm=aperture, focus_m=focus or "target",
                                 bloom=self._bloom, detail=detail, ray_pass_frames=0)
@@ -332,6 +377,10 @@ class Renderer:
             self.programs[name] = self._keep(program)
             if program.get("CoreView", None) is not None:
                 program["CoreView"].binding = 0
+            if self._ray:
+                _set(program, "treeMap", 21)
+                _set(program, "rayDepth", self._ray_depth)
+                _set(program, "diffuseDepth", self._bounces)
             if vertex != "screen.vert" or name == "air":
                 for uniform, unit_ in UNITS.items():
                     _set(program, uniform, unit_)
@@ -465,7 +514,11 @@ class Renderer:
                 radius = .0005 * self._aperture * np.sqrt((i // 2 + .5) / ((total + 1) // 2))
                 angle = (i // 2) * 2.3999632297 + (i % 2) * np.pi
                 pupil = radius * np.array([np.cos(angle), np.sin(angle)])
-                distance = self._focus or getattr(scene, "focus_m", None) or np.linalg.norm(np.asarray(camera.target) - eye)
+                distance = focus_distance(self._focus, scene, camera, eye)
+                if i == 0:
+                    self._device["focus_samples_m"] = []
+                self._device["focus_samples_m"].append(distance)
+                self._device["focus_m"] = distance
                 focal = np.linalg.norm(vp[:2, :3], axis=1)
                 delta = (pupil / focal) @ vp[:2, :3]
                 eye = eye + delta
@@ -481,7 +534,20 @@ class Renderer:
         lamps = np.asarray(getattr(scene, "lamps", ()), "f4").reshape(-1, 4, 4)
         if len(lamps) > LAMPS or not np.isfinite(lamps).all():
             raise ValueError(f"Use up to {LAMPS} lamps with finite settings")
+        # Original Core scenes have no Studio surface attributes or light rig.
+        # Preserve the rc6 response without suppressing Studio glass and hooks.
+        original = (self._plain and not len(lamps) and not getattr(scene, "area_radius", 0)
+                    and not getattr(scene, "air", 0) and not getattr(scene, "clouds", 0)
+                    and not getattr(scene, "stars", 0) and all(type(getattr(o, "material", None)) is Material
+                    and not hasattr(o.mesh, "surface") and not hasattr(o.mesh, "smoke")
+                    and not getattr(o.mesh, "paint", None) for o in scene.objects))
+        self._device["core_compatibility"] = original
         self._load(geometry)
+        if self._ray:
+            self._tree.use(21)
+            for program in self.programs.values():
+                _set(program, "nodeCount", self._nodes)
+                _set(program, "sunRadius", float(np.tan(np.radians(getattr(scene,"softness",.27)))))
         light, levels = self._draw_sun(scene, camera, eye, geometry, i)
         area = *getattr(scene, "area_position", (0, 0, 0)), getattr(scene, "area_radius", 0)
         lamps, shade, shades = self._draw_lamps(lamps, area, geometry, i)
@@ -489,7 +555,7 @@ class Renderer:
         def view(matrix, position, mirror_mode):
             # Same layout as CoreView in Core.metal and core.glsl, column-major matrices.
             values = np.zeros((VIEW_VECTORS, 4), "f4")
-            values[22, :2] = len(lamps), getattr(scene, "air", 0)
+            values[22, :3] = len(lamps), getattr(scene, "air", 0), original
             values[23:27] = levels
             values[27:27+4*len(lamps)] = lamps.reshape(-1, 4)
             values[283:348], values[348] = shade, shades
@@ -520,6 +586,7 @@ class Renderer:
     def _load(self, geometry):
         """Put a pose on the GPU, once for all subframes that share it."""
         if self._loaded is geometry:
+            self._device["geometry_reuses"] += 1
             return
         self._loaded = self._sunlit = self._lamplit = None
         self._uploads.close()
@@ -529,6 +596,19 @@ class Renderer:
             self._uploads.callback(obj.release)
             return obj
 
+        remaining = self._budget
+        if remaining is not None:
+            remaining -= geometry.vertices.nbytes + (geometry.extra.nbytes if geometry.extra is not None else 0)
+            if remaining < 0:
+                raise ValueError("Geometry exceeds memory_mb")
+        if self._ray:
+            from .bvh import pack
+            tree, self._nodes = pack(geometry.vertices, ctx.info["GL_MAX_TEXTURE_SIZE"], remaining)
+            self._tree = own(ctx.texture(tree.shape[1::-1], 4, tree, dtype="f4"))
+            self._tree.filter = gl.NEAREST, gl.NEAREST
+            self._device["bvh_builds"] += 1
+            self._device.update(bvh_nodes=self._nodes, bvh_bytes=tree.nbytes)
+        self._device["geometry_uploads"] += 1
         old, self._paints = self._paints, {}
         for paint in filter(None, geometry.paints):
             if id(paint) not in self._paints:
@@ -537,14 +617,14 @@ class Renderer:
             texture.release()
         self._vaos = {}
         if len(geometry.vertices):
-            buffer = own(ctx.buffer(geometry.vertices.tobytes()))
+            buffer = own(ctx.buffer(geometry.vertices))
             # GLSL can optimise out any input unused by the shot (e.g. tag
             # without a SURFACE hook). Keep its slot in the packed stride.
             layout, names = (VERTEX+LOCAL[0], ATTRIBUTES+LOCAL[1]) if self._local else (VERTEX, ATTRIBUTES)
             if geometry.glass.any():
                 self._vaos["thick"] = own(ctx.vertex_array(self._program("thick"), [(buffer, layout, *names)], skip_errors=True))
             inputs = {"caster": [(buffer, "3f 64x" if self._local else "3f 52x", "point")], "surface": [(buffer, layout, *names)]}
-            wrap = [(own(ctx.buffer(geometry.extra.tobytes())), "2f 4f1", "wrap", "ink")] if geometry.extra is not None else None
+            wrap = [(own(ctx.buffer(geometry.extra)), "2f 4f1", "wrap", "ink")] if geometry.extra is not None else None
             for name, content in inputs.items():
                 self._vaos[name] = own(ctx.vertex_array(self._program(name), content, skip_errors=True))
                 if wrap:
@@ -746,7 +826,7 @@ class Renderer:
             self._render("thick", geometry, geometry.glass)
             ctx.enable_only(gl.DEPTH_TEST)
             self.thick.use(UNITS["thickMap"])
-        if not self._screen and looking.any():
+        if not self._screen and not main[22, 2] and looking.any():
             picture, depth, target, _ = self._seen_target()
             ctx.copy_framebuffer(target, self.camera_target)
             picture.build_mipmaps()
@@ -803,8 +883,10 @@ class Renderer:
         self.output.use()
         image.use(3)
         self.post_vao.render(vertices=3)
-        raw = self.output.read(components=3, alignment=1)
-        return np.frombuffer(raw, np.uint8).reshape(self.height, self.width, 3)[::-1].copy()
+        raw = self.output.read(components=3, alignment=1, dtype=self._output_type)
+        dtype = {"f1": np.uint8, "f2": np.float16, "u2": np.uint16}[self._output_type]
+        image = np.frombuffer(raw, dtype).reshape(self.height, self.width, 3)[::-1]
+        return image.copy()
 
     def _screen_passes(self, steps, glass=0):
         ctx = self.ctx

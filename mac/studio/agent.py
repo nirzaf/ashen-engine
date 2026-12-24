@@ -203,6 +203,9 @@ def inputs(action, script=False, local=False, *, backend=None):
         fields.update(backend.options)
         if action == "render":
             fields["codec"] = choice(*backend.codecs)
+            fields.update(getattr(backend, "export_options", {}))
+            if local and not script:
+                fields["resume"] = {"type":"boolean", "description":"Keep lossless frames until a successful export"}
     if local and action in ("score","sound","render"):
         fields.update(sound.LOCAL)
     required = [] if script or standalone else ["scene"]
@@ -470,19 +473,15 @@ def main(argv, script=False, *, backend=None, launcher="./run.sh"):
     parser.add_argument("--codec", choices=list(backend.codecs if backend else CODECS))
     parser.add_argument("--geometry", choices=OPTIONS["geometry"]["enum"], help=OPTIONS["geometry"]["description"])
     if backend:
-        parser.add_argument("--quality", choices=backend.options["quality"]["enum"])
-        # A backend lists the film and lighting options it supports.
-        for key in ("subframes","shutter","aperture","focus","bloom","detail"):
-            if key in backend.options:
-                parser.add_argument("--"+key, type=int if key=="subframes" else float,
-                                    help=backend.options[key].get("description"))
-        if "lighting" in backend.options:
-            parser.add_argument("--lighting", choices=backend.options["lighting"]["enum"],
-                                help=backend.options["lighting"].get("description"))
-        if "gi_samples" in backend.options:
-            parser.add_argument("--gi-samples", type=int, help="Diffuse rays per shaded pixel, 1 to 64")
-        if "exposure" in backend.options:
-            parser.add_argument("--exposure", type=float, help="Exposure in stops, -6 to 6")
+        for key, spec in {**backend.options, **getattr(backend, "export_options", {})}.items():
+            if key in ("geometry","samples","dry_run"):
+                continue
+            kind = {"integer": int, "number": float, "string": str}[spec["type"]]
+            parser.add_argument("--"+key.replace("_","-"), type=kind, choices=spec.get("enum"),
+                                help=spec.get("description"))
+        if not script:
+            parser.add_argument("--resume", action="store_true", default=None,
+                                help="Keep lossless frames on interruption. Repeat the same command to resume.")
     else:
         parser.add_argument("--quality", choices=list(PRESETS), help=OPTIONS["quality"]["description"])
         for key in ("subframes","shutter","aperture","focus","bloom","detail"):

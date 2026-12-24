@@ -59,7 +59,7 @@ FILM = record({
     "size": {**SIZE, "description": "Of the finished film: hd, full, 4k, or exact pixels such as 1080x1350. Default full."},
     "aspect": choice("wide", "portrait", "square"),
     "fps": {"type": "integer", "enum": [24, 25, 30, 50, 60, 120], "description": "Default 60."},
-    "codec": choice(*CODECS), "look": record(LOOK),
+    "codec": choice(*(key for key in CODECS if key != "png16")), "look": record(LOOK),
     "fade_out": {**number(0, 10), "description": "Seconds to go to black at the end."},
     "fine": {**array(WORD, 0, 200), "description": "What `found` names that is meant to be so, by its id, such as \"open jump\". It is not brought up again."},
     "sound": {"anyOf": [WORD, {"type": "boolean"}, record({**sound.OPTIONS, **sound.LOCAL})],
@@ -193,7 +193,7 @@ class Film:
         want = doc.get("sound")
         self.heard = [self.find(want, "film.sound")] if isinstance(want, str) else [self.find(c["file"], f"film.sound.clips[{k}].file") for k, c in enumerate(want.get("clips", []))] if isinstance(want, dict) else []
         stem = self.folder.resolve().name
-        self.movie = self.folder/(stem+(".mov" if self.codec == "prores" else ".mp4") if final else "draft.mp4")
+        self.movie = self.folder/(stem+(".mov" if self.codec.startswith("prores") else ".mp4") if final else "draft.mp4")
         self.copies = {word: self.folder/f"{stem}-{word}.mp4" for word in ("share", "phone")} if final else {}
         for out in (self.movie, *self.copies.values()):
             if any(out.resolve() == Path(f).resolve() for f in (*self.heard, *(s["file"] for s in self.shots if "file" in s))):
@@ -302,13 +302,15 @@ class Piece:
         self.film, self.start, self.frames, self.layers, self.dim = film, start, frames, layers, dim
         shots = {s["name"]: s for s in film.shots}
         self.job = dict(size=[film.wide, film.high], name=film.size, fps=film.fps, codec=film.codec, draws=[film.draw(shots[l["shot"]]) for l in layers])
+        if "png16" in CODECS:
+            self.job["rgb16"] = True  # invalidate older RGB8 pieces on Linux
         self.task = dict(frames=frames, layers=[{k: l[k] for k in ("at", "fade")} for l in layers], dim=dim)
         if words := film.words(start, frames):
             self.task["words"] = words
         said = json.dumps([self.job, self.task], sort_keys=True)
         self.group = sha256(json.dumps(self.job, sort_keys=True).encode()).hexdigest()[:20]
         self.key = sha256(said.encode()).hexdigest()[:20]
-        self.file = film.folder/"pieces"/f"{self.key}{'.mov' if film.codec == 'prores' else '.mp4'}"
+        self.file = film.folder/"pieces"/f"{self.key}{'.mov' if film.codec.startswith('prores') else '.mp4'}"
         self.shot = layers[-1]["shot"] if layers else ""
 
     def good(self):
@@ -339,7 +341,12 @@ def helper():
             file, start = Path(task["file"]), time.time()
             hdr = job["codec"] == "hdr"
             file.unlink(missing_ok=True)
-            stream(file, lambda t: _blend(draws, task, round(t*job["fps"]), job["fps"], hdr), task["frames"], job["fps"], w, h, **_codec(job["codec"]))
+            def frame(t):
+                return _blend(draws, task, round(t*job["fps"]), job["fps"], hdr)
+            if job.get("rgb16"):
+                from encode import encoding_plan
+                frame.plan = {"codec":job["codec"], "encoding":encoding_plan(job["codec"], w, h, job["fps"])}
+            stream(file, frame, task["frames"], job["fps"], w, h, **_codec(job["codec"]))
             files = [*(f for f in seen.files() if not Path(f).is_relative_to(file.parent)), *(d.file for d in draws if d.file)]
             write(file.with_suffix(".json"), {"frames": task["frames"], "seconds": round(time.time()-start, 2), "from": {p: mark(p) for p in files}})
             said(done=task["key"], seconds=time.time()-start)
@@ -404,7 +411,8 @@ class _Drawn:
             while True:
                 yield min(self.first+i/self.fps, about["seconds"])
                 i += 1
-        for image in media.frames(self.file, *full, at=times()):
+        options = {"rgb16":True} if "png16" in CODECS else {}
+        for image in media.frames(self.file, *full, at=times(), **options):
             yield np.ascontiguousarray(image[y:y+h, x:x+w])
 
 
@@ -433,8 +441,8 @@ def _blend(draws, task, i, fps, hdr):
         else:
             out = images[0]*np.float32(share[0])
         if words:
-            out = over(np.rint(out).astype(np.uint8), words)
-        return np.rint(out*np.float32(dim)).astype(np.uint8)
+            out = over(np.rint(out).astype(images[0].dtype), words)
+        return np.rint(out*np.float32(dim)).astype(images[0].dtype)
     return mixed
 
 
@@ -678,7 +686,7 @@ def copies(movie, film, media):
     made, big = {}, movie.stat().st_size/2**20
     small = film.high*min(1, 1080/min(film.wide, film.high))
     for word, limit, height in (("share", 480, film.high), ("phone", max(6, min(28, film.seconds*.47)), small)):
-        if big <= limit and film.codec != "prores":
+        if big <= limit and not film.codec.startswith("prores"):
             continue
         to = film.copies[word]
         fresh = film.folder/"pieces"/to.name
