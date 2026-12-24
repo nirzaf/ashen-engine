@@ -22,6 +22,8 @@ class View:
     time: float
     clouds: float
     stars: float
+    star_width: float
+    cloud_phase: float
     mirror: int
     plane: float
 
@@ -30,8 +32,9 @@ class View:
 class World:
     mesh: wp.uint64
     casters: wp.uint64
+    shadow_faces: wp.array(dtype=wp.int32)
     normals: wp.array(dtype=wp.vec3)
-    # Three vectors per triangle: albedo, finish, reflection/emission/tag.
+    # Three vectors per triangle (standard) or corner (film).
     materials: wp.array2d(dtype=wp.vec3)
 
 
@@ -77,7 +80,10 @@ def sky(view: View, ray: wp.vec3):
         stars = ray * 184.0
         c = cell(stars)
         d = stars - c - wp.vec3(0.5)
-        sparkle = wp.exp(-wp.dot(d, d)*62.0) * wp.smoothstep(0.87, 1.0, noise_hash(c))
+        width = wp.max(1., view.star_width)
+        sparkle = wp.exp(-wp.dot(d, d)*(62.0/width)) * wp.smoothstep(0.87, 1.0, noise_hash(c)) / width
+        if view.star_width > 0.:
+            sparkle *= 1. - wp.smoothstep(.34, .5, wp.length(d))
         rgb += view.stars * sparkle * wp.lerp(wp.vec3(0.62, 0.8, 1.0), wp.vec3(1.0, 0.82, 0.54),
                                              noise_hash(c + wp.vec3(1.0)))
     if view.clouds <= 0.0 or ray[2] < 0.005:
@@ -90,7 +96,11 @@ def sky(view: View, ray: wp.vec3):
     scatter = wp.vec3(0.0)
     phase = wp.pow(sun, 9.0)
     warm = view.sunlight * wp.min(1.6, view.power * 0.52)
-    jitter = noise_hash(cell(ray*8192.0))
+    # Retain the rc6-compatible draft path. A moving film camera integrates
+    # the same strata on each frame to avoid reseeding the sky during a pan.
+    jitter = view.cloud_phase
+    if jitter == 0.:
+        jitter = noise_hash(cell(ray*8192.0))
     for i in range(20):
         z = (float(i) + jitter) / 20.0
         q = (p + z * 0.52 * step) * 3.1
@@ -187,7 +197,7 @@ def sample_offset(i: int, samples: int):
 
 
 @wp.kernel(enable_backward=False)
-def render(world: World, view: View, samples: int, pixels: wp.array3d(dtype=wp.uint8)):
+def render(world: World, view: View, samples: int, pixels: wp.array2d(dtype=wp.vec3)):
     y, x = wp.tid()
     rgb = wp.vec3(0.0)
     for i in range(samples):
@@ -196,8 +206,7 @@ def render(world: World, view: View, samples: int, pixels: wp.array3d(dtype=wp.u
         sy = 1.0 - 2.0*(float(y)+offset[1])/float(pixels.shape[0])
         color = trace(world, view, view.forward + sx*view.right + sy*view.up)
         rgb += wp.vec3(saturate(color[0]), saturate(color[1]), saturate(color[2]))
-    for channel in range(3):
-        pixels[y, x, channel] = wp.uint8(rgb[channel]*(255.0/float(samples))+0.5)
+    pixels[y,x] = rgb / float(samples)
 
 
 # Keep the nested noise and ray loops compact. Unrolling them produced a

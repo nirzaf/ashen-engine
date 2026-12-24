@@ -56,7 +56,7 @@ class CoreRenderer(unittest.TestCase):
         self.assertEqual(main(["doctor"]), 0)
 
     def test_matches_original_renderer(self):
-        """Meridian House looks as it did in rc6, but for what the Mac has since gained: softer shadow edges and metal that mirrors."""
+        """Plain Core scenes keep the rc6 shading and shadow filter."""
         from ashen_core import Renderer
         from ashen_core.examples import SCENES
         with Renderer(320, 180) as linux:
@@ -64,7 +64,7 @@ class CoreRenderer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             theirs = original_render(Path(folder) / "rc6.npy").astype(float)
         self.assertEqual(ours.shape, (180, 320, 3))
-        self.assertLess(np.abs(ours - theirs).mean(), 3)
+        self.assertLess(np.abs(ours - theirs).mean(), .5)
 
     def test_reflection_and_samples(self):
         from ashen_core import Renderer
@@ -214,11 +214,15 @@ class Studio(unittest.TestCase):
         backend = OpenGLStudio()
         caps = agent.run("capabilities", {}, backend=backend)
         self.assertEqual(caps["backend"], "OpenGL")
-        self.assertEqual(caps["presets"], ["standard", "film", "high"])
+        self.assertEqual(caps["presets"], ["draft", "standard", "film", "high", "cinema", "master"])
         options = agent.inputs("render", backend=backend)["properties"]
-        self.assertEqual(options["codec"]["enum"], ["h264", "hevc", "prores"])
+        self.assertEqual(set(options["codec"]["enum"]), {"h264", "hevc", "hdr", "prores", "prores_hq", "png16"})
         self.assertNotIn("scale", options)
-        for option in ({"quality": "cinema"}, {"codec": "hdr"}, {"scale": "performance"}):
+        self.assertIn("encoder", options)
+        self.assertNotIn("encoder",agent.inputs("preview", backend=backend)["properties"])
+        self.assertNotIn("resume",options)
+        for option in ({"quality": "high", "samples": 4}, {"codec": "hdr", "tone_map": "aces"},
+                       {"ray_depth": 2}, {"scale": "performance"}):
             args = {"scene": "start", "dry_run": True, **option}
             self.assertTrue(agent.tool_result("ashen_render", args, backend=backend)["isError"])
 
@@ -261,6 +265,22 @@ class ScreenLighting(unittest.TestCase):
         self.assertGreater(np.median(ao), .99)  # open floor and wall stay unshaded
         self.assertLess(ao.min(), .9)           # the box's footing is occluded
 
+    def test_extra_filter_preserves_silhouettes_and_flat_light(self):
+        from studio.opengl import OpenGLStudio
+        from studio import agent
+        settings = dict(lighting="gi",gi_samples=1,subframes=2)
+        raw, _, _ = self.render(**settings)
+        filtered, device, _ = self.render(**settings, denoise=1)
+        self.assertEqual(device["denoise"],1)
+        self.assertGreater(np.abs(filtered-raw).max(),0)
+        self.assertLess(abs(filtered.mean()-raw.mean()),2)
+        # The orange box should stay distinct from the floor.
+        self.assertGreater(filtered[48:72,84:108,0].mean(),filtered[76:96,20:44,0].mean())
+        args = dict(scene="halo",quality="film",denoise=.4,dry_run=True)
+        self.assertTrue(agent.tool_result("ashen_preview",args,backend=OpenGLStudio())["isError"])
+        args.update(quality="high")
+        self.assertEqual(agent.run("preview",args,backend=OpenGLStudio())["plan"]["denoise"],.4)
+
     def test_glossy_floor_reflects_the_box(self):
         film, _, _ = self.render(subframes=2)
         high, _, _ = self.render(lighting="reflections", subframes=2)
@@ -299,7 +319,7 @@ class ScreenLighting(unittest.TestCase):
         with self.assertRaises(ValueError):
             Renderer(8, 8, 8, 1, lighting="path")
         with self.assertRaises(ValueError):
-            Renderer(8, 8, 8, 1, hdr=True)
+            Renderer(8, 8, 8, 1, hdr=True, tone_map="aces")
 
     def test_presets_resolve(self):
         from studio.opengl import OpenGLStudio
@@ -315,6 +335,190 @@ class ScreenLighting(unittest.TestCase):
         self.assertEqual(settings, {"lighting": "raster", "exposure": 0, "samples": 1})
         with self.assertRaises(Problem):
             backend.resolve({"gi_samples": 4}, "preview", "draft", 640, 360, 1, 60)
+
+
+class Cinematic(unittest.TestCase):
+    def test_preset_metadata(self):
+        from studio.opengl import OpenGLStudio
+        backend = OpenGLStudio()
+        for quality, lighting, subframes, rays in (("draft","raster",1,0), ("high","gi",4,4),
+                                                   ("cinema","ray",4,8), ("master","ray",8,24)):
+            plan, settings = backend.resolve(dict(quality=quality), "preview", "full", 1920,1080,1,60)
+            self.assertEqual((plan["lighting"], plan["subframes"], plan["gi_samples"]), (lighting,subframes,rays))
+            self.assertEqual(plan["effective_msaa"],1)
+            self.assertEqual(settings["samples"],1)
+        plan, _ = backend.resolve({}, "render", "4k",3840,2160,60,60)
+        self.assertEqual((plan["quality"],plan["scene_samples"]),("film",240))
+        self.assertEqual(plan["encoding"]["color_space"],"BT.709 SDR")
+
+    def test_focus_changes_per_sample_and_respects_cuts(self):
+        from studio.render import Drawing
+        from studio.scene import Shot
+        from studio.quality import resolve
+        data = dict(version="1", duration=1, camera=dict(eye=[0,-3,1],target=[0,0,1],focus=2),
+                    views=dict(next=dict(eye=[0,-5,1],target=[0,0,1],focus=4)),
+                    cuts=[dict(at=.5,view="next")], tracks={"camera.focus":[[0,1],[.5,2]]},
+                    materials={"paint":{"color":"#ffaa00"}},objects={"ball":{"shape":"sphere","material":"paint"}})
+        shot = Shot(data)
+        args = dict(quality="film", subframes=4, aperture=4, shutter=360, shadow_size=128)
+        plan, settings = resolve(args, "render", "draft",96,64,24,24)
+        with Drawing(shot,plan,settings,(96,64)) as draw:
+            draw(.3)()
+            earlier = draw.renderer.device["focus_samples_m"]
+            self.assertEqual(len(set(earlier)),4)
+            draw(.499)()
+            self.assertLessEqual(max(draw.renderer.device["focus_samples_m"]),2)
+            draw(.5)()
+            self.assertEqual(draw.renderer.device["focus_samples_m"],[4]*4)
+        with Drawing(shot,plan,dict(settings,focus=1.5),(96,64)) as draw:
+            draw(.5)()
+            self.assertEqual(draw.renderer.device["focus_samples_m"],[1.5]*4)
+        from ashen_core.renderer import focus_distance
+        scene, camera = shot.frame(.5)
+        scene.focus_m = None
+        self.assertEqual(focus_distance(None,scene,camera,camera.eye),5)
+        scene.focus_m = 0
+        with self.assertRaises(ValueError):
+            focus_distance(None,scene,camera,camera.eye)
+
+    def test_named_focus_opens_lens_and_resets_on_cut(self):
+        from ashen_core import Renderer
+        from studio.scene import Shot
+        data = dict(version="1", duration=1, camera=dict(eye=[0,-3,1],target=[0,0,1],focus="ball"),
+                    views=dict(wide=dict(eye=[0,-5,1],target=[0,0,1])),
+                    cuts=[dict(at=.5,view="wide")], materials={"paint":{"color":"#ffaa00"}},
+                    objects={"ball":{"shape":"sphere","material":"paint","position":[0,-1,1]}})
+        shot = Shot(data)
+        scene, camera = shot.frame(.25)
+        self.assertGreater(scene.aperture_mm,0)
+        self.assertAlmostEqual(scene.focus_m,2)
+        with Renderer(96,64,128,1,subframes=2) as r:
+            r.render(scene,camera)
+            self.assertEqual(r.device["aperture_mm"],scene.aperture_mm)
+            self.assertEqual(r.device["focus_samples_m"],[scene.focus_m]*2)
+            r.render(*shot.frame(.5))
+            self.assertEqual(r.device["focus_samples_m"],[])
+            self.assertEqual(r.device["aperture_mm"],0)
+
+    def test_offscreen_emission_and_static_bvh(self):
+        from ashen_core import Renderer
+        from studio.direct import Stage
+        # The red panel is behind the eye and can only be visible in the mirror.
+        def mirror(panel):
+            s = Stage(0,1)
+            s.light(power=0,ambient=0,fog=0,horizon=(0,0,0),zenith=(0,0,0))
+            s.camera((0,-3,1),(0,0,1),40)
+            s.add("box","#ffffff",(0,1,0),(4,.1,3),metallic=1,roughness=.04)
+            s.add("box",panel,(0,-5,-3),(8,.1,10),emission=2)
+            s.scene._static_token = object()
+            return s
+
+        s, control = mirror("#ff1200"), mirror("#0012ff")
+        with Renderer(96,64,128,1,lighting="ray",subframes=2,gi_samples=1,bounces=2) as r:
+            a = r.render(s.scene,s.view)
+            b = r.render(s.scene,s.view)
+            np.testing.assert_array_equal(a,b)
+            self.assertEqual(r.device["bvh_builds"],1)
+            self.assertEqual(r.device["geometry_uploads"],1)
+            self.assertGreater(int(a[32,48,0])-int(a[32,48,1]),100)
+            blue = r.render(control.scene,control.view)
+            self.assertGreater(int(blue[32,48,2])-int(blue[32,48,0]),100)
+        with Renderer(96,64,128,1,lighting="gi",subframes=2,gi_samples=1) as r:
+            # Screen space has the same environment for either off-camera panel.
+            np.testing.assert_array_equal(r.render(s.scene,s.view),r.render(control.scene,control.view))
+
+    def test_ray_miss_sees_sky_hook_and_glass_uses_one_material_share(self):
+        from ashen_core import Renderer
+        from studio.direct import Stage, shader
+        def sample(sky, transmission=None):
+            s = Stage(0,1)
+            s.light(power=0,ambient=0,fog=0,horizon=(0,0,0),zenith=(0,0,0))
+            s.camera((0,-3,1),(0,0,1),40)
+            if transmission is None:
+                s.add("box","#ffffff",(0,1,0),(4,.1,3),metallic=1,roughness=.04)
+            else:
+                s.add("box","#ffffff",(0,1,0),(4,.1,3),transmission=transmission,roughness=.04)
+                s.add("box","#ffffff",(0,2,0),(4,.1,3),emission=1)
+            source = shader({"GLSL_SKY":"sky = vec3(" + sky + ");"})
+            with Renderer(64,36,128,1,source=source,lighting="ray",hdr=True,gi_samples=1) as r:
+                return r.render(s.scene,s.view)[18,32].astype(float)
+        red = sample("1,0,0")
+        blue = sample("0,0,1")
+        self.assertGreater(red[0]-red[2],.5)
+        self.assertGreater(blue[2]-blue[0],.5)
+        full = sample("0",1)
+        half = sample("0",.5)
+        self.assertGreater(full.min(),.7)
+        np.testing.assert_allclose(half/full, .5, atol=.04)
+
+    def test_precision_and_budget(self):
+        from ashen_core import Renderer
+        from studio.direct import Stage
+        s = Stage(0,1)
+        s.camera((0,-4,1),(0,0,1),45)
+        s.add("sphere","#ffeedd",(0,0,1),.4,emission=5)
+        with Renderer(128,72,128,1,bit_depth=16,subframes=2,tone_map="aces") as r:
+            full = r.render(s.scene,s.view)
+            self.assertEqual(full.dtype,np.uint16)
+            self.assertGreater(np.unique(full).size,256)
+            self.assertTrue((full % 257 != 0).any())
+        with Renderer(96,64,128,1,hdr=True) as r:
+            hdr = r.render(s.scene,s.view)
+            self.assertEqual(hdr.dtype,np.float16)
+            self.assertGreater(hdr.max(),1)
+            self.assertTrue(np.isfinite(hdr).all())
+        with self.assertRaisesRegex(ValueError,"memory_mb"):
+            Renderer(1920,1080,memory_mb=1)
+        with self.assertRaisesRegex(ValueError,"samples"):
+            Renderer(128,72,128,4,lighting="gi")
+
+    def test_two_live_draws_keep_their_context(self):
+        from ashen_core import Renderer
+        from ashen_core.renderer import capabilities
+        from studio.direct import shader
+        from studio.film import _blend
+        s = lighting_stage()
+        def layer(color):
+            source = shader({"GLSL_POST": "color = vec3(" + color + ");"})
+            return Renderer(64,36,128,1,source=source,bit_depth=16,subframes=2)
+
+        task = dict(layers=[dict(at=0,fade=None),dict(at=0,fade=(0,1))],dim=None)
+        with layer("1,0,0") as first:
+            red = first.render(s.scene,s.view)
+            with layer("0,0,1") as second:
+                blue = second.render(s.scene,s.view)
+                capabilities()  # A plan can also create and release a context.
+                draws = [lambda t: first.still(s.scene,s.view),
+                         lambda t: second.submit([(s.scene,s.view)]*2,t)]
+                mixed = _blend(draws,task,0,24,False)()
+                np.testing.assert_allclose(mixed[12,24],[32768,0,32768],atol=2)
+                np.testing.assert_array_equal(second.render(s.scene,s.view),blue)
+            np.testing.assert_array_equal(first.render(s.scene,s.view),red)
+        first.close()
+
+    def test_sdr_fade_and_title_preserve_rgb16(self):
+        from studio.film import _blend
+        from studio.titles import _lay
+        def draw(level):
+            return lambda i: lambda: np.full((2,3,3),level,np.uint16)
+
+        task = dict(layers=[dict(at=0,fade=None),dict(at=0,fade=(0,1))],dim=None)
+        frame = _blend([draw(100),draw(60000)],task,0,24,False)()
+        self.assertEqual(frame.dtype,np.uint16)
+        np.testing.assert_array_equal(frame,30050)
+        _lay(frame,np.array([[1,.5,0]],np.float32),0,0,(255,0,0),1)
+        np.testing.assert_array_equal(frame[0,0],[65535,0,0])
+        np.testing.assert_array_equal(frame[0,1],[47792,15025,15025])
+        np.testing.assert_array_equal(frame[0,2],30050)
+
+    def test_static_light_does_not_reseed(self):
+        from ashen_core import Renderer
+        s = lighting_stage()
+        with Renderer(128,72,128,1,lighting="gi",gi_samples=3,subframes=2) as r:
+            a = r.render(s.scene,s.view)
+            s.scene.surface_time = .731
+            b = r.render(s.scene,s.view)
+            np.testing.assert_array_equal(a,b)
 
 
 class Export(unittest.TestCase):

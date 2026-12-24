@@ -1,14 +1,9 @@
-"""Image options on Linux: the Mac's words (mac/studio/quality.py) with the presets OpenGL can draw.
-
-Standard is one pass in the shot's own light. Film adds the Metal film finish: subframes for shutter
-motion and antialiasing, lens blur, bloom, local detail and exposure, all in linear light. High is film
-plus screen-space lighting: ambient occlusion, reflections of what is on screen and one diffuse bounce.
-On a Mac, lighting="reflections" and "gi" trace rays. Here the same names choose the screen-space passes.
-"""
+"""Settings shared by Linux Studio, the CLI, trusted shots, JSON and MCP."""
 import importlib.util
 from pathlib import Path
 
 from ashen_core.renderer import capabilities
+from encode import CODECS, available_codecs, encoding_plan
 from frame_rates import STUDIO_FPS
 from .schema import Problem, choice, number
 
@@ -16,31 +11,73 @@ _spec = importlib.util.spec_from_file_location("studio.metal_quality", Path(__fi
 _metal = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_metal)
 
+RGB16 = True
 FILM = dict(subframes=4, shutter=180, bloom=.085, detail=.16)
-PRESETS = {"standard": dict(lighting="raster"), "film": dict(lighting="raster", **FILM), "high": dict(lighting="gi", gi_samples=4, **FILM)}
-CODECS = {key: _metal.CODECS[key] for key in ("h264", "hevc", "prores")}
+PRESETS = {
+    "draft": dict(lighting="raster", samples=1, shadow_size=512),
+    "standard": dict(lighting="raster"),
+    "film": dict(lighting="raster", **FILM),
+    "high": dict(lighting="gi", gi_samples=4, **FILM),
+    "cinema": dict(lighting="ray", gi_samples=8, bounces=1, ray_depth=2, subframes=4, shutter=0, bloom=.075, detail=.12),
+    "master": dict(lighting="ray", gi_samples=24, bounces=2, ray_depth=3, subframes=8, shutter=0, bloom=.075, detail=.12),
+}
 OPTIONS = {key: value for key, value in _metal.OPTIONS.items() if key != "scale"}
-OPTIONS["quality"] = {**choice(*PRESETS), "description":
-                      "Film, the default, has shutter motion, antialiasing, bloom and detail in linear light. Standard is one "
-                      "raster pass. High adds screen-space ambient occlusion, reflections and one diffuse bounce to film."}
-OPTIONS["subframes"] = {**number(1, 128, "integer"), "description":
-                        "Scene samples per frame, combined in linear light. From 12 up each needs one sample a pixel and they smooth the edges together."}
-OPTIONS["lighting"] = {**choice("raster", "reflections", "gi"), "description":
-                       "On Linux, reflections and gi are screen-space passes: occlusion and on-screen reflections, and for gi one "
-                       "diffuse bounce. Overrides quality."}
-OPTIONS["gi_samples"] = {**number(1, 64, "integer"), "description": "Bounce rays per pixel and subframe"}
+OPTIONS.update({
+    "quality": {**choice(*PRESETS), "description":
+                "Draft reduces shadow resolution. Standard preserves raster shading. Film (default) adds linear "
+                "shutter sampling. High uses screen space. Cinema and Master trace world-space rays."},
+    "lighting": {**choice("raster", "reflections", "gi", "ray"), "description":
+                 "Raster, screen reflections, screen GI or triangle BVH rays with indirect lighting."},
+    "subframes": {**number(1,128,"integer"), "description":"Full scene samples per frame in linear light"},
+    "focus": {**number(.001,10000), "description":"Override scene focus in metres. Falls back to camera target."},
+    "bounces": {**number(1,4,"integer"), "description":"Diffuse segments for world-space rays"},
+    "ray_depth": {**number(1,6,"integer"), "description":"Specular segments for world-space rays"},
+    "shadow_size": {**number(64,8192,"integer"), "description":"Pixels per side of each sun shadow cascade"},
+    "memory_mb": {**number(1,1048576,"integer"), "description":"Budget for base targets, vertex buffers and BVH in MiB"},
+    "tone_map": choice("classic", "aces"),
+    "denoise": {**number(0,1), "description":"Additional filtering of deferred lighting along the local surface"},
+})
+EXPORT = {"encoder": choice("software","nvenc"), "crf": number(1,51,"integer"),
+          "bitrate": number(100000,1000000000,"integer")}
 
 
 def feature_report():
-    return {**capabilities(), "codecs": CODECS, "presets": list(PRESETS), "frame_rates": list(STUDIO_FPS),
+    return {**capabilities(), "codecs": available_codecs(), "nvenc": available_codecs("nvenc"),
+            "presets": list(PRESETS), "preset_settings": PRESETS, "frame_rates": list(STUDIO_FPS),
             "suggested_render": {"quality": "high", "codec": "h264"},
-            "lighting": ["raster", "reflections", "gi"], "lighting_method": "screen space"}
+            "suggested_4k": {"quality":"film","size":"4k","fps":60,"codec":"h264"},
+            "lighting": OPTIONS["lighting"]["enum"], "lighting_method": "raster, screen space or GLSL BVH",
+            "ray_tracing": "GLSL triangle traversal", "deferred_msaa": 1, "tone_maps": ["classic","aces"],
+            "precision": "FP16 scene and FP32 accumulation for Film, RGB16 SDR or floating-point HDR movies"}
 
 
 def resolve(args, action, size, w, h, frames, fps):
     quality = args.get("quality", "film")
     preset = PRESETS[quality]
-    film = "subframes" in preset or any(k in args for k in ("subframes", "shutter", "aperture", "focus", "bloom", "detail"))
+    caps = capabilities()
+    lighting = args.get("lighting", preset["lighting"])
+    ray = lighting == "ray"
+    if "gi_samples" in args and lighting not in ("gi", "ray"):
+        raise Problem("gi_samples", "Choose lighting=gi or ray, or omit gi_samples")
+    for key in ("bounces", "ray_depth"):
+        if key in args and not ray:
+            raise Problem(key, "Choose lighting=ray to trace secondary rays")
+    if "denoise" in args and lighting == "raster":
+        raise Problem("denoise", "Choose reflections, GI or Ray to filter indirect lighting")
+    fallback = []
+    codec = None
+    if action == "render":
+        codec = args.get("codec", "h264")
+        if "codec" not in args and "tone_map" not in args and quality in ("cinema", "master"):
+            supported = available_codecs(args.get("encoder","software"))
+            order = ("hdr","h264") if "crf" in args or "bitrate" in args else ("hdr","prores_hq","h264")
+            codec = next((key for key in order if key in supported), "h264")
+            if codec != "hdr":
+                fallback.append(f"HDR encoder unavailable. Using {codec} SDR")
+    if codec == "hdr" and "tone_map" in args:
+        raise Problem("tone_map", "SDR tone maps do not apply to linear HDR. Select an SDR codec or omit tone_map")
+    film = "subframes" in preset or codec == "hdr" or any(
+        k in args for k in ("subframes", "shutter", "aperture", "focus", "bloom", "detail", "tone_map"))
     aperture = args.get("aperture", 0)
     if "focus" in args and not aperture:
         raise Problem("focus", "Choose a positive aperture in mm to use a focus distance")
@@ -48,24 +85,47 @@ def resolve(args, action, size, w, h, frames, fps):
     shutter = args.get("shutter", preset.get("shutter", 0)) if subframes > 1 else 0
     if subframes == 1 and (aperture or args.get("shutter")):
         raise Problem("subframes", "Choose at least 2 subframes for shutter motion or lens blur")
-    lighting = args.get("lighting", preset["lighting"])
-    if "gi_samples" in args and lighting != "gi":
-        raise Problem("gi_samples", "Choose lighting=gi or omit gi_samples")
-    settings = dict(lighting=lighting, exposure=args.get("exposure", 0),
-                    samples=args.get("samples", 1 if size == "draft" or subframes >= 12 else 4))   # a long exposure smooths its own edges
-    if lighting == "gi":
-        settings["gi_samples"] = args.get("gi_samples", preset.get("gi_samples", 4))
+    default = 1 if lighting != "raster" or size == "draft" or subframes >= 12 else preset.get("samples", 4)
+    samples = args.get("samples", default)
+    if lighting != "raster" and samples != 1:
+        raise Problem("samples", "Deferred lighting uses one depth per pixel. Use samples=1 and raise subframes")
+    if samples not in caps["samples"]:
+        if "samples" in args:
+            raise Problem("samples", "Unsupported MSAA sample count on this device")
+        samples = max(caps["samples"])
+        fallback.append(f"MSAA limited by device to {samples}")
+    shadow = args.get("shadow_size", preset.get("shadow_size", 1024 if size == "draft" else 3072 if max(w,h)>2600 else 2048))
+    settings = dict(lighting=lighting, exposure=args.get("exposure", 0), samples=samples)
+    if lighting in ("gi", "ray"):
+        settings["gi_samples"] = args.get("gi_samples", preset.get("gi_samples", 8 if ray else 4))
+    if ray:
+        settings.update(ray_depth=args.get("ray_depth",preset.get("ray_depth",2)),
+                        bounces=args.get("bounces",preset.get("bounces",1)))
     if film:
         settings.update(subframes=subframes, aperture=aperture, focus=args.get("focus"),
                         bloom=args.get("bloom", preset.get("bloom", .06)), detail=args.get("detail", preset.get("detail", .1)))
-    plan = dict(quality=quality, geometry=args.get("geometry", "auto"), **settings,
-                scale="native", output=[w, h], internal=[w, h], frames=frames, format="SDR preview")
-    if lighting != "raster":
-        plan["lighting_method"] = "screen space"
-    if action == "render":
-        codec = args.get("codec", "h264")
-        plan.update(fps=fps, codec=codec, format=CODECS[codec])
-    if film:
-        plan.update(shutter=shutter, shutter_seconds=shutter / (360 * fps), scene_samples=frames * subframes,
-                    sampling_fps=fps, focus=settings["focus"] or "target")
+    for key in ("tone_map","memory_mb","denoise"):
+        if key in args:
+            settings[key] = args[key]
+    plan = dict(quality=quality, requested_quality=args.get("quality","auto"), effective_quality=quality,
+                backend="OpenGL", device=caps["device"], geometry=args.get("geometry", "auto"), **settings,
+                scale="native", output=[w,h], internal=[w,h], frames=frames, format="SDR preview",
+                shadow_size=shadow, requested_samples=args.get("samples","auto"), effective_msaa=samples,
+                fallback_reasons=fallback, lighting_method="GLSL BVH" if ray else "raster" if lighting=="raster" else "screen space")
+    plan.setdefault("gi_samples",0)
+    plan.update(subframes=subframes, scene_samples=frames*subframes, shutter=shutter,
+                shutter_seconds=shutter/(360*fps), sampling_fps=fps, focus=settings.get("focus") or "target")
+    if codec:
+        try:
+            encoding = encoding_plan(codec, w, h, fps, **{k: args[k] for k in EXPORT if k in args})
+        except ValueError as exc:
+            raise Problem("codec",str(exc)) from exc
+        settings.update(bit_depth=16, hdr=codec=="hdr")
+        plan.update(fps=fps, codec=codec, format=CODECS[codec], encoding=encoding)
+        if codec == "hdr":
+            plan["tone_map"] = "PQ"
+    plan.update(color_space=plan["encoding"]["color_space"] if codec else "SDR display RGB",
+                precision="FP16 scene, FP32 accumulation" if film or lighting!="raster" or settings["exposure"] else
+                          "FP16 display RGB" if codec else "RGB8",
+                output_precision="linear FP16" if codec=="hdr" else "RGB16" if codec else "RGB8")
     return plan, settings

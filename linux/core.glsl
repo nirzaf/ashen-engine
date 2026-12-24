@@ -50,7 +50,7 @@ layout(std140) uniform CoreView {
     vec4 shutter;          // NDC jitter XY, zero-based sample index, sample count
     vec4 finish;           // highlight diffusion, detail, nominal frame time, lighting mode
     vec4 lamp;             // area light centre and radius in metres, zero radius = sun
-    vec4 room;             // number of lamps, dust in the air
+    vec4 room;             // number of lamps, dust in the air, original Core material mode
     vec4 level[4];         // each sun map's scale XY and offset XY, from the whole scene down to what stands close
     CoreLamp lamps[64];
     vec4 shade[65];        // where a lamp drew its shadows from, w = its first map or -1. The last is the area light
@@ -183,7 +183,9 @@ vec3 glassFilter(vec3 tint, float metres) {
 // on screen. It undoes the finishing curve, so the surface can match a picture exactly.
 vec3 onScreen(vec3 y) {
     y = clamp(y, 0.0, .97);
-#if ASHEN_FILM
+#if ASHEN_HDR
+    return y / view.weather.w;
+#elif ASHEN_FILM && !ASHEN_ACES
     float top = max(y.r, max(y.g, y.b));
     if (top <= .34) return y / view.weather.w;
     float k = (top - .34) / .66, peak = .34 + .66 * k / (1.0 - k), w = .35 * (1.0 - smoothstep(1.5, 6.0, peak)), h = w * top / peak;
@@ -202,6 +204,7 @@ vec3 onScreen(vec3 y) {
 // Generated characters store local millimetres or iris coordinates in finish.xy.
 // Translated from figureSurface in mac/metal/Core.metal. The surface keeps its
 // finished base colour in albedo for the light that arrives from all around.
+vec3 coreAround(vec3 dir, float rough);
 vec3 figureSurface(inout vec3 albedo, vec3 finish, vec3 n, vec3 v, vec3 light,
                    float lit, vec3 sun, float spread) {
     int part = int(round(-finish.z));
@@ -230,10 +233,19 @@ vec3 figureSurface(inout vec3 albedo, vec3 finish, vec3 n, vec3 v, vec3 light,
         spec = vec3(.026 * pow(nh, 28.0) + (part == 2 ? .094 : .048) * sheen * pow(nh, 145.0 * sheen)) *
                (1.0 + pore) * (.68 + .64 * oil);
         extra = base * (.14 * rim + vec3(.18, .043, .02) * pow(saturate(-nl), 3.0) * rim) * sun;
+#if ASHEN_SCREEN
+        // Long wavelengths cross the shadow boundary farther than blue.
+        extra += base * sun * vec3(.08,.025,.013) * (1.0-lit) * smoothstep(-.5,.45,nl);
+#endif
     } else if (part == 3) {
         float strand = .5 + .5 * sin(uv.x * 5.0 + 4.0 * coreGrain(vec3(uv * .5, 1.0))) * (1.0 - smoothstep(.32, 1.4, footprint));
         base *= .75 + .5 * strand;
         spec = (.01 + .06 * strand) * vec3(pow(nh, 38.0));
+#if ASHEN_SCREEN
+        // A second, coloured lobe from within the fibre, shifted toward the roots.
+        float reflected = saturate(nh - .06*dot(h,brushAxis(n)));
+        spec += .085 * sqrt(max(base,vec3(0))) * pow(reflected,18.0) * (.6+.4*strand);
+#endif
         extra = (.024 + base * .31) * rim * (.3 + .7 * strand);
     } else if (part == 4) {
         float r = length(uv), angle = atan(uv.y, uv.x);
@@ -255,9 +267,12 @@ vec3 figureSurface(inout vec3 albedo, vec3 finish, vec3 n, vec3 v, vec3 light,
         vec2 catchlight = vec2(dot(h, horizontal), dot(h, vertical)) * .98;
         float glint = length(uv - catchlight);
         float radius = .075 + .41 * spread;
+#if ASHEN_SCREEN
+        extra += .018 * occlusion * rim * coreAround(reflect(-v,n),.06);
+#endif
         float energy = radius * radius / (radius * radius + .48 * w * w);
         float visible = lit * occlusion * smoothstep(-.12, .3, nl) * smoothstep(-.65, -.08, dot(v, light));
-        extra = visible * energy * min(sun * .6, vec3(2.0)) *
+        extra += visible * energy * min(sun * .6, vec3(2.0)) *
                 (1.0 - smoothstep(max(0.0, radius - .025 - w), radius + .025 + w, glint));
         float gloss = 1.0 / (1.0 + 45.0 * spread * spread);
         spec = occlusion * vec3(.017 * pow(nh, 32.0) + .19 * gloss * pow(nh, 720.0 * gloss));
@@ -265,6 +280,9 @@ vec3 figureSurface(inout vec3 albedo, vec3 finish, vec3 n, vec3 v, vec3 light,
         float weave = sin(uv.x * 4.0) * sin(uv.y * 4.0);
         base *= 1.0 + .06 * weave * (1.0 - smoothstep(.24, .8, footprint));
         extra = rim * (base * .36 + .017);
+#if ASHEN_SCREEN
+        extra += .075 * sqrt(max(base,vec3(0))) * rim * saturate(nl+.3) * lit * sun;
+#endif
         spec *= .26;
     } else if (part == 7) {
         spec = vec3(0.0);
@@ -298,9 +316,20 @@ vec3 coreAround(vec3 dir, float rough) {
     return mix(ground, max(sky, .7 * fill), up);
 }
 
+uniform sampler2D skyMap;
+vec3 coreSkyReflection(vec3 r, float rough) {
+    vec2 uv = vec2(atan(r.y, r.x) / 6.2831853 + .5, asin(clamp(r.z, -1.0, 1.0)) / 3.1415927 + .5);
+    float levels = log2(float(textureSize(skyMap, 0).x));
+    return textureLod(skyMap, uv, rough * levels * .85).rgb;
+}
+
 // What a clear mirror sees where it meets nothing: the sky, and the sun or the area light in it.
 vec3 coreOpen(vec3 from, vec3 dir) {
+#if ASHEN_RAY
+    vec3 sky = coreSkyReflection(dir, 0.0);
+#else
     vec3 sky = coreLinear(mix(view.horizonAndFog.xyz, view.zenithAndTime.xyz, pow(saturate(dir.z), .58)));
+#endif
     if (view.lamp.w <= 0.0)
         return sky + pow(saturate(dot(dir, view.directionAndPower.xyz)), 340.0) * view.directionAndPower.w * view.sunlightAndAmbient.xyz;
     vec3 to = view.lamp.xyz - from;
@@ -386,6 +415,10 @@ float coreVisibility(vec4 lightClip, float dice) {
     float side = float(dots);
     // One map hands over to the next across a band, a different share of it in every sample.
     int level = coreLevel(uv.xy * 2.0 - 1.0, 8.0 / side + .10 * dice, 0.0);
+    if (view.room.z > 0.0) {
+        if (uv.z > 1.0) return 1.0;
+        level = 0;
+    }
     vec4 fit = view.level[level];
     vec2 at = (uv.xy * 2.0 - 1.0) * fit.xy + fit.zw;
     // The light frustum encloses casters. A receiving floor or lake can
@@ -406,7 +439,7 @@ float coreVisibility(vec4 lightClip, float dice) {
     float sum = 0.0;
     for (int j = -1; j <= 1; ++j) {
         for (int i = -1; i <= 1; ++i) {
-            float weight = weights[i + 1].x * weights[j + 1].y;
+            float weight = view.room.z > 0.0 ? 1.0/9.0 : weights[i + 1].x * weights[j + 1].y;
             ivec2 pixel = center + ivec2(i, j);
             if (any(lessThan(pixel, ivec2(0))) || any(greaterThanEqual(pixel, ivec2(dots)))) {
                 sum += weight;
@@ -718,6 +751,9 @@ void main() {
         lightClip += view.sunMatrix * vec4(up * (1.6 * dot_ * sqrt(max(0.0, 1.0 - slant * slant))), 0.0);
     }
 #endif
+#if ASHEN_RAY
+    float lit = 1.0;
+#else
     float lit = coreVisibility(lightClip, coreShuffle(fragIn.position.yx + 5.0, view.shutter.z));
     if (figure && view.viewportAndFlags.z > 0.0) {
         // Smooth the contact transition over the cheek and under the eyebrows.
@@ -734,6 +770,7 @@ void main() {
         }
         lit = 1.0 - cover * (1.0 / 24.0);
     }
+#endif
     float mirrorMode = view.viewportAndFlags.w;
     vec3 p = vWorldPoint;
     vec3 px = dFdx(p), py = dFdy(p);
@@ -751,7 +788,13 @@ void main() {
         float phase = fract(52.982 * fract(dot(floor(fragIn.position.xy), vec2(.06711056, .00583715)))
                             + vFinish.z + view.shutter.z * .381966);
         float profile = saturate(dot(n, v));
-        if (phase > .065 * profile * profile) discard;
+        float opacity = .065 * profile * profile;
+#if ASHEN_FILM
+        // Optical depth through a soft density profile. Decorrelate overlapping puffs.
+        opacity = 1.0-exp(-.071*profile*profile);
+        phase = fract(phase + float(gl_PrimitiveID / 128)*.618034);
+#endif
+        if (phase > opacity) discard;
     }
     vec3 optics = figure ? vec3(0.0) : coreOptics(vOptics);
     float transmission = optics.x, brush = optics.y;
@@ -761,6 +804,8 @@ void main() {
     float variation = (smoke ? 0.0 : max(0.0, vFinish.z)) * (
         .55 * (coreGrain(p * 2.5) - .5) * (1.0 - smoothstep(.4, 1.4, footprint * 2.5)) +
         .38 * (coreGrain(p * 18.0) - .5) * (1.0 - smoothstep(.4, 1.4, footprint * 18.0)));
+    if (view.room.z > 0.0)
+        variation = vFinish.z * (.55*(coreGrain(p*2.5)-.5)+.38*(coreGrain(p*18.0)-.5));
     vec3 base = vAlbedo * (1.0 + variation);
     float clear = 0.0;  // the share of light from behind that passes
     bool unlit = false; // show the base colour as it is and trace nothing
@@ -807,9 +852,18 @@ void main() {
             float edge = max(0.0, facingLight + spread);
             nl = edge * edge / (4.0 * spread);
         }
+#if !ASHEN_RAY
         lit = !unlit && facingLight > -max(.4, spread) ?
               lampSeen(64, p, facet, vec2(coreShuffle(fragIn.position.xy + 11.0, view.shutter.z), coreShuffle(fragIn.position.yx + 23.0, view.shutter.z)), 12) : 1.0;
+#endif
     }
+#if ASHEN_RAY
+    if (!unlit && (figure || nl > 0.0 || smoke)) {
+        lit = 0.0;
+        for (int k=0; k<3; ++k)
+            lit += keyVisibility(p, facet, emitter, coreScatter(fragIn.position.xy, view.shutter.z*3.0+float(k))) / 3.0;
+    }
+#endif
 #if ASHEN_PAINT
     // A coarse face that turns from the light goes dark by itself, before its rounded normal says so.
     lit *= smoothstep(0.0, .16, dot(facet, light));
@@ -843,7 +897,12 @@ void main() {
     // stay apart, so that later passes can shade, bounce and mirror them.
     vec3 ambient = view.sunlightAndAmbient.w * sky * base * crease;
 #if ASHEN_SCREEN
-    vec3 direct = lit * emitter.energy * (base * nl + spec * nl * 2.8);
+    // GGX reflection and diffuse share the incident flux. Keep brushed lobes anisotropic.
+    vec3 f0 = mix(vec3(.04), base, metalness);
+    float wide = clamp(pow(roughness,4.0) + 2.0*variance, .0002, 1.0);
+    vec3 glint = mix(coreGloss(n,v,light,wide,f0),spec*nl*2.8,brush);
+    vec3 direct = lit * emitter.energy * (base * nl * ((1.0-metalness)*.96) + glint);
+    ambient *= 1.0-metalness;
     vec3 sheen = metalness * (.08 + .28 * rim) * sky * base * crease;
 #else
     // Metal has no colour of its own but what it mirrors. The rest is lit as paint is.
@@ -907,7 +966,7 @@ void main() {
             float width = lamp.from.w * lamp.from.w / d2, sharp = power / (1.0 + power * (variance + .25 * width));
             float lobe = pow(saturate(dot(n, normalize(normalize(d) + v))), sharp) * (sharp + 2.0) / (power + 2.0);
 #if ASHEN_SCREEN
-            e *= facingLamp * (base + 2.8 * lobe * (1.0 - .72 * roughness) * mix(vec3(.055), base, metalness)) / float(max(draws, looks));
+            e *= facingLamp * (base * (1.0-metalness) * .96 + 2.8 * lobe * (1.0 - .72 * roughness) * mix(vec3(.055), base, metalness)) / float(max(draws, looks));
 #else
             // A tube leaves one clean streak, however few of its points are tried.
             float gain;
@@ -947,7 +1006,22 @@ void main() {
         radiance = mix(radiance, found, coat);
     }
 #endif
-    if (smoke) radiance = base * (.82 * view.sunlightAndAmbient.w + .23 * emitter.energy + emission);
+    if (view.room.z > 0.0) {
+        // rc6 materials use a normalized Blinn lobe and a painted grazing sheen.
+        vec3 shine6 = mix(vec3(.055),base,metalness) * (1.0-.72*roughness) *
+                      pow(max(dot(n,halfDir),0.0),power);
+        radiance = view.sunlightAndAmbient.w * sky * base + lit * emitter.energy * nl * (base+shine6*2.8)
+                   + metalness * (.08+.28*rim)*sky*base;
+        water = true;
+    }
+    if (smoke) {
+        float scatter = .23;
+#if ASHEN_FILM
+        // Mild forward scattering of the key, attenuated in shadow.
+        scatter *= .91 / pow(max(.49,1.09+.6*dot(v,light)),1.5) * mix(.24,1.0,lit);
+#endif
+        radiance = base * (.82 * view.sunlightAndAmbient.w + scatter * emitter.energy + emission);
+    }
 #if ASHEN_LINEAR
     vec3 rgb = coreGamma(radiance);
 #else
@@ -961,10 +1035,14 @@ void main() {
         vec2 across = vec2(px.x, py.x), along = vec2(px.y, py.y);
         float w1 = filteredWave(p.y * 4.3 + p.x * .69 + t * 1.4, along * 4.3 + across * .69, coverage);
         float w2 = filteredWave(p.y * 11.7 - p.x * 1.4 - t * 1.85, along * 11.7 - across * 1.4, coverage);
+        if (view.room.z > 0.0) {
+            w1 = sin(p.y*4.3 + p.x*.69 + t*1.4);
+            w2 = sin(p.y*11.7 - p.x*1.4 - t*1.85);
+        }
         vec2 uv = gl_FragCoord.xy / view.viewportAndFlags.xy;
         // OpenGL targets are bottom-up, so the vertical ripple has the opposite
         // sign to Metal's top-down version. Both move the image the same way.
-        vec2 ripple = vec2(.0018 * (w1 + w2 * .44), .0052 * (w1 + w2 * .62)) / (1.0 + .025 * length(eyeVector));
+        vec2 ripple = vec2(.0018 * (w1 + w2 * .44), (view.room.z > 0.0 ? -.0052 : .0052) * (w1 + w2 * .62)) / (1.0 + .025 * length(eyeVector));
         if (water) reflected = textureLod(mirrorMap, clamp(uv + ripple, vec2(.002), vec2(.998)), 0.0).rgb;
         else {
             // A wet or polished floor lies still and blurs what it shows, more so along the view.
@@ -1008,10 +1086,6 @@ void main() {
         gMaterial = gMirror = gLean = vec4(0.0);
         gHook = vec4(0.0, 0.0, 0.0, transmission);
     } else {
-        // With reflections drawn, metals take most of their colour from what they
-        // reflect, so their diffuse share drops as it would on a real metal.
-        if (!figure) direct -= .6 * metalness * lit * emitter.energy * base * nl;
-        ambient *= 1.0 - .6 * metalness;
         vec3 lean = (probe - rgb) / .04;
         fragColor = vec4(direct, mask);
         gAmbient = vec4(ambient, length(eyeVector));
@@ -1024,7 +1098,12 @@ void main() {
             // The tint of what is seen through it: two walls of a vessel, or a solid.
             vec2 thick = texelFetch(thickMap, ivec2(gl_FragCoord.xy), 0).rg;
             bool hollow = optics.z > 0.0 || thick.g > 3.5;
+#if ASHEN_RAY
+            // Carry the entry material to the exit. Path length is known only after traversal.
+            gMirror = vec4(base, optics.z);
+#else
             gMirror = vec4(glassFilter(base, optics.z > 0.0 ? 2.0 * optics.z / max(.12, abs(dot(n, dir))) : max(thick.r, 0.0)), 0.0);
+#endif
             gHook.a = hollow ? -transmission : transmission;
         }
     }
@@ -1054,7 +1133,7 @@ uniform sampler2D depthMap;
 uniform sampler2D normalMap;
 
 float coreAoHash(vec2 pixel, float salt) {
-    return studioHash(vec3(pixel, salt + 17.0 * view.shutter.z + 3.1 * view.finish.z));
+    return studioHash(vec3(pixel, salt + 17.0 * view.shutter.z));
 }
 
 void main() {
@@ -1123,7 +1202,7 @@ uniform sampler2D depthMap;
 uniform sampler2D litMap;
 
 float coreTraceHash(vec2 pixel, float salt) {
-    return studioHash(vec3(pixel * 1.37, salt + 29.0 * view.shutter.z + 5.3 * view.finish.z));
+    return studioHash(vec3(pixel * 1.37, salt + 29.0 * view.shutter.z));
 }
 
 float coreGap(vec3 q, out vec2 uv, out bool inside) {
@@ -1267,6 +1346,10 @@ void main() {
     // comes from reading a wider level of the light mip chain.
     float a = .15 * rough * rough;
     float u1 = coreTraceHash(vec2(g), 1.0), u2 = coreTraceHash(vec2(g), 2.0);
+#if ASHEN_RAY
+    u1 = (view.shutter.z + u1) / view.shutter.w;
+    a = .5 * rough * rough;
+#endif
     float cosT = sqrt((1.0 - u1) / (1.0 + (a * a - 1.0) * u1));
     float sinT = sqrt(max(0.0, 1.0 - cosT * cosT));
     vec3 helper = abs(n.z) < .9 ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0);
@@ -1275,6 +1358,11 @@ void main() {
     vec3 h = normalize(t * (sinT * cos(6.2831853 * u2)) + b * (sinT * sin(6.2831853 * u2)) + n * cosT);
     vec3 r = reflect(-v, h);
     if (dot(r, n) <= 0.0) r = reflect(-v, n);
+#if ASHEN_RAY
+    vec3 incoming = transport(p+n*.0006,r,false,vec2(u1,u2),vec4(-1.0));
+    fragColor = vec4(incoming,1.0);
+    return;
+#endif
     float distance = length(view.eyeAndPlane.xyz - p);
     float reach = clamp(distance * 3.0, 8.0, 80.0);
     vec3 hit = coreTrace(p + n * (.004 * distance), r, reach, 64, coreTraceHash(vec2(g), 3.0));
@@ -1307,12 +1395,17 @@ void main() {
     vec3 sum = vec3(0.0);
     for (int i = 0; i < 64; ++i) {
         if (i >= rays) break;
-        float u1 = coreTraceHash(vec2(g), 11.0 + float(i)), u2 = coreTraceHash(vec2(g), 47.0 + float(i));
+        float u1 = (float(i)+coreTraceHash(vec2(g),11.0))/float(rays);
+        float u2 = fract(coreTraceHash(vec2(g),47.0)+float(i)*.61803399);
         float r = sqrt(u1), a = 6.2831853 * u2;
         vec3 d = t * (r * cos(a)) + b * (r * sin(a)) + n * sqrt(max(0.0, 1.0 - u1));
+#if ASHEN_RAY
+        sum += transport(p+n*.0006, d, true, vec2(u1,u2),vec4(-1.0));
+#else
         vec3 hit = coreTrace(p + n * (.006 * distance), d, reach, 20, coreTraceHash(vec2(g), 83.0 + float(i)));
         vec3 open = mix(view.horizonAndFog.xyz, view.zenithAndTime.xyz, pow(saturate(d.z), .58));
         sum += mix(coreLinear(open) * view.sunlightAndAmbient.w, hit.z > 0.0 ? coreLight(hit.xy, 2.0) : vec3(0.0), hit.z);
+#endif
     }
     fragColor = vec4(sum / float(rays), 1.0);
 }
@@ -1329,33 +1422,51 @@ uniform sampler2D mirrorMap;
 uniform sampler2D occlusionMap;
 uniform sampler2D reflectionMap;
 uniform sampler2D bounceMap;
-uniform sampler2D skyMap;
 uniform sampler2D hookMap;
 uniform sampler2D leanMap;
 uniform sampler2D behindMap; // the finished picture without the glass
 uniform int glass;
 
-vec3 coreSkyReflection(vec3 r, float rough) {
-    vec2 uv = vec2(atan(r.y, r.x) / 6.2831853 + .5, asin(clamp(r.z, -1.0, 1.0)) / 3.1415927 + .5);
-    float levels = log2(float(textureSize(skyMap, 0).x));
-    return textureLod(skyMap, uv, rough * levels * .85).rgb;
-}
-
+#if ASHEN_FILTER
+uniform float denoiseStrength;
+#endif
 // A small depth- and normal-aware blur keeps the noisy terms on their own surfaces.
 vec4 coreSmooth(sampler2D map, ivec2 g, float depth, vec3 n, int radius) {
     ivec2 limit = textureSize(map, 0) - 1;
     vec4 sum = vec4(0.0);
     float weight = 0.0;
-    float here = length(view.eyeAndPlane.xyz - coreWorldAt((vec2(g) + .5) / vec2(limit + 1), depth));
-    for (int j = -2; j <= 2; ++j) {
-        for (int i = -2; i <= 2; ++i) {
-            if (max(abs(i), abs(j)) > radius) continue;
+    vec3 center = coreWorldAt((vec2(g) + .5) / vec2(limit + 1), depth);
+    float here = length(view.eyeAndPlane.xyz - center);
+#if ASHEN_FILTER
+    const int taps = 3;
+    const int extra = 1;
+#else
+    const int taps = 2;
+    const int extra = 0;
+#endif
+    for (int j = -taps; j <= taps; ++j) {
+        for (int i = -taps; i <= taps; ++i) {
+            int ring = max(abs(i),abs(j));
+            if (ring > radius + extra) continue;
             ivec2 q = clamp(g + ivec2(i, j), ivec2(0), limit);
             float d = texelFetch(depthMap, q, 0).r;
             if (d >= 1.0) continue;
-            vec3 m = texelFetch(normalMap, q, 0).xyz;
-            float there = length(view.eyeAndPlane.xyz - coreWorldAt((vec2(q) + .5) / vec2(limit + 1), d));
-            float w = pow(max(dot(m, n), 0.0), 8.0) * exp(-abs(there - here) / (.02 * here + .02));
+            vec4 other = texelFetch(normalMap, q, 0);
+            if (other.w < 0.0) continue;
+            vec3 m = normalize(other.xyz);
+            vec3 point = coreWorldAt((vec2(q) + .5) / vec2(limit + 1), d);
+            float there = length(view.eyeAndPlane.xyz - point);
+            float cosine = pow(saturate(dot(m,n)),16.0);
+            float roughDelta = abs(other.w-texelFetch(normalMap,g,0).w);
+            float w = cosine * exp(-abs(there - here) / (.012 * here + .012));
+            w *= exp(-.18*float(i*i+j*j)-6.0*roughDelta);
+#if ASHEN_FILTER
+            // At grazing angles a floor spans several depths in one pixel.
+            // Distance to its tangent plane stays small along the surface.
+            float separation = abs(dot(n,point-center));
+            float aligned = cosine * exp(-separation/(.0015*here+.001)-.09*float(i*i+j*j)-6.0*roughDelta);
+            w = mix(ring > radius ? 0.0 : w, aligned, denoiseStrength);
+#endif
             sum += texelFetch(map, q, 0) * w;
             weight += w;
         }
@@ -1386,7 +1497,7 @@ void main() {
     float open = glass == 1 ? 1.0 : coreSmooth(occlusionMap, g, depth, n, 2).r;
     vec3 sky = mix(vec3(.50, .43, .39), vec3(.81, .94, 1.13), .5 + .5 * n.z);
     float rim = pow(1.0 - saturate(dot(n, v)), 3.0);
-    vec3 sheen = metal * (.08 + .28 * rim) * sky * base;
+    vec3 sheen = metal * (.04 + .18 * rim) * sky * base;
     vec3 color = direct + ambient.rgb * open;
     if (mode >= 2 && glass == 0) {
         // Replace the constant ambient fill with collected light and a small sky floor.
@@ -1396,8 +1507,8 @@ void main() {
     }
     // Reflections: Schlick Fresnel, weaker as surfaces roughen. Where nothing
     // on screen is hit, metals keep the sky sheen the standard pass draws.
-    vec4 seen = rough <= .75 ? coreSmooth(reflectionMap, g, depth, n, 2) : vec4(0.0);
-    float cosine = saturate(dot(n, v));
+    vec4 seen = rough <= .75 ? coreSmooth(reflectionMap, g, depth, n, rough < .16 ? 1 : 2) : vec4(0.0);
+    float cosine = saturate(abs(dot(n, v)));
     vec3 f0 = mix(vec3(.04), base, metal);
     vec3 fresnel = f0 + (1.0 - f0) * pow(1.0 - cosine, 5.0) * (1.0 - rough) * (1.0 - rough);
     float gloss = 1.0 - smoothstep(.25, .75, rough);
@@ -1405,21 +1516,30 @@ void main() {
     // Where nothing on screen is hit, the reflection shows the sky around the
     // scene. Ground below the horizon reads as the dimmer horizon colour.
     vec3 r = reflect(-v, n);
-    vec3 around = coreSkyReflection(r, rough) * mix(1.0, .35, smoothstep(0.0, -.25, r.z));
+    vec3 around = coreSkyReflection(r, rough) * mix(1.0, .35, (1.0 - smoothstep(-.25, 0.0, r.z)));
     float env = 1.0 - smoothstep(.55, 1.0, rough);
     vec3 missed = max(sheen, fresnel * around * env * mix((1.0 - rough) * (1.0 - rough), 1.0, metal)) * open * lean.a;
-    color += mix(missed, fresnel * mirrored, seen.a * gloss);
+    color += mix(missed, fresnel * mirrored, saturate(seen.a * gloss));
     if (glass == 1) {
         // Look along the bent ray at the picture behind. A vessel bends it less than a
         // solid, and every face it crosses keeps a little of the light.
         bool hollow = hook.a < 0.0;
         vec3 face = dot(n, v) < 0.0 ? -n : n;
+#if ASHEN_RAY
+        // Start just inside this interface. The exit normal, internal
+        // reflections and distance travelled are resolved against triangles.
+        vec3 bent = refract(-v, face, 1.0/1.5);
+        vec3 through = transport(p+bent*.0003,bent,false,coreScatter(vec2(g),view.shutter.z),mirror);
+        mirror.a = 0.0;
+        color += abs(hook.a)*through*(1.0-fresnel);
+#else
         vec4 clip = view.camera * vec4(p + refract(-v, face, 1.0 / 1.5) * (hollow ? .02 : .12), 1.0);
         vec4 plain = view.camera * vec4(p - v * (hollow ? .02 : .12), 1.0);
         vec2 at = (vec2(g) + .5) / size + .5 * (clip.xy / clip.w - plain.xy / plain.w);
         float lod = rough * log2(size.y) * .7, faces = hollow ? 4.0 : 2.0;
         vec3 seen = textureLod(behindMap, clamp(at, vec2(0.0), vec2(1.0)), lod).rgb;
         color += abs(hook.a) * mirror.rgb * seen * pow(.96 * (1.0 - pow(1.0 - cosine, 5.0)), faces);
+#endif
     }
     // Fog and the planar water mirror, as the standard pass applies them.
     vec3 rgb = coreGamma(color);
@@ -1548,7 +1668,11 @@ void main() {
 //// post.frag
 // One pass per output pixel, like corePack. xy and image reads are top-down.
 in vec2 ndc;
+#if ASHEN_LEVELS == 65535 && !ASHEN_HDR
+out uvec4 fragColor;
+#else
 out vec4 fragColor;
+#endif
 uniform sampler2D coreImage;
 uniform sampler2D glowMap;
 
@@ -1586,6 +1710,11 @@ vec3 coreGrade(ivec2 g) {
         c += spread * view.finish.x;
     }
     c = clamp(c * view.weather.w, 0.0, 4096.0);
+#if ASHEN_HDR
+    return c;
+#elif ASHEN_ACES
+    c = saturate((c * (2.51 * c + .03)) / (c * (2.43 * c + .59) + .14));
+#else
     // Keep shadow levels and compress bright colors toward white gradually.
     float peak = max(c.r, max(c.g, c.b));
     vec3 over = max(c - .34, vec3(0.0));
@@ -1593,6 +1722,7 @@ vec3 coreGrade(ivec2 g) {
     float x = max(0.0, peak - .34);
     vec3 hue = c * ((.34 + .66 * x / (x + .66)) / max(peak, .34));
     c = mix(shoulder, hue, .35 * (1.0 - smoothstep(1.5, 6.0, peak)));
+#endif
     c = pow(c, vec3(1.0 / 2.2));
 #elif ASHEN_LINEAR
     // Soft halation only from pixels above diffuse white.
@@ -1617,10 +1747,178 @@ void main() {
     uvec2 xy = uvec2(uint(gl_FragCoord.x), uint(size.y - 1 - int(gl_FragCoord.y)));
     vec3 color = coreGrade(ivec2(gl_FragCoord.xy));
     float mark = 1.0 - saturate(texelFetch(coreImage, ivec2(gl_FragCoord.xy), 0).a);
+#if ASHEN_HDR
+    color = coreGamma(color);
+#endif
     // ASHEN_POST
+#if ASHEN_HDR
+    fragColor = vec4(coreLinear(color), 1.0);
+#else
 #if ASHEN_FILM
     // Fixed, zero-centred triangular dither keeps smooth skies from banding.
-    color += (studioHash(vec3(vec2(xy), .93)) - studioHash(vec3(vec2(xy), 4.37))) / 255.0;
+    color += (studioHash(vec3(vec2(xy), .93)) - studioHash(vec3(vec2(xy), 4.37))) / float(ASHEN_LEVELS);
 #endif
+#if ASHEN_LEVELS == 65535
+    fragColor = uvec4(round(saturate(color) * 65535.0), 65535u);
+#else
     fragColor = vec4(saturate(color), 1.0);
+#endif
+#endif
+}
+
+//// rays
+// World-space secondary transport for GL 4.1. The raster pass still owns
+// visibility and the shot hooks. See ashen_core/bvh.py for the escape links.
+uniform sampler2D treeMap;
+uniform int nodeCount;
+uniform int rayDepth;
+uniform int diffuseDepth;
+uniform float sunRadius;
+
+vec4 tree(int i) {
+    int width = textureSize(treeMap, 0).x;
+    return texelFetch(treeMap, ivec2(i % width, i / width), 0);
+}
+
+int intersectScene(vec3 p, vec3 d, inout float limit, out vec2 bary, bool shadow) {
+    vec3 inv = mix(vec3(1e20), 1.0 / d, greaterThan(abs(d), vec3(1e-20)));
+    int found = -1;
+    bary = vec2(0);
+    int at = 0;
+    while (at < nodeCount) {
+        vec4 lo = tree(2*at), hi = tree(2*at+1);
+        vec3 a = (lo.xyz-p)*inv, b = (hi.xyz-p)*inv;
+        vec3 first = min(a, b), last = max(a, b);
+        if (hi.w < 0.0 || max(max(first.x,first.y),max(first.z,0.0)) >
+                          min(min(last.x,last.y),min(last.z,limit))) {
+            at = hi.w > 0.0 ? at+1 : int(lo.w);
+            continue;
+        }
+        for (int i = 0; i < int(hi.w); ++i) {
+            int id = nodeCount*2 + (int(lo.w)-1+i)*8;
+            vec3 o = tree(id).xyz, e = tree(id+1).xyz-o, f = tree(id+2).xyz-o;
+            vec3 c = cross(d,f);
+            float det = dot(e,c);
+            if (abs(det) < 1e-12) continue;
+            vec3 q = p-o, r = cross(q,e);
+            float u = dot(q,c)/det, v = dot(d,r)/det, t = dot(f,r)/det;
+            if (u < 0.0 || v < 0.0 || u+v > 1.0 || t <= .00008 || t >= limit) continue;
+            if (shadow && tree(id+7).z < 0.0) continue;
+            found = id;
+            bary = vec2(u,v);
+            limit = t;
+            if (shadow && coreOptics(tree(id+7).z).x == 0.0) return id;
+        }
+        at++;
+    }
+    return found;
+}
+
+vec3 hitNormal(int id, vec2 uv) {
+    return normalize(tree(id+3).xyz*(1.0-uv.x-uv.y)+tree(id+4).xyz*uv.x+tree(id+5).xyz*uv.y);
+}
+
+float rayVisibility(vec3 p, vec3 d, float reach) {
+    if (view.viewportAndFlags.z == 0.0) return 1.0;
+    float visible = 1.0;
+    for (int k = 0; k < 6; ++k) {
+        float t = reach;
+        vec2 uv;
+        int hit = intersectScene(p, d, t, uv, true);
+        if (hit < 0) break;
+        float through = coreOptics(tree(hit+7).z).x;
+        if (through == 0.0) return 0.0;
+        visible *= .96 * through;
+        p += d*(t+.0002);
+        reach -= t+.0002;
+    }
+    return visible;
+}
+
+vec3 rayBasis(vec3 axis, vec2 disk) {
+    vec3 u = normalize(cross(axis, abs(axis.z) < .9 ? vec3(0,0,1) : vec3(1,0,0)));
+    return u*disk.x+cross(axis,u)*disk.y;
+}
+
+float keyVisibility(vec3 p, vec3 n, CoreEmitter light, vec2 rnd) {
+    float width = view.lamp.w > 0.0 ? light.spread : sunRadius;
+    float angle = 6.2831853*rnd.x;
+    vec3 d = normalize(light.direction + rayBasis(light.direction, width*sqrt(rnd.y)*vec2(cos(angle),sin(angle))));
+    float reach = view.lamp.w > 0.0 ? length(view.lamp.xyz-p) : 1e6;
+    return rayVisibility(p+n*.00045,d,reach);
+}
+
+// Follow either specular or cosine-weighted diffuse paths. Secondary
+// surfaces use the underlying triangle material and geometric emitters.
+vec3 transport(vec3 p, vec3 d, bool diffuse, vec2 seed, vec4 medium) {
+    bool inside = medium.w >= 0.0;
+    vec3 throughput = vec3(1), result = vec3(0);
+    int remaining = diffuse ? diffuseDepth : rayDepth;
+    for (int step_ = 0; step_ < 12; ++step_) {
+        vec2 uv;
+        float travel = 1e6;
+        int id = intersectScene(p, d, travel, uv, false);
+        if (id < 0) {
+            if (inside) throughput *= glassFilter(medium.rgb, medium.w > 0.0 ? medium.w : .006);
+            vec3 env = diffuse ? coreSkyReflection(d,.8) * view.sunlightAndAmbient.w : coreOpen(p,d);
+            result += throughput * env;
+            break;
+        }
+        p += d*travel;
+        vec3 n = hitNormal(id,uv);
+        if (dot(n,d) > 0.0) n = -n;
+        vec4 paint = tree(id+6), mat = tree(id+7);
+        vec3 optical = coreOptics(mat.z);
+        if (optical.x > .01) {
+            float cosine = saturate(-dot(d,n));
+            if (inside) throughput *= glassFilter(medium.rgb, medium.w > 0.0 ?
+                min(travel,medium.w/max(.1,cosine)) : travel);
+            vec3 bend = refract(d,n,inside ? 1.5 : 1.0/1.5);
+            if (dot(bend,bend) < .01) d = reflect(d,n);
+            else {
+                d = bend;
+                // Apply the material share once per solid, Fresnel at both boundaries.
+                if (!inside) {
+                    medium = vec4(paint.rgb,optical.z);
+                    throughput *= optical.x;
+                }
+                inside = !inside;
+                throughput *= .96*(1.0-pow(1.0-cosine,5.0));
+            }
+            p += d*.0003;
+            continue;
+        }
+        float metal = mat.w < 0.0 ? 0.0 : saturate(mat.y);
+        float rough = mat.w < 0.0 ? .57 : clamp(mat.x,.04,1.0);
+        vec3 albedo = paint.rgb * (1.0-metal);
+        vec2 z = fract(seed+float(step_)*vec2(.7548777,.5698403));
+        CoreEmitter key = coreEmitter(p);
+        float nl = saturate(dot(n,key.direction));
+        vec3 face = mix(vec3(.04),paint.rgb,metal);
+        vec3 spec = coreGloss(n,-d,key.direction, max(.0002,pow(rough,4.0)+.1*key.spread*key.spread),face);
+        vec3 radiance = paint.rgb*paint.a;
+        if (nl > .0) radiance += key.energy*keyVisibility(p,n,key,z)*(albedo*nl + min(spec,vec3(8)));
+        for (int k=0; k<int(view.room.x); ++k) {
+            float far2;
+            CoreLamp lamp = view.lamps[k];
+            vec3 delta = lampPoint(lamp,p,z.x,z.y,far2)-p;
+            vec3 l = normalize(delta);
+            if (dot(n,l) > 0.0)
+                radiance += albedo * dot(n,l) * lampLight(lamp,l,far2) * rayVisibility(p+n*.0005,l,length(delta));
+        }
+        if (remaining == 1 || !diffuse) radiance += albedo * view.sunlightAndAmbient.w * (.6+.3*n.z);
+        result += throughput * radiance;
+        if (--remaining == 0) break;
+        if (diffuse) {
+            throughput *= albedo;
+            float a = 6.2831853*z.x;
+            d = rayBasis(n,sqrt(z.y)*vec2(cos(a),sin(a))) + n*sqrt(1.0-z.y);
+        } else {
+            throughput *= coreMirrored(face,rough,saturate(-dot(n,d)));
+            d = reflect(d,n);
+        }
+        if (max(throughput.x,max(throughput.y,throughput.z)) < .005) break;
+        p += n*.0005;
+    }
+    return result;
 }

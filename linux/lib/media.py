@@ -67,8 +67,8 @@ def info(path):
     return look(path)[0]
 
 
-def frames(path, width, height, *, at=None, fps=None, gray=False):
-    """Yield pictures as uint8 arrays: every frame, one per `fps` step, or those on screen at the seconds in `at`."""
+def frames(path, width, height, *, at=None, fps=None, gray=False, rgb16=False):
+    """Yield pictures as uint8 or RGB16 arrays: every frame, one per `fps` step, or those on screen at the seconds in `at`."""
     found,times,*_ = look(path)
     if not found["width"]:
         raise RuntimeError("This file has no picture.")
@@ -78,6 +78,11 @@ def frames(path, width, height, *, at=None, fps=None, gray=False):
     wanted = range(len(times)) if at is None else (max(int(np.searchsorted(times, float(t)+1e-4, "right"))-1, 0) for t in at)
     shape = (height,width) if gray else (height,width,3)
     look_like = "out_range=pc,format=yuv444p,extractplanes=y" if gray else "out_range=pc,format=rgb24"
+    dtype = np.dtype("u1")
+    if rgb16 and not gray:
+        look_like = "out_range=pc,format=rgb48le"
+        dtype = np.dtype("<u2")
+    frame_bytes = int(np.prod(shape))*dtype.itemsize
     movie = image = None
     shown = -1
 
@@ -97,10 +102,10 @@ def frames(path, width, height, *, at=None, fps=None, gray=False):
                     stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
                 shown = k-1
             while shown<k:
-                data = movie.stdout.read(int(np.prod(shape)))
-                if len(data)<np.prod(shape):
+                data = movie.stdout.read(frame_bytes)
+                if len(data)<frame_bytes:
                     raise RuntimeError("FFmpeg could not decode this movie to its end.")
-                image = np.frombuffer(data, np.uint8).reshape(shape)
+                image = np.frombuffer(data, dtype).reshape(shape)
                 shown += 1
             yield image.copy()
     finally:

@@ -53,6 +53,8 @@ def _lay(image, mask, x, y, rgb, share):
         return
     m = (mask[a-y:b-y, c-x:d-x]*np.float32(share))[..., None]
     part = image[a:b, c:d]
+    if image.dtype == np.uint16:
+        rgb = np.asarray(rgb, np.float32)*257
     part[:] = np.rint(part*(1-m)+np.float32(rgb)*m)
 
 
@@ -61,7 +63,7 @@ def over(image, titles):
     titles = [t for t in titles if t["opacity"] > 0 and t["text"].strip()]
     if not titles:
         return image
-    if image.dtype != np.uint8:
+    if image.dtype not in (np.uint8, np.uint16):
         raise ValueError("Titles go on SDR films. Choose h264, hevc or prores")
     image = np.array(image)
     h, w = image.shape[:2]

@@ -1,0 +1,31 @@
+name: Verify Linux Film delivery
+on:
+  workflow_dispatch:
+  push:
+    paths: [".github/workflows/verify-linux-film.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  daybreak:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v7
+      - name: Install software OpenGL and ffprobe
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1-mesa-dri ffmpeg
+      - name: Check the device
+        run: ./run.sh setup
+      - name: Check native ray presets and high-precision delivery
+        run: |
+          ./run.sh agent preview halo --at 1.5 --quality cinema --size 320x180 --shadow-size 256
+          ./run.sh agent preview glass --at 0.8 --quality master --size 128x72 --shadow-size 256
+          ./run.sh agent render daybreak --fps 24 --size 160x90 --quality film --codec png16 --shadow-size 128
+          ./run.sh agent render daybreak --fps 24 --size 160x90 --quality film --codec hdr --shadow-size 128
+      - name: Render and decode one second of Daybreak
+        run: |
+          ./run.sh agent render daybreak --size 4k --fps 60 --dry-run
+          ./run.sh agent render daybreak --size 4k --fps 60 --codec h264 | tee "$RUNNER_TEMP/result.json"
+          ./run.sh script tools/verify_daybreak.py "$(jq -r .file "$RUNNER_TEMP/result.json")"

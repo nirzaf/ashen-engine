@@ -65,6 +65,9 @@ def flatten(scene, shadows=True, local=False, optics=False):
     """
     width = 15+optics+3*local
     items = [item for item in scene.objects if optics or not hasattr(item.mesh, "smoke")]
+    if any(getattr(item.mesh, "worn", None) is not None or
+           getattr(getattr(item.mesh, "rest", None), "worn", None) is not None for item in items):
+        raise ValueError("Figures textured from multiple photographs require the Metal renderer")
     if not optics and any(getattr(item.mesh, "paint", None) for item in items):
         raise RuntimeError("Pictures need the Metal or the OpenGL renderer")
     if not items:

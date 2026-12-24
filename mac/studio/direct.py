@@ -311,6 +311,7 @@ class Script:
         if not 0 < self.data["duration"] <= 3600 or self.data["aspect"] not in ("wide", "square", "portrait"):
             raise ValueError("Use 0 < DURATION <= 3600 and wide, square or portrait ASPECT")
         hooks = ("COMMON", "SKY", "MOVE", "MATERIAL", "SURFACE", "POST")
+        self.has_glsl = any(module.get("GLSL_" + name) for name in hooks)
         self.source = None
         if not any(module.get(name) for name in hooks):
             return

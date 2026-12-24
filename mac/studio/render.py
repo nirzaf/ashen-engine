@@ -90,7 +90,8 @@ class Drawing:
         self.duration = shot.data["duration"]
         self.refine = Refinement(shot.data, plan["internal"][1]) if plan["geometry"] == "auto" else None
         self.frozen = None
-        self.renderer = renderer_type(*size, 1024 if name == "draft" else 3072 if max(size) > 2600 else 2048,
+        shadow_size = plan.get("shadow_size", 1024 if name == "draft" else 3072 if max(size) > 2600 else 2048)
+        self.renderer = renderer_type(*size, shadow_size,
                                       source=shot.source if isinstance(shot, Script) else None, **settings)
         self.report["shader"] = self.renderer.shader_sha256
 
@@ -220,6 +221,13 @@ def render(shot, action, args, revision, *, renderer_type=Renderer, writer=strea
             custom = getattr(shot,"score",None)
             if custom:
                 plan["sound"] = "Python score(t)"
+    if plan.get("codec") == "png16" and (music or custom):
+        raise Problem("codec", "PNG sequences cannot contain audio. Choose a movie codec")
+    if args.get("resume"):
+        from hashlib import sha256
+        # The writer also checks the shader digest, frame count, size, rate and codec.
+        key = json.dumps([shot.data, plan], sort_keys=True, separators=(",",":")).encode()
+        plan["checkpoint"] = sha256(key).hexdigest()
     at = args.get("at", 0)
     if not 0 <= at <= duration:
         raise Problem("at", f"Choose seconds between 0 and {duration}")
@@ -239,7 +247,7 @@ def render(shot, action, args, revision, *, renderer_type=Renderer, writer=strea
 
         if action == "render":
             codec = plan["codec"]
-            dest = directory/("film.mov" if codec == "prores" else "film.mp4")
+            dest = directory/("frames" if codec == "png16" else "film.mov" if codec.startswith("prores") else "film.mp4")
             writer(dest, draw, count, fps, w, h, hdr=settings.get("hdr", False),
                    **({"hevc": True} if codec == "hevc" else {}))
             report["device"] = renderer.device
@@ -286,7 +294,7 @@ def render(shot, action, args, revision, *, renderer_type=Renderer, writer=strea
     if ("sound" in plan or "subframes" in plan or plan["quality"] != "standard" or settings.get("hdr")
             or plan["scale"] != "native" or plan["lighting"] != "raster"):
         result["plan"] = dict(plan,sound=sound.summary(music)) if music else plan
-        if plan["lighting"] in ("gi", "reflections") and report["device"]["ray_pass_frames"] == 0:
+        if plan["lighting"] in ("gi", "reflections", "ray") and report["device"].get("ray_pass_frames") == 0:
             result["warning"] = "No triangle geometry. Sky and post shaders alone do not trace rays."
     if action == "preview":
         boxes = report["framing"]

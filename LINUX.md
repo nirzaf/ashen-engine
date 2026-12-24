@@ -2,6 +2,8 @@
 
 Linux renders headless through OpenGL and EGL. No display, desktop session or GPU is needed: on a server without a GPU, Mesa's llvmpipe rasteriser draws every frame on the CPU. A GPU with an EGL driver (NVIDIA, AMD or Intel) is used when present. The same `./run.sh` commands as on the Mac produce the same take folders: PNGs, an MP4, `settings.json` and `receipt.json`.
 
+[Cinematic rendering](docs/cinematic-rendering-guide.md) · [Release notes](docs/release-notes.md) · [Compatibility](docs/rendering-parity.md)
+
 ## Set up
 
 You need x86_64 or aarch64 Linux with glibc 2.28 or newer, [uv](https://docs.astral.sh/uv/), internet access for the first launch and the Mesa EGL libraries:
@@ -11,11 +13,9 @@ sudo apt install libegl1 libgl1-mesa-dri          # Debian, Ubuntu
 sudo dnf install mesa-libEGL mesa-dri-drivers      # Fedora
 ```
 
-Download the [Linux engine](https://github.com/embwl0x/ashen-engine/releases/download/studio-figures/Ashen-Linux-Engine.tar.gz), 7 MB, or clone the full repository for the original Bridge flight:
+The cinematic presets and precision controls below require this checkout. The upstream [Studio Figures Linux archive](https://github.com/embwl0x/ashen-engine/releases/download/studio-figures/Ashen-Linux-Engine.tar.gz) predates these features. From the repository root, run
 
 ```sh
-curl -fL https://github.com/embwl0x/ashen-engine/releases/download/studio-figures/Ashen-Linux-Engine.tar.gz | tar xz
-cd ashen-engine
 ./run.sh setup
 ./run.sh agent preview start --quality film
 ```
@@ -50,7 +50,9 @@ Linux runs the original Reach passes and GLSL shaders from `Ashen Bridge/` throu
 ./run.sh gallery scene "Take 2" --film
 ```
 
-Python shots, the data-only agent and MCP server, Core scenes, `./run.sh script` and the gallery behave as described in [STUDIO.md](STUDIO.md) and [AGENTS.md](AGENTS.md). They render with [linux/core.glsl](linux/core.glsl), an OpenGL translation of the Mac's `Core.metal`: the same light, clouds, skin, glass tint, brushed metal, up to 64 lamps, beams in dusty air, wet floors, pictures, smoke and shader hooks. Example stills drawn with both renderers at 640 × 360 differ by under 1.5 levels of 255 on average in standard and film. Scenes full of metal, glass and mirrors differ by 2 to 6, for the reasons [below](#what-differs-from-the-mac). The Meridian House test checks that the mean absolute difference from the original rc6 render stays below 3 on the same scale, most of it in metal that now mirrors the scene. Movies are H.264 MP4 (High profile, BT.709, the Mac bit rates), HEVC with `--codec hevc` or ProRes 422 with `--codec prores`, written by FFmpeg. Sound goes in as AAC, and `agent score` works on finished movies.
+Python shots, data-only agent scenes and MCP use the shared Studio timeline. The [OpenGL host](linux/lib/ashen_core/renderer.py) supplies the Linux [GLSL shaders](linux/core.glsl). Plain Core scenes keep the rc6 shading and shadow response. The Meridian regression compares two real renders against a limit of 0.5 mean absolute channel levels out of 255. Studio adds lamps, beams in dusty air, glass, brushing, character surfaces, pictures, smoke and custom hooks. See [render evidence](QUALITY.md) and the [platform comparison](docs/rendering-parity.md).
+
+Movie export accepts H.264 High, HEVC Main 10 SDR or PQ, ProRes 422 and ProRes 422 HQ. Use `--codec png16` for a silent RGB16 image sequence. A supported FFmpeg build is required. Check `./run.sh agent capabilities` for separate software and NVENC probes. The [delivery guide](docs/professional-export.md) covers quality, bitrate, HDR, gradients and restarting an interrupted export.
 
 The launcher translates a subset of Metal in `COMMON`, `SKY`, `MOVE`, `MATERIAL`, `SURFACE` and `POST` hooks to GLSL. The translation handles the vector and matrix types, `constexpr`, `saturate`, `f` and `h` literal suffixes, scalar vector and array initialisers, `in.field` and `image.read`. It cannot translate everything Metal allows, such as comparisons between whole vectors. If a hook fails to compile, the error names the line. Add a `GLSL_SKY`, `GLSL_MOVE`, `GLSL_MATERIAL`, `GLSL_SURFACE`, `GLSL_POST` or `GLSL_COMMON` string to the shot with a GLSL version of that hook. Linux uses it and the Mac ignores it. In GLSL hooks write `vec3` and `fragIn.tag`, and read the frame with `imageRead(uvec2)`.
 
@@ -67,27 +69,30 @@ Titles use the fonts in `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/
 
 ## Quality
 
-Shots and agent scenes take `--quality standard`, `film` or `high`. Film is the default.
+OpenGL defaults to Film, including 4K. All six presets use native resolution. Use a small size for drafts and increase the size after reviewing a moving section. The [cinematic guide](docs/cinematic-rendering-guide.md) covers sampling, focus, materials and memory. See the [matched benchmark](docs/render-benchmarks.md) for measurements.
 
-The times are from before lamp shadows and metal that mirrors the scene, which add to them.
-
-| Quality | What it adds | 1080p `halo` frame, 4 cores, no GPU |
-| --- | --- | ---: |
-| `standard` | One pass with the Mac's standard shading | 1.7 s |
-| `film` | Four subframes for antialiasing and 180° shutter motion, bloom, local detail and exposure in linear light. This is the Mac's film look. | 5.7 s |
-| `high` | Film plus screen-space lighting: ambient occlusion in corners and under objects, reflections of what is on screen, and light collected from the sky and nearby surfaces | 10.6 s |
+| Preset | Lighting | Default sampling |
+| --- | --- | --- |
+| `draft` | Raster with 512 px sun cascades | One pose and one sample |
+| `standard` | Raster | One pose, usually 4× MSAA |
+| `film` | Raster with linear accumulation, bloom and local detail | Four poses, 180° shutter |
+| `high` | Screen-space reflections, contact occlusion and GI | Four poses, 180° shutter, four GI samples |
+| `cinema` | World-space rays via a triangle BVH | Four poses, 0° shutter, eight GI samples |
+| `master` | World-space rays with two diffuse bounces | Eight poses, 0° shutter, 24 GI samples |
 
 ```sh
-./run.sh agent preview halo --quality high
-./run.sh shot examples/observatory.py render --size full --quality high
-./run.sh agent preview person --quality film --aperture 40 --focus 3
+./run.sh agent preview halo --at 1.5 --quality high
+./run.sh agent preview reverse --at 1.2 --quality film --aperture 10
+./run.sh agent preview glass --at 0.8 --quality cinema --size 640x360
+./run.sh agent render daybreak --size 4k --fps 60 --dry-run
+./run.sh agent render daybreak --size 4k --fps 60 --quality film --codec h264 --resume
 ```
 
-`--subframes`, `--shutter`, `--aperture`, `--focus`, `--bloom`, `--detail` and `--exposure` work as on the Mac. `--lighting reflections` or `--lighting gi` with `--gi-samples N` choose the screen-space passes directly. On a Mac the same names trace rays. Here they can only use what is on screen: a reflection of something off-screen or hidden behind another object falls back to the sky, and a bounce only comes from visible surfaces. Rough surfaces read a blurred copy of the image instead of averaging noisy rays, so frames stay clean with four subframes. A `SURFACE` hook works on the finished color, as on the Mac: a color it sets outright stays exact, and a tint or glow is applied over the occlusion and reflections. Glass in high shows the picture behind it, bent and tinted.
+Use `--lighting reflections` or `gi` for screen-space passes and `--lighting ray` for traced reflections and indirect light. All three use a single depth and normal per pixel. Anti-aliasing comes from jittered subframes. An explicit MSAA value above one in these modes is an error. Check the plan for effective sampling. Use `--shutter 180` to add motion blur to Cinema and Master. A positive `--aperture` enables lens sampling. Leave `--focus` unset to follow animated scene focus.
 
-## Render times
+## Earlier release timings
 
-Measured on 22 December 2026 in a 4-core x86_64 cloud VM without a GPU (Mesa 25.2.8 llvmpipe, 15 GB memory). A machine with a GPU is far faster.
+These measurements predate the cinematic changes. Measured on 22 December 2026 in a 4-core x86_64 cloud VM without a GPU (Mesa 25.2.8 llvmpipe, 15 GB memory). A machine with a GPU is far faster.
 
 | Render | Frames | Time |
 | --- | ---: | ---: |
@@ -103,15 +108,14 @@ Bridge setup (terrain, visibility and shadow maps) takes about 12 seconds per ta
 ## What differs from the Mac
 
 - Bridge uses the original OpenGL renderer, not the Mac's Metal port, so lighting and effects follow the original rc6 release.
-- Export uses FFmpeg with libx264 and libx265 instead of VideoToolbox. Files carry the same codec, profile, colour tags and keyframe interval.
-- Metal, mirrors and clear glass show what is in the picture. Where a ray leaves the picture or passes behind something, they show the sky, or below the horizon the colour at the picture's lower edge. The Mac traces rays through the whole scene. Glass seen through glass is left out.
-- Lamp shadows come from shadow maps instead of rays. A spotlight takes one map and any other lamp six, and 48 fit at a time. When a scene needs more, the lamps take turns of four subframes, so use `--subframes 24` or more for many bulbs. The weakest lamps that get no turn cast no shadow. Spread a spotlight up to 120 degrees to keep it at one map.
-- High stands in for cinema with screen-space passes, so mirrors, glass and lit rooms look different from the Mac's traced rays.
+- Export uses FFmpeg. Cinema and Master prefer PQ when the software or selected hardware encoder supports it. Use an explicit codec for a fixed format. Preview images are SDR.
+- High sees only visible pixels. Cinema and Master include off-camera triangles. Their secondary rays see base mesh geometry and materials. Textures, shader deformation, alpha cutouts, nested glass and scattering in smoke have limitations.
+- OpenGL traces the direct key in Ray mode. Primary local lamp shadows use maps. A spotlight takes one map and other lamps take six. The atlas holds 48. In a crowded scene the lights take turns across subframes. Use `--subframes 24` or higher and check weaker lamps for missing shadows.
 - Letters that stand in the scene, `s.text` and the shape `text`, need the Mac. Use `s.title`, or a picture of the words with `s.picture`.
 - `./run.sh agent film` and `watch` work as on the Mac. The [NVIDIA backend](gpu/README.md) draws single shots only.
 - [Bringing in a picture](PICTURES.md), as a figure or a place, or a [3D model](MODELS.md) and [sculpting](SCULPTING.md) need the Mac.
 - Swarms become ordinary triangles, up to 8 million in a scene. Cloth from `studio.cloth` needs the Mac, so [Standard](examples/standard.py) stops with a message here.
-- The MCP server identifies itself as `ashen-opengl`. Check the device and sample counts with `./run.sh agent capabilities`. Studio renders SDR at native resolution with the standard, film and high presets and `--geometry auto` or `--geometry original`. Ray-traced lighting, the cinema and master presets, HDR and MetalFX are Metal only; high is the closest Linux setting.
+- The MCP server identifies itself as `ashen-opengl`. Use `./run.sh agent capabilities` to check the device, codec probes and presets. MetalFX remains specific to Metal.
 - Plan a movie without rendering frames with `./run.sh agent render start --size 4k --fps 60 --dry-run`.
 - For Core scenes and shots on an NVIDIA CUDA worker there is also the separate Warp backend in [gpu/README.md](gpu/README.md). It does not render Bridge.
 - Windows keeps the original guide in [WINDOWS.md](https://github.com/embwl0x/ashen-engine/blob/main/WINDOWS.md).
