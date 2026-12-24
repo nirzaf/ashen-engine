@@ -48,11 +48,26 @@ class Stage:
         self.meshes = {}
         self.camera((0, -6, 2))
 
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        from .ask import missing
+        raise AttributeError(missing(name))
+
     def camera(self, eye, target=(0, 0, 0), fov=45, near=.08, far=250, *, focus=None, roll=0):
-        """`roll` leans the camera in degrees, to the right above zero, as in a right turn."""
-        if focus is not None and not .001<=focus<=10000:
+        """`focus` keeps something sharp while the rest falls soft: what s.add, s.bring or s.person returned, a point, or metres.
+        `roll` leans the camera in degrees, to the right above zero, as in a right turn."""
+        self.scene.focus_m, self.scene.aperture_mm = focus, 0
+        if focus is not None and not isinstance(focus, (int, float)):
+            from .focus import opened, spot
+            if isinstance(focus, dict): focus = next(iter(focus.values()))
+            point = spot(getattr(focus, "joints", None) or {}) if hasattr(focus, "position") else np.asarray(focus, float)
+            point = np.asarray(focus.position, float) if point is None else point
+            ahead = np.subtract(target, eye)/np.linalg.norm(np.subtract(target, eye))
+            self.scene.focus_m = max(.02, float((point-np.asarray(eye, float)) @ ahead))
+            self.scene.aperture_mm = opened(Camera(tuple(eye), tuple(target), fov), self.scene.focus_m)
+        elif focus is not None and not .001<=focus<=10000:
             raise ValueError("Choose a positive focus distance in metres")
-        self.scene.focus_m = focus
         self.view = Camera(tuple(eye), tuple(target), fov, near, far, roll)
 
     def orbit(self, radius, azimuth, elevation=15, target=(0, 0, 0), fov=45):
@@ -184,7 +199,7 @@ class Stage:
         from .places import load
         made, out = load(place), {}
         for part, mesh, bright, shift in made.at(self.t, life, only, without, blinks):
-            one = out[part] = self.add(mesh, "#%02x%02x%02x" % ((round(255*bright),)*3), pos, scale, (0,0,heading), roughness=0, name=f"{name or place}.{part}", shadow=False, tag=tag.get(part, 0) if isinstance(tag, dict) else tag)
+            one = out[part] = self.add(mesh, "#%02x%02x%02x" % ((round(255*bright),)*3), pos, scale, (0,0,heading), roughness=0, metallic=min(1, life), name=f"{name or place}.{part}", shadow=False, tag=tag.get(part, 0) if isinstance(tag, dict) else tag)
             one.joints = {k: one.transform @ p+one.position for k,p in made.joints(only).items()}
             one.position = one.transform @ shift+one.position
         return out

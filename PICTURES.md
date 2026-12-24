@@ -7,11 +7,13 @@ Give Ashen a drawing or photo. Everything runs on the Mac. Nothing is uploaded a
 | The picture shows | It becomes | Try |
 | --- | --- | --- |
 | A whole scene | [A place](#a-whole-picture-as-a-place) the camera flies through, with the people in it alive | `./run.sh agent bring citadel` |
+| Many pictures, for one video | [A film](FILMS.md#make-a-video-from-a-folder-of-pictures) with every picture as a shot | `./run.sh agent film FOLDER` |
 | One figure on a plain backdrop | A solid figure that walks, waves and dances, as described below | `./run.sh agent bring fox` |
+| The same person from several sides | [A figure that matches every picture](#a-person-from-several-pictures) and moves | `./run.sh agent bring FOLDER` |
 
 The engine chooses by looking at the backdrop. Add `--kind place` or `--kind person` to choose yourself.
 
-For a person who holds up in a close-up from every side, [shape a sculpture after the picture](SCULPTING.md#make-it-look-like-a-picture) instead. That takes the face and the [whole figure](SCULPTING.md#the-whole-figure). For a finished 3D model, [bring in its file](MODELS.md).
+For a person who holds up in a close-up from every side, use [several pictures](#a-person-from-several-pictures). With one picture, [shape a sculpture after it](SCULPTING.md#make-it-look-like-a-picture) instead. That takes the face and the [whole figure](SCULPTING.md#the-whole-figure). For a finished 3D model, [bring in its file](MODELS.md).
 
 ## One command, repeated
 
@@ -105,6 +107,49 @@ Moves add up, so a figure can walk and wave. `from` and `to` are seconds. Withou
 - People from the front, animals from the side
 
 The engine sees one side. The front and a turned view follow the picture closely. The back is filled with colors from the edge of each limb, so it has no detail of its own. An animal seen from the side gets the same markings on both sides. Anything held across the body moves with the arm you attach it to and can pull at the parts behind it.
+
+## A person from several pictures
+
+```bash
+./run.sh agent bring FOLDER
+```
+
+Put pictures of one person or character from different sides in a folder and pass the folder. Ashen works out the shape, wears your pictures on it and gives it joints. From each side you photographed or drew, it looks like that picture. The figure is one solid thing in one coat of color, so nothing jumps or changes as a camera goes round it. A person gets a real face in the round, with its nose, cheeks and jaw fitted to all your pictures at once. A set of eight takes about 40 seconds on an M5 Max.
+
+The sheet in `look` shows your pictures, the figure from the same sides under them, a full turn of the body and the head, and the figure in motion.
+
+Name each picture by its side, in degrees.
+
+| Name | Side |
+| --- | --- |
+| `front-0.jpg` | Facing the camera |
+| `right-45.jpg`, `right-90.jpg` | Turned towards the right edge of the picture |
+| `left-45.jpg`, `left-90.jpg` | Turned towards the left edge |
+| `back-right-135.jpg`, `back-left-135.jpg`, `back-180.jpg` | Seen from behind |
+| `close-front-0.jpg`, `close-right-45.jpg` | The head and shoulders, for a sharp face |
+| `no-arms-right-90.jpg` | A side view with the arms taken away, which shows the hip behind them |
+
+**Only one or two pictures?** Begin with those. The answer lists the sides that are missing under `pictures`, each with words for an image tool in `draw` and a file name in `save_as`. Give your image tool the words and your own pictures, save what it makes in the same folder and run `next`.
+
+**Already good?** `ready` is true once the figure can move. `better` then lists what would improve it most, in the same form: a picture that does not match the ones beside it, a side nobody has seen, close pictures of the head, a head halfway between two others, or a side view without arms. Add some and run the same line again.
+
+| Need | Do |
+| --- | --- |
+| At least | 4 sides. 8 is a good start and 32 the most. |
+| The best stance | Upright, both arms straight and held out at 45 degrees, palms to the front, feet apart, the same in every picture |
+| The best backdrop | Plain and unlike the clothes, with no floor, ring or shadow |
+| A side that was read wrong | `--set '{"back.jpg": 180}'` in degrees, minus for the left. `null` leaves a picture out. |
+| The right size | `--height 1.75` in metres |
+| A picture that does not match the others | Ashen names it in `better`. Have it drawn again with the words given there, or leave it out with `null`. |
+| A folder that became a film | `--kind person` |
+
+- An image tool turns people less than it is asked to. Ashen measures the real angle of each picture and shows it on the sheet.
+- To change one thing, have the tool edit a picture you have instead of drawing a new one. That keeps the angle and the face.
+- A badge or pocket on one sleeve belongs in every picture that shows this sleeve, and at the same height.
+
+Use it like any other figure, with the moves in the table above. Everything stays on your Mac. The figure and its pictures are kept in `takes/figures`.
+
+With 8 pictures, close shots can show smudges on the cheeks, a line across the top of the hair and a loose flap under an arm. A set of 30 with close pictures of the head came out cleaner. What nobody photographed is filled in from what is next to it. Fingers move as one hand, and the face keeps the expression of the pictures. When an arm goes up, the cloth under it shows a plain color. Arms that hang against the body in every picture come out thick when they lift, so hold them out. Light that changes from picture to picture leaves patches, most of all on smooth white things such as a robot.
 
 ## A whole picture as a place
 

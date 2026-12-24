@@ -82,8 +82,16 @@ def mesh(field, lo, hi, h):
     c = np.stack(np.meshgrid(*[np.arange(k) for k in n], indexing="ij"), -1).reshape(-1, 3)
     c = c[np.abs(field(lo+(c+.5)*B*h)) < B*h*1.05]
     g = np.stack(np.meshgrid(*[np.arange(B+1)]*3, indexing="ij"), -1).reshape(-1, 3)
-    with ThreadPoolExecutor() as pool:
-        d = np.concatenate(list(pool.map(lambda b: field(lo+((b[:, None]*B+g)*h).reshape(-1, 3)), np.array_split(c, len(c)//60+1)))).reshape(len(c), B+1, B+1, B+1)
+    def read(c):
+        with ThreadPoolExecutor() as pool: return np.concatenate(list(pool.map(lambda b: field(lo+((b[:, None]*B+g)*h).reshape(-1, 3)), np.array_split(c, len(c)//60+1)))).reshape(len(c), B+1, B+1, B+1)
+    d = read(c); known = np.zeros(n, bool); known[tuple(c.T)] = True; fresh, new = c, d
+    while len(fresh):                                                  # where the surface leaves a box it goes on in the next one
+        more = []
+        for k in range(3):
+            for end, step in ((0, -1), (B, 1)):
+                side = np.take(new, end, axis=k+1).reshape(len(new), -1) < 0; to = fresh[side.any(1) & ~side.all(1)]+step*np.eye(3, dtype=int)[k]; more.append(to[((to >= 0) & (to < n)).all(1)])
+        more = np.unique(np.concatenate(more), axis=0); fresh = more[~known[tuple(more.T)]]
+        if len(fresh): known[tuple(fresh.T)] = True; new = read(fresh); c, d = np.concatenate((c, fresh)), np.concatenate((d, new))
     inside = d < 0
     corners = np.stack([inside[:, i:B+i, j:B+j, k:B+k] for i in (0, 1) for j in (0, 1) for k in (0, 1)])
     b, x, y, z = np.nonzero(corners.any(0) & ~corners.all(0)); at = np.stack((x, y, z), 1)

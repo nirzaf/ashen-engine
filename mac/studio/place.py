@@ -66,6 +66,23 @@ def finer(rgb, k, strength=1.):
     crisp = tone-was; return np.clip(big+(strength*crisp+.25*(tone-blur(tone, 1.6*k)))[..., None], 0, 1)
 
 
+# ---- light that runs along its streaks ----------------------------------------------------------------
+def streaks(rgb):
+    """How much each pixel belongs to a glowing streak: a ribbon, a trail or a river of lights. Straight beams of a building do not count."""
+    k = max(rgb.shape[:2])/1000; a = rgb.max(2); glow = np.clip((blur(a, k)-blur(a, 14*k)*1.05)/.18, 0, 1); gy, gx = np.gradient(blur(a, 1.5*k)); xx, yy, xy = (blur(v, 5*k) for v in (gx*gx, gy*gy, gx*gy))
+    sure = np.sqrt((xx-yy)**2+4*xy**2)/(xx+yy+2e-5); way = .5*np.arctan2(2*xy, xx-yy); lean = np.minimum(np.abs(np.cos(way)), np.abs(np.sin(way))); return blur(glow*np.clip((sure-.55)/.3, 0, 1)*np.clip((lean-.03)/.12, 0, 1), 1.2*k)
+
+
+def along(streak, start, size=360):
+    """How far every pixel is from `start` by way of the streaks, in pixels."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import dijkstra
+    h, w = streak.shape; k = max(1, max(h, w)/size); a = np.asarray(Image.fromarray(streak.astype("f4")).resize((round(w/k), round(h/k)), Image.BOX)); H, W = a.shape; cost = (1/(.12+np.clip(a*2.5, 0, 1))).ravel(); n = np.arange(H*W).reshape(H, W); links = []
+    for dy, dx in ((0, 1), (1, 0), (1, 1), (1, -1), (1, 2), (2, 1), (1, -2), (2, -1)): p, q = n[:H-dy, max(0, -dx):W-max(0, dx)].ravel(), n[dy:, max(0, dx):W+min(0, dx)].ravel(); links.append((np.hypot(dy, dx)*(cost[p]+cost[q])/2, p, q))
+    v, p, q = (np.concatenate(c) for c in zip(*links)); at = n[int(np.clip(start[1]/k, 0, H-1)), int(np.clip(start[0]/k, 0, W-1))]; far = dijkstra(coo_matrix((v, (p, q)), shape=(H*W,)*2).tocsr(), directed=False, indices=at).reshape(H, W)*k
+    return np.asarray(Image.fromarray(blur(far, 1).astype("f4")).resize((w, h), Image.BICUBIC), float)
+
+
 # ---- the camera that took it -----------------------------------------------------------------------
 class Lens:
     """Where the camera of the picture stood and which way each of its pixels looks. It stands at x 0, y 0, `eye` metres up, and looks along +y."""
@@ -94,7 +111,7 @@ class Room:
     """The floor, the walls that rise from its edge and the ceiling, as a distance along each ray: whichever comes first."""
 
     def __init__(self, lens, reading):
-        self.lens, self.far = lens, float(reading.get("far", 60)); line = np.array(sorted(reading["floor"]), float)
+        self.lens, self.far, self.flat = lens, float(reading.get("far", 60)), reading.get("backdrop"); line = np.array(sorted(reading["floor"]), float)
         if len(line) == 1: line = np.array([[0, line[0, 1]], [lens.w, line[0, 1]]])
         self.line = line; edge = lens.ground(line[:, 0], line[:, 1], self.far); ends = [(edge[0]-edge[1])/max(np.linalg.norm(edge[0]-edge[1]), 1e-9), (edge[-1]-edge[-2])/max(np.linalg.norm(edge[-1]-edge[-2]), 1e-9)]
         self.edge = np.vstack((edge[0]+ends[0]*self.far*.5, edge, edge[-1]+ends[1]*self.far*.5)); self.top = None
@@ -103,11 +120,13 @@ class Room:
 
     def wall(self, d):
         """How far along each ray the nearest wall stands."""
+        if self.flat: return self.flat/np.maximum(d[..., 1], 1e-3)
         return rising(self.edge, d, self.far/np.maximum(d[..., 1], 1e-3))
 
-    def floor(self, d): return np.where(d[..., 2] < -1e-6, self.lens.eye/np.maximum(-d[..., 2], 1e-6), 1e9)
+    def floor(self, d): return np.full(d.shape[:-1], 1e9) if self.flat else np.where(d[..., 2] < -1e-6, self.lens.eye/np.maximum(-d[..., 2], 1e-6), 1e9)
 
     def reach(self, d):
+        if self.flat: return self.flat/np.maximum(d[..., 1], 1e-3)                # no floor to see, so all of it hangs like a backdrop
         s = np.minimum(self.wall(d), self.floor(d))
         if self.top is not None and self.top > self.lens.eye+.05: s = np.minimum(s, np.where(d[..., 2] > 1e-6, (self.top-self.lens.eye)/np.maximum(d[..., 2], 1e-6), 1e9))
         return s
@@ -177,11 +196,19 @@ class Thing:
             line = np.array(sorted(foot), float); self.edge = lens.ground(line[:, 0], line[:, 1], room.far); self.edge = np.vstack((self.edge[0]-[1e3, 0], self.edge, self.edge[-1]+[1e3, 0])); foot = line[line[:, 1].argmax()]; self.line = line
         self.foot = tuple(map(float, foot)); joints = q.get("joints") or {}; self.round = float(q.get("round", 0 if card(q) else .35)); self.joints = {k: np.array(v[:2], float) for k, v in joints.items()}; self.face = q.get("face")
         if "away" in q: self.away = float(q["away"])
+        elif room.flat and self.head_px(): self.away = float(np.clip(lens.f*.15/self.head_px(), .3, .6*room.flat))
+        elif room.flat: self.away = .45*room.flat
         elif self.cut and self.face and "foot" not in q: self.away = lens.f*.21/max(self.face[3], 1)      # nobody sees its feet, so go by the size of a head
         else: d = lens.rays(*self.foot); s = float(room.reach(d)); self.hangs = s < float(room.floor(d))*.999; self.away = float(d[1])*s*(.9 if self.cut and "foot" not in q else .97 if self.hangs else 1)      # above the edge of the floor it hangs on the wall
         c = lens.rays((self.box[2]+self.box[3])/2, (self.box[0]+self.box[1])/2); self.away = max(.15, min(self.away, room.far*.98, .97*float(room.wall(c)*c[1]))); d = lens.rays(np.array([self.foot[0]]*2+[x0, x1]), np.array([y0, min(low+1, self.foot[1]), low, low])); p = d*(self.away/d[:, 1:2])
         self.tall, self.wide = float(p[0, 2]-p[1, 2]), float(p[3, 0]-p[2, 0]); self.scale = self.away/lens.f                      # metres in one pixel where it stands
         d = lens.rays(self.foot[0], self.foot[1]); self.at = np.array([d[0]*self.away/d[1], self.away, max(0., lens.eye+d[2]*self.away/d[1])])
+
+    def head_px(self):
+        """Half the height of its head in pixels, before anything is known in metres."""
+        if self.q.get("head"): return float(self.q["head"][2])
+        if self.face: return .72*self.face[3]
+        j = self.joints; eyes = [j[k] for k in ("left_eye_joint", "right_eye_joint", "head_joint") if k in j]; return float(np.hypot(*(np.mean(eyes, 0)-j["neck_1_joint"])))*.62 if eyes and "neck_1_joint" in j else 0.
 
     def stands(self, d):
         """How far along each ray it stands."""
@@ -315,7 +342,35 @@ class Place:
             if on is None or on in ("floor",): continue
             if on not in self.things: raise Problem(f"set.{name}.on", "Choose floor, "+", ".join(k for k in self.things if k != name)+", or give `away` in metres")
             t.away = max(.1, self.things[on].away-float(t.q.get("ahead", .06))); t.scale = t.away/self.lens.f; d = self.lens.rays(*t.foot); t.at = np.array([d[0]*t.away/d[1], t.away, max(0., self.lens.eye+d[2]*t.away/d[1])])
-        self.order = sorted(self.things.values(), key=lambda t: t.away)
+        self.order = sorted(self.things.values(), key=lambda t: t.away); self.kept = {}
+        for t in self.order:
+            if (keep := self.held(t)) is not None and (keep[t.mask > .5] < .98).any(): self.kept[t.name] = keep
+
+    def flow(self):
+        """Where light runs, and how far along: three numbers a pixel for the GPU, or None in a picture without."""
+        q = self.reading.get("flow")
+        if not q: return None
+        W = streaks(self.rgb); y, x = np.mgrid[:self.h, :self.w]
+        for t in self.things.values():                                          # a face has highlights, not streaks
+            if (head := t.head()) is not None: W = W*smooth(np.hypot(x-head[0][0], y-head[0][1])/max(head[1], 1), .95, 1.5)
+        for p in q.get("without", []): W = W*(1-blur(polygon((self.w, self.h), p).astype(float), .004*self.w))
+        if q.get("only"): W = W*blur(np.max([polygon((self.w, self.h), p) for p in q["only"]], 0).astype(float), .004*self.w)
+        at = q.get("from") or self.source(); turn = along(W, at)*2*np.pi/(.17*max(self.h, self.w)*float(q.get("long", 1))); return np.dstack((W, .5+.5*np.sin(turn), .5+.5*np.cos(turn)))
+
+    def held(self, t):
+        """How much of what was cut out with a person is theirs, in a picture where light streams round them. What lies far
+        from the body, such as a ribbon or the ground, fades back into the place, and so does a hem that streams away."""
+        if not self.reading.get("flow") or "outline" in t.q or t.head() is None or "neck_1_joint" not in t.joints: return None
+        c, r = t.head(); j = t.joints; y, x = np.mgrid[:self.h, :self.w]+.5; hip = j.get("root", j["neck_1_joint"]+[0, 4*r]); feet = any("foot_joint" in k for k in j); low = t.box[1]; far = np.full((self.h, self.w), 1e9)
+        lines = [(c, j["neck_1_joint"], 1.), (j["neck_1_joint"], hip, 1.), (hip, np.array([hip[0], max(low, hip[1]+1)]), 1.8)]+[(j[a], j[b], 1.) for side in ("left_", "right_") for a, b in (("shoulder_1_joint", "forearm_joint"), ("forearm_joint", "hand_joint"), ("upLeg_joint", "leg_joint"), ("leg_joint", "foot_joint")) for a, b in ((side+a, side+b),) if a in j and b in j]
+        for a, b, wide in lines: v = b-a; u = np.clip(((x-a[0])*v[0]+(y-a[1])*v[1])/max(v @ v, 1e-6), 0, 1); far = np.minimum(far, np.hypot(x-a[0]-u*v[0], y-a[1]-u*v[1])/(1+(wide-1)*u))
+        keep = 1-smooth(far, 1.6*r, 3.2*r); return keep if feet or t.cut else keep*(1-smooth(y, max(low-2.4*r, hip[1]+.6*r if "root" in j else j["neck_1_joint"][1]+5*r), max(low-.2*r, 0))) if low > hip[1]+2*r else keep
+
+    def source(self):
+        """Where light starts: the chest of whoever is in the picture, or its middle."""
+        t = next((t for t in sorted(self.things.values(), key=lambda t: -(t.mask > .5).sum()) if t.head() is not None), None)
+        if t is None: return [self.w/2, self.h/2]
+        c, r = t.head(); neck = t.joints.get("neck_1_joint"); return [float(v) for v in (neck+[0, 1.2*r] if neck is not None else c+[0, 2.4*r])]
 
     # ---- layers ----------------------------------------------------------------------------------------
     def build(self):
@@ -323,14 +378,15 @@ class Place:
         h, w = self.h, self.w; k = float(np.clip(np.floor(FINE/max(h, w)*2)/2, 1, 4)); pad = max(3, round(.007*max(h, w))); m = round(WIDEN*min(h, w)); covered = np.zeros((h, w)); meta, arrays = {"layers": []}, {}
         halo = {t.name: float(t.q.get("halo", 0)) for t in self.order}; masks = {}
         for t in self.order:                                                   # what the frame cuts off goes on past it
-            masks[t.name] = onward(t.mask, m); covered = np.maximum(covered, distance_transform_edt(t.mask <= .08) <= pad+halo[t.name])
+            masks[t.name] = onward(t.mask, m); own = distance_transform_edt(t.mask <= .08) <= pad+halo[t.name]; own = own & (self.kept[t.name] > .97) if t.name in self.kept else own; covered = np.maximum(covered, own)
+            if t.name in self.kept: masks[t.name] = masks[t.name]*np.pad(self.kept[t.name], m, "edge")
         def glow(a, A, I, B, reach):
             """The light round a thing has its own color, so only what its color explains is its glow. The rest was the room's."""
             own = np.where(a > .5, 1., 0)*(I.max(2) > .12); C = np.dstack([blur(I[..., k]*own, .6*reach) for k in range(3)])/np.maximum(blur(own, .6*reach), 1e-4)[..., None]; C *= (.85/np.maximum(C.max(2), 1e-3))[..., None]
             need = ((I-B)*(C-B)).sum(2)/np.maximum(((C-B)**2).sum(2), 1e-3); need = np.clip(blur(need, .7), 0, 1)*(1-smooth(distance_transform_edt(a < .5), .35*reach, 1.2*reach)); return np.maximum(A, need), C
         # Beyond the frame the picture goes on, and behind each thing too.
         wide = np.zeros((h+2*m, w+2*m, 3)); wide[m:-m, m:-m] = self.rgb; hole = np.ones(wide.shape[:2], bool); hole[m:-m, m:-m] = covered > 0; back = fill(wide, hole, ~hole); behind = back; frame = np.zeros(hole.shape, bool); frame[m:-m, m:-m] = True; edge = blur(hole.astype(float), 1.5)[..., None]; back = np.where(hole[..., None], back, wide*(1-edge)+back*edge)
-        kb = min(k, 7000/max(wide.shape[:2])); self.save("room", finer(back, kb), None); step = max(w, h)/220; x, y, f = grid(-m, w+m, -m, h+m, step); d = self.lens.rays(x, y); s = self.room.reach(d); p = self.lens.at+d*s[..., None]
+        kb = min(k, 7000/max(wide.shape[:2])); self.save("room", finer(back, kb), None); run = self.flow(); wider = None if run is None else np.pad(run, ((m, m), (m, m), (0, 0)), "edge"); run is not None and self.along("room", np.dstack((wider[..., 0]*blur((~hole).astype(float), 3)*~hole, wider[..., 1:]))); step = max(w, h)/220; x, y, f = grid(-m, w+m, -m, h+m, step); d = self.lens.rays(x, y); s = self.room.reach(d); p = self.lens.at+d*s[..., None]
         arrays.update({"room.p": p.reshape(-1, 3), "room.uv": np.stack(((x+m)/(w+2*m), (y+m)/(h+2*m)), 2).reshape(-1, 2), "room.f": f.reshape(-1)}); waves = []
         if (water := self.reading.get("water")):
             in_ = np.zeros((h+2*m, w+2*m), bool)
@@ -350,7 +406,8 @@ class Place:
             if (near[part] > .3).any() and own.any():                          # go on a little under whatever stands in front
                 reach = max(4, .05*(y1-y0)); under = (near[part] > .12) & (distance_transform_edt(~own[part]) < reach); F = fill(F, under, own[part], 700); shown = np.maximum(shown, np.where(under, 1-smooth(distance_transform_edt(~own[part]), reach*.6, reach), 0))
             low = .05 if halo[t.name] else .35; F = np.where(shown[..., None] > low, F, bleed(np.dstack((eight(F), eight(np.where(shown > low, shown, 0)))))[..., :3]/255)
-            kt = min(float(np.clip(FINE/max(h, w), 1, 4)), 7000/max(A.shape)); big = finer(F, kt); al = np.asarray(Image.fromarray(shown.astype("f4")).resize(big.shape[1::-1], Image.BICUBIC)).clip(0, 1); al = al if halo[t.name] else smooth(al, .08, .92); self.save(t.name, big, al)
+            kt = min(float(np.clip(FINE/max(h, w), 1, 4)), 7000/max(A.shape)); big = finer(F, kt); al = np.asarray(Image.fromarray(shown.astype("f4")).resize(big.shape[1::-1], Image.BICUBIC)).clip(0, 1); al = al if halo[t.name] or card(t.q) else smooth(blur(al, .95*kt), .24, .8); self.save          # a line, not the stairs of its pixels
+            self.save(t.name, big, al); run is not None and self.along(t.name, np.dstack((wider[part][..., 0]*own[part], wider[part][..., 1:])))
             D = t.relief(); ry0, _, rx0, _ = t.crop(12); step = max(2., max(y1-y0, x1-x0)/330); x, y, f = grid(x0, x1, y0, y1, step); keep = np.asarray(Image.fromarray(shown.astype("f4")).resize(f.shape[1::-1], Image.BOX)); f = f[keep > .004]
             def lift(x, y, extra=0.):
                 d = self.lens.rays(x, y); s = np.minimum(t.stands(d), self.room.reach(d)*.9985); return self.lens.at+d*(s-(map_coordinates(D, (np.ravel(y)-ry0-.5, np.ravel(x)-rx0-.5), order=1, mode="nearest").reshape(np.shape(x))+extra)/np.linalg.norm(d, axis=-1))[..., None]
@@ -361,9 +418,11 @@ class Place:
                     for word, shut in (("half", .5), ("shut", 1.)): out, area = lid(cell, (rim-[ex0, ey0])*ke, shut, outer); see = blur(binary_dilation(area, iterations=max(1, round(.17*wide_*ke))).astype(float), .04*wide_*ke); rim_ = np.minimum.reduce(np.broadcast_arrays(*(np.minimum(i, n_-1-i)/(.05*n_) for i, n_ in ((np.arange(see.shape[0])[:, None], see.shape[0]), (np.arange(see.shape[1])[None], see.shape[1]))))); self.save(f"{name}.{word}", out, see*np.clip(rim_, 0, 1))
                     x, y, f = grid(ex0, ex1, ey0, ey1, max(1., wide_/16)); arrays.update({f"{name}.p": lift(x, y, .002*t.away).reshape(-1, 3), f"{name}.uv": np.stack(((x-ex0)/(ex1-ex0), (y-ey0)/(ey1-ey0)), 2).reshape(-1, 2), f"{name}.f": f.reshape(-1)}); meta["layers"].append(layer := dict(name=name, part=t.name, eye=True, veil=True)); self.wave(name, t.waves(x.ravel(), y.ravel()), arrays, layer)
             near = np.maximum(near, a)
-        np.savez(self.here/"built.npz", **{n: a.astype("u4" if n.endswith(".f") else a.dtype if n.endswith(".w") else "f4") for n, a in arrays.items()}); meta["margin"] = m; meta["from"] = stamp(self.reading); (self.here/"built.json").write_text(json.dumps(meta)); return self
+        np.savez(self.here/"built.npz", **{n: a.astype("u4" if n.endswith(".f") else a.dtype if n.endswith(".w") else "f4") for n, a in arrays.items()}); meta["margin"] = m; meta["flow"] = sorted(getattr(self, "runs", ())); meta["from"] = stamp(self.reading); (self.here/"built.json").write_text(json.dumps(meta)); return self
 
     def save(self, name, rgb, alpha): a = eight(rgb); Image.fromarray(a if alpha is None else np.dstack((a, eight(alpha)))).save(self.here/f"layer-{name}.png", compress_level=1)
+
+    def along(self, name, a): self.runs = getattr(self, "runs", set()) | {name}; Image.fromarray(eight(np.dstack((a, np.ones(a.shape[:2]))))).save(self.here/f"layer-{name}.flow.png", compress_level=1)
 
     def wave(self, name, waves, arrays, layer):
         rows, layer["waves"], at = [], [], 0
@@ -378,13 +437,15 @@ class Place:
         with np.load(self.here/"built.npz") as file: data = {k: file[k] for k in file.files}
         def paint(name, veil):
             with Image.open(self.here/f"layer-{name}.png") as im: a = np.asarray(im.convert("RGBA"))
-            return Paint([a, None, None, None], [1, 1, 1, 1, .5, 0, 0, 1, 0, 0, 0, 2 if veil else 0, 0, 0, 0, 0])
+            if name not in meta.get("flow", ()): return Paint([a, None, None, None], [1, 1, 1, 1, .5, 0, 0, 1, 0, 0, 0, 2 if veil else 0, 0, 0, 0, 0])
+            with Image.open(self.here/f"layer-{name}.flow.png") as im: run = np.asarray(im.convert("RGBA"))
+            q = self.reading["flow"]; return Paint([a, run, None, None], [1, 1, 1, 1, .5, 0, 0, 1, 0, 0, 0, 2 if veil else 0, float(q.get("strength", 1)), .022*max(self.h, self.w), float(q.get("speed", 1)), 0])
         for q in self.layers:
             n = q["name"]; p, uv, f = data[n+".p"], data[n+".uv"], data[n+".f"]; q["looks"] = data.get(n+".w"); wrap = np.column_stack((uv, np.full(len(p), 0xffffffff, "u4").view("f4"))).astype("f4"); face = np.tile(np.array([0, -1, 0], "f4"), (len(p), 1)); self.triangles += len(f)//3
             for a in (p, wrap, f, face): a.setflags(write=False)
             for word in ("half", "shut") if q.get("eye") else ("",): self.solids[n, word] = Solid(p, face, wrap, f, paint(f"{n}.{word}" if word else n, q.get("veil")))
             if q.get("eye"): self.solids[n, "open"] = Solid(p, face, wrap, f, Paint([np.zeros((4, 4, 4), "u1"), None, None, None], [1, 1, 1, 1, .5, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0]))
-        self.moving = any(q["waves"] or q.get("eye") for q in self.layers); return self
+        self.moving = bool(meta.get("flow")) or any(q["waves"] or q.get("eye") for q in self.layers); return self
 
     def parts(self, only=None, without=()):
         only = [only] if isinstance(only, str) else only
@@ -436,17 +497,32 @@ class Place:
         if t is None: d = self.lens.rays(self.w/2, self.h*.55); return None, self.lens.at+d*min(float(self.room.reach(d)), self.room.far*.4)
         j = self.joints(); mid = j[t.name+".middle"]; return t.name, mid*.45+j[t.name+".head"]*.55 if t.name+".head" in j else mid
 
-    def path(self, move="push", ratio=16/9, look=None, strength=1., at=None):
-        """Eye, target and field of view of a camera that goes through the picture. The view is as wide as the picture allows."""
-        name, P = self.subject(look); E = self.lens.at; away = float(P[1]); own = self.w/self.h; axis = self.lens.rays(self.w/2, self.h/2); T0 = E+axis*(away/axis[1]); tight = np.clip(abs(np.log(ratio/own))/.7, 0, 1); T = T0+(P-T0)*(.45+.55*tight); rim = self.rim(); u = np.linspace(0, 1, 7); g = strength
+    def path(self, move="push", ratio=16/9, look=None, strength=1., at=None, close=0.):
+        """Eye, target and field of view of a camera that goes through the picture. The view is as wide as the picture allows, and
+        `close`, from 0 to 1, draws it in on whoever it looks at."""
+        name, P = self.subject(look); E = self.lens.at; away = float(P[1]); own = self.w/self.h; back = float(self.room.reach(self.lens.rays(self.w/2, min(self.lens.h*.45, self.h*.5)))*1.); axis = self.lens.rays(self.w/2, self.h/2); T0 = E+axis*(away/axis[1]); tight = np.clip(abs(np.log(ratio/own))/.7, 0, 1); T = T0+(P-T0)*max(.45+.55*tight, min(1., close*2)); rim = self.rim(); u = np.linspace(0, 1, 7); g = strength
         near = min([t.away for t in self.things.values()]+[away]); step = min(away, near*1.6)
         ways = {"push": lambda s: (E+(P-E)*[.34, .34, .22]*s*g, T+(P-T)*.6*s), "pull": lambda s: (E+(P-E)*[.34, .34, .22]*(1-s)*g, T+(P-T)*.6*(1-s)), "drift": lambda s: (E+[(s-.5)*.24*step*g, .06*away*s, 0], T), "orbit": lambda s: (P+(lambda a, q: np.array([np.cos(a)*q[0]-np.sin(a)*q[1], np.sin(a)*q[0]+np.cos(a)*q[1], q[2]]))(np.radians((s-.5)*20*g), (E-P)*[.94, .94, 1]), T+(P-T)*.5),
-                "rise": lambda s: (E+[0, .05*away*s, (s-.55)*min(.22*step, .45*E[2])*g], T), "into": lambda s: (E+(P-E)*[.62, .62, .8]*s*g, T+(P-T)*s), "still": lambda s: (E+0*P, T0+(P-T0)*tight)}
+                "rise": lambda s: (E+[0, .05*away*s, (s-.55)*min(.22*step, .45*E[2])*g], T), "into": lambda s: (E+(P-E)*[.62, .62, .8]*s*g, T+(P-T)*s), "still": lambda s: (E+0*P, T0+(P-T0)*max(tight, min(1., close*2)))}
         if move not in ways: raise ValueError("Choose a camera move from "+", ".join(ways))
-        keys = [ways[move](s) for s in u]; most = min(self.room_for(e, t, ratio, rim) for e, t in keys)
-        if move in ("push", "pull", "into"): most = max(most, .05)
-        fov = np.degrees(2*np.arctan(min(most*.985, np.tan(np.radians(self.lens.fov/2))*max(1., own/ratio)))); return keys if at is None else [ways[move](s) for s in at], float(np.clip(fov, 4, 120)), name
-
+        if move in ("drift", "orbit", "rise"):                                     # no further than what stood behind can bear to be seen
+            g = 1.; side = max(float(np.hypot(*(ways[move](s)[0]-E)[[0, 2]])) for s in (0, 1)); g = strength*min(1., .05*self.w/max(self.lens.f*side*(1/away-1/max(back, away*1.05)), 1e-6))
+        head = self.things[name].head() if name else None; crown = None
+        if head is not None: d = self.lens.rays(head[0][0], max(head[0][1]-1.5*head[1], 0)); crown = E+d*(away/d[1]); d = self.lens.rays(*head[0]); eyes = E+d*(away/d[1])
+        widest = np.tan(np.radians(self.lens.fov/2))*max(1., own/ratio)
+        def seen(s):
+            """One moment of it: eye, target and half the height of the view. Whoever it looks at keeps their head in the frame."""
+            e, aim = ways[move](s); t = aim; high = widest
+            for _ in range(5):
+                high = min(self.room_for(e, t, ratio, rim)*.985, widest)*(1-.6*close); high = max(high, .05) if move in ("push", "pull", "into") else high
+                if crown is None: break
+                t = aim
+                f = t-e; long = np.linalg.norm(f); f = f/long; r = np.cross(f, (0, 0, 1)); r /= np.linalg.norm(r); up = np.cross(r, f); v = crown-e; lift = (.02*np.logaddexp(0, ((v @ up)/max(v @ f, 1e-3)-.9*high)/.02)-.0139)*long; most = max((eyes-t) @ up, 1e-4); t = t+up*most*(1-np.exp(-max(lift, 0)/most))          # a close-up looks at the eyes and no higher
+            return e, t, high
+        keys = [seen(s) for s in (u if at is None else at)]; wide = np.array([k[2] for k in keys])
+        # The view only narrows or widens one way, so a zoom never breathes in and out.
+        first = min(wide[0], wide[:max(1, len(wide)//3)].min()); last = min(wide[-1], wide[-max(1, len(wide)//3):].min()); q = np.linspace(0, 1, len(wide)) if at is None else np.asarray(at, float); line = first+(last-first)*q; line = line*min(1., float((wide/line).min()))
+        return [k[:2] for k in keys], np.clip(np.degrees(2*np.arctan(line)), 4, 120), name
 
 MOVES = ("push", "pull", "drift", "orbit", "rise", "into", "still")
 

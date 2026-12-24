@@ -11,10 +11,10 @@ sudo apt install libegl1 libgl1-mesa-dri          # Debian, Ubuntu
 sudo dnf install mesa-libEGL mesa-dri-drivers      # Fedora
 ```
 
-Download the [Linux engine](https://github.com/embwl0x/ashen-engine/releases/download/studio-places-1.1/Ashen-Linux-Engine.tar.gz), 4 MB, or clone the full repository for the original Bridge flight:
+Download the [Linux engine](https://github.com/embwl0x/ashen-engine/releases/download/studio-figures/Ashen-Linux-Engine.tar.gz), 7 MB, or clone the full repository for the original Bridge flight:
 
 ```sh
-curl -fL https://github.com/embwl0x/ashen-engine/releases/download/studio-places-1.1/Ashen-Linux-Engine.tar.gz | tar xz
+curl -fL https://github.com/embwl0x/ashen-engine/releases/download/studio-figures/Ashen-Linux-Engine.tar.gz | tar xz
 cd ashen-engine
 ./run.sh setup
 ./run.sh agent preview start --quality film

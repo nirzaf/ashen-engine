@@ -178,7 +178,7 @@ class Mover:
             elif name != "idle": asked.append((name, a, b))
         key = json.dumps([walks, faces]), heading; path = self.paths.get(key) or self.paths.setdefault(key, Path(self, walks, faces, heading)); face = float(path.face(t)); go = 0.
         if self.walkers: path.lay(t); go, = path.read(t, path.go)
-        for k, v in self.stance.get("turns", {}).items(): turn[k] = rotate(*v).astype(float)
+        for k, v in self.stance.get("turns", {}).items(): turn[k] = v if np.ndim(v) == 2 else rotate(*v).astype(float)
         shift = np.asarray(self.stance.get("shift", (0, 0, 0)))*(1-go); hips = spin(self.ahead*self.stance.get("list", 0)*(1-go))
         if life:
             for k, m in self.f.alive(t, life).items(): add(turn, k, m)

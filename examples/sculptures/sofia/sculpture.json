@@ -1,0 +1,90 @@
+{
+ "measures": {
+  "jaw": 0.95,
+  "cheeks": 1.1,
+  "full": 0.2,
+  "nose": 0.95,
+  "lips": 1.3,
+  "build": 1.0,
+  "waist": 0.92,
+  "hips": 1.03,
+  "shoulders": 0.89,
+  "bust": 1.08
+ },
+ "proportions": {
+  "legs": 1.03
+ },
+ "shift": {
+  "nose top": [
+   0,
+   -0.12,
+   0
+  ]
+ },
+ "parts": {
+  "skin": {
+   "from": "body",
+   "look": "skin",
+   "color": "#c4906c"
+  },
+  "eyes": {
+   "eye": [
+    3.12,
+    -7.0,
+    156.8
+   ],
+   "iris": 0.66,
+   "color": "#4d3420",
+   "mirror": true
+  },
+  "hair": {
+   "grow": "hair",
+   "on": "skin",
+   "color": "#2a1a12",
+   "length": 42,
+   "part": -2.0,
+   "sweep": 0.75,
+   "wave": 1.9,
+   "volume": 1.4
+  },
+  "brows": {
+   "grow": "brows",
+   "on": "skin",
+   "color": "#2a1a12",
+   "volume": 0.85
+  },
+  "lashes": {
+   "grow": "lashes",
+   "on": "skin",
+   "color": "#3a281e"
+  },
+  "shirt": {
+   "from": "shirt",
+   "look": "cloth",
+   "color": "#a34a3c",
+   "worn": [
+    "skin",
+    "jeans"
+   ],
+   "slack": 1.04,
+   "gap": 0.32
+  },
+  "jeans": {
+   "from": "jeans",
+   "look": "cloth",
+   "color": "#465468",
+   "worn": [
+    "skin",
+    "shoes"
+   ],
+   "slack": 1.045,
+   "stiff": 2.0,
+   "gap": 0.3
+  },
+  "shoes": {
+   "from": "shoes",
+   "look": "leather",
+   "color": "#e4e0d8"
+  }
+ }
+}

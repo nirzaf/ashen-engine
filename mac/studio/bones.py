@@ -248,9 +248,10 @@ class Binding:
         s = self.s; W = self.weights(p) if W is None else W
         if whole is not None:
             n = whole.max()+1; size = np.maximum(np.bincount(whole, minlength=n), 1); mean = np.stack([np.bincount(whole, W[:, b], n) for b in range(W.shape[1])], 1)/size[:, None]; stiff = ~self.jointed(p, whole, n, mean); some = stiff[whole]; W = W.copy(); W[some] = mean[whole[some]]
+        if W.shape[1] < 4: W = np.pad(W, ((0, 0), (0, 4-W.shape[1])))
         top = np.argpartition(-W, 3, axis=1)[:, :4]; w = np.take_along_axis(W, top, 1); w = w-np.partition(W, -5, axis=1)[:, -5:-4] if W.shape[1] > 4 else w; w[w < .002] = 0;   # what the fifth has is taken off the four, so none ever drops out at once
         w /= np.maximum(w.sum(1, keepdims=True), 1e-6)
-        out = np.zeros(len(p), BIND); out["bone"] = top; out["weight"] = np.round(w*65535); A, B = self.ends(); c = np.zeros((len(p), 3), "f4")
+        A, B = self.ends(); top = np.minimum(top, len(A)-1); out = np.zeros(len(p), BIND); out["bone"] = top; out["weight"] = np.round(w*65535); c = np.zeros((len(p), 3), "f4")
         for k in range(4):                                               # the middle of the limb beside each point
             a, v = A[top[:, k]], (B-A)[top[:, k]]; u = np.clip(((p-a)*v).sum(1)/np.maximum((v*v).sum(1), 1e-9), 0, 1)[:, None]; c += w[:, k:k+1]*(a+u*v)
         out["middle"] = c if middle is None else np.where(np.isfinite(middle), middle, c); out["loose"] = loose; return out

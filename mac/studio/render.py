@@ -182,12 +182,14 @@ def render(shot, action, args, revision, *, renderer_type=Renderer, writer=strea
     count = max(1, round(duration*fps))
     frames = {"board":6, "preview":1, "render":count}[action]
     options = dict(args)
-    if getattr(shot,"has_focus",False):
-        options.setdefault("aperture",6)
     if getattr(shot,"places",None) and args.get("quality","film")=="film":
         options.setdefault("subframes",48)            # soft edges of a cut-out add up from many samples
+    if getattr(shot,"soft",False):
+        options.setdefault("subframes",32 if options.get("quality","film") == "film" else 12)      # a soft edge is many sharp ones
+    elif getattr(shot,"has_focus",False):
+        options.setdefault("aperture",6)
     plan, settings = resolve_settings(options,action,size,w,h,frames,fps)
-    if getattr(shot,"has_focus",False) and options["aperture"] and "focus" not in args and "subframes" in plan:
+    if getattr(shot,"has_focus",False) and (getattr(shot,"soft",False) or options["aperture"]) and "focus" not in args and "subframes" in plan:
         plan["focus"] = "scene"
     if shot.data.get("cuts"):
         plan["cuts"] = shot.data["cuts"]

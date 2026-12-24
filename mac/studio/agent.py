@@ -14,6 +14,7 @@ import traceback
 
 from PIL import Image
 from frame_rates import STUDIO_FPS
+from .ask import ask, method, methods, missing, shot
 from .audio import soundtrack
 from . import film as films, sound
 from .direct import Script
@@ -40,7 +41,8 @@ FPS = {"fps": {"type":"integer", "enum":list(STUDIO_FPS), "default":60,
                "description":"Output frames per second. Sets shutter timing on boards and previews. 120 samples motion twice as often as 60 at the same duration."}}
 ACTIONS = {
     "capabilities": ("Check the local rendering device and supported settings.", {}),
-    "guide": ("Get a compact authoring guide and a minimal editable scene.", {}),
+    "guide": ("Get a compact authoring guide and a minimal editable scene, or an answer to a question with ask.",
+              {"ask":{"type":"string","maxLength":400,"description":"What you want to know, in plain words, such as: how do I make letters glow. A name such as s.text gives every argument."}}),
     "schema": ("Read full scene JSON Schema and animation target names.", {}),
     "read": ("Read a scene or revision as JSON.", {}),
     "validate": ("Check structure, camera paths, material references and geometry budget.", {}),
@@ -55,7 +57,7 @@ ACTIONS = {
                 "impacts":{"type":"boolean","description":"Score landings and bounces of dropped props."},
                 "reuse":{"type":"boolean","default":True,"description":"Reuse static geometry and shadows across camera samples."},
                 "footsteps":{"type":"boolean","description":"Add sound at each character's foot contacts. Optional with music."}}),
-    "bring": ("Bring in a 3D model (.glb, .gltf, .fbx, .obj, .stl or .ply) with its pictures, bones and clips, or turn a picture into a place a camera flies through with everyone in it alive, or a picture of one figure on a plain backdrop into a figure that walks and waves. Pass the file, then run the `next` it answers with until ready is true. Every answer has the same fields.",
+    "bring": ("Bring in a 3D model (.glb, .gltf, .fbx, .obj, .stl or .ply) with its pictures, bones and clips, or turn a picture into a place a camera flies through with everyone in it alive, or a picture of one figure on a plain backdrop into a figure that walks and waves. Pictures of one person from several sides become a figure that matches them all: on the command line pass their folder. Pass the file, then run the `next` it answers with until ready is true. Every answer has the same fields.",
               {"picture":{"type":"string","description":"Path of a PNG, JPEG or WebP, or the name of a figure or place already brought in."},
                "model":{"type":"string","description":"Path of a .glb, .gltf, .fbx, .obj, .stl or .ply file, or the name of a model already brought in."},
                "set":{"type":"object","description":"For a picture: parts to correct, such as {\"right_arm\": [[x,y],[x,y],[x,y]]} in pixels, null removes a part. For a model: {\"turn\": [90,0,0]}, {\"materials\": {\"Body\": {\"base\": \"skin.png\", \"roughness\": 0.4}}} or {\"keep_origin\": true}."},
@@ -64,11 +66,11 @@ ACTIONS = {
     "sculpt": ("Sculpt anything, from a shoe to a dragon to a person. Pass a name, then follow `do` and `next` until ready is true. Every answer has the same fields.",
                {"sculpture":{"type":"string","description":"A name for it, such as dragon. The same name takes it further."},
                 "set":{"type":"object","description":"Parts to add or change, each an object of settings and named strokes, such as {\"body\": {\"color\": \"#7a8f5a\", \"tail\": {\"add\": \"limb\", \"path\": [[0,8,12,4],[0,30,8,1]]}}}. Centimetres. null removes."},
-                "start":{"type":"string","description":"person, blank, or a finished sculpture to copy, such as traveler, a dressed person."}, "near":{"anyOf":[{"type":"string"},array(number(-1e5,1e5),4,4)],"description":"Look closer: a part, face, or [x, y, z, width] in centimetres."},
+                "start":{"type":"string","description":"person, blank, or a finished sculpture to copy: man, amara, mei, sofia, marcus and rafael are dressed people, and traveler wears a jacket and boots."}, "near":{"anyOf":[{"type":"string"},array(number(-1e5,1e5),4,4)],"description":"Look closer: a part, face, or [x, y, z, width] in centimetres."},
                 "move":{**OBJECT["do"],"description":"See it do a move, such as walk or wave. `can` in the answer lists what it can do."}}),
-    "film": ("Make a whole film from a list of shots. Pass a name, then follow `do` and `next` until ready is true. It draws a small version, watches it, says what a person would notice, and draws the full size when asked. Only what changed is drawn again.",
-             {"film":{"type":"string","description":"A name for it, such as harbor. The same name takes it further. It lives in takes/films/NAME. A folder with a film.json works too."},
-              "set":{"type":"object","description":"What to change in film.json, such as {\"shots\": [{\"name\": \"open\", \"scene\": \"halo\", \"seconds\": 3}], \"sound\": {\"soundtrack\": \"cinematic\"}}. A list replaces the list, null removes. `agent describe filmed` lists all."},
+    "film": ("Make a whole film from a folder of pictures or from a list of shots. Pass the folder of pictures, or a name, then follow `do` and `next` until ready is true. It draws a small version, watches it, says what a person would notice, and draws the full size when asked. Only what changed is drawn again.",
+             {"film":{"type":"string","description":"A name for it, such as harbor. The same name takes it further. It lives in takes/films/NAME. On the command line also a folder of pictures, which become a film with every picture alive, or a folder with a film.json."},
+              "set":{"type":"object","description":"What to change in film.json, such as {\"shots\": [{\"name\": \"open\", \"scene\": \"halo\", \"seconds\": 3}], \"sound\": {\"soundtrack\": \"cinematic\"}}. Change one shot by its name: {\"shots\": {\"open\": {\"seconds\": 4}}}. A list replaces the list, null removes. `agent describe filmed` lists all."},
               "final":{"type":"boolean","description":"Draw the full size, add the sound and make a smaller copy for a phone."},
               "near":{"anyOf":[{"type":"string"},number(0,36000)],"description":"Look closer: a shot by name, or a second of the film."},
               "wait":{**number(0,3600),"description":"Seconds to wait for it before answering. It goes on drawing either way."},
@@ -91,7 +93,7 @@ GUIDE = {
     "shapes": "Unit radius sphere/ring, unit box/cylinder based at Z=0, terrain, city, sparks, person, mug, carrier, key, bottle, pool, spray, reeds, smoke, dust. Shape model draws a model file brought in with bring. Shape place draws a picture turned into a place. Shape text stands solid letters in any font, shape picture shows a PNG or JPEG as a print or a screen. Use agent describe object text and object picture.",
     "model": "To use a model made elsewhere run bring with its .glb, .gltf, .fbx, .obj, .stl or .ply file. It finds the pictures and answers with the clips it can play. In a scene use shape model with model and clip. See MODELS.md.",
     "picture": "To bring a drawing or photo to life use bring with its path, look at the sheet, then follow next until ready is true. A whole scene becomes a place to fly through, try bring citadel. One figure on a plain backdrop becomes a figure that walks, try bring fox. In a scene use shape place, or shape figure with do. See PICTURES.md.",
-    "sculpture": "To make a person, a creature or any object from scratch use sculpt with a name, and start person for a human, or start traveler for one in a jacket and boots. Look at the sheet, send set until it looks right. To make it look like a picture send set {\"match\": {\"face\": {\"picture\": \"face.jpg\"}}}, or body with a picture of the whole figure, and follow do. Try sculpt dragon. In a scene use shape sculpture. See SCULPTING.md.",
+    "sculpture": "To make a person, a creature or any object from scratch use sculpt with a name, and start person for a woman, start man for a man, or start traveler for one in a jacket and boots. Look at the sheet, send set until it looks right. To make it look like a picture send set {\"match\": {\"face\": {\"picture\": \"face.jpg\"}}}, or body with a picture of the whole figure, and follow do. Try sculpt dragon. In a scene use shape sculpture. See SCULPTING.md.",
     "grasp": "Try pickup. Animate the prop and set person.grasp with prop, start, end and left or right handle coordinates. Inspect framing.hero.grasps during the hold for held and error_m.",
     "person": "Try arrival for a walk, turn, sit and stand. Validate routes for duration and end pose. Render with footsteps=true for contact sounds. Inspect person for gait, soles and fingertips. Try left_fingers and left_palm, frame hero.left_hand. Use agent describe person for ranges. See CHARACTERS.md.",
     "example": {"tool":"ashen_preview","arguments":{"scene":"halo","quality":"cinema","at":1.5}},
@@ -190,7 +192,9 @@ def merge(data, patch):
 
 
 def inputs(action, script=False, local=False, *, backend=None):
-    if action in ("guide", "schema", "capabilities"):
+    if action == "guide":
+        return record(ACTIONS[action][1])
+    if action in ("schema", "capabilities"):
         return record({})
     standalone = action in ("score","sound","bring","sculpt","film","watch")
     fields = {**({} if script or standalone else SOURCE), **ACTIONS[action][1]}
@@ -249,6 +253,12 @@ def run(action, params, script=None, *, local=False, film=None, backend=None, wa
     if action == "bring":
         if backend: raise Problem("action", "Bring pictures and models in on a Mac. This backend does not draw them yet")
         what = params.get("model") or params.get("picture")
+        if what and Path(what).expanduser().is_dir():
+            from . import sides
+            if params.get("kind") == "person" or not (Path(what).expanduser()/"film.json").is_file() and sides.given(Path(what).expanduser()):
+                from .figures import advance
+                return advance(what, params.get("set"), None, params.get("height"), way)
+            if way == "cli": return films.advance(what if "/" in what else "./"+what, way=way)
         if not what: raise Problem("picture", "Pass a picture, a model file such as robot.glb, or the name of one that is here")
         from . import models
         if (kind := re.search(r"\.(usd[acz]?|blend|dae|abc|3ds|3mf|step|stp|max|m[ab]|c4d)$", what, re.I)):
@@ -270,6 +280,8 @@ def run(action, params, script=None, *, local=False, film=None, backend=None, wa
     if action == "capabilities":
         caps = backend.capabilities() if backend else feature_report()
         return dict(caps, sound=sound.capabilities())
+    if action == "guide" and params.get("ask"):
+        return direct_request(["describe",params["ask"]], backend=backend)
     if action == "guide":
         guide = backend.guide(GUIDE) if backend else GUIDE
         return {**guide, "scene": load("start")}
@@ -320,7 +332,11 @@ def run(action, params, script=None, *, local=False, film=None, backend=None, wa
         if action in ("frame", "edit"):
             return {**info, "revision": rev, "file": str(STORE/(rev+".json"))}
     draw = backend.render if backend else render
-    return draw(shot, action, args, rev)
+    out = draw(shot, action, args, rev)
+    if action == "render" and way == "cli" and out.get("file") and not backend:
+        out["next"] = f"./run.sh agent watch {out['file']}"
+        out["several shots"] = "./run.sh agent film NAME joins them, adds sound and titles, and checks the whole"
+    return out
 
 
 def failure(exc):
@@ -329,6 +345,9 @@ def failure(exc):
         if frame.filename.endswith(".py") and Path(frame.filename).parent != Path(__file__).parent:
             if frame.name == "build" or frame.name == "<module>":
                 result["line"] = frame.lineno
+                used = re.search(r"\bs\.(\w+)\(",frame.line or "")
+                if used and used[1] in methods() and isinstance(exc,(TypeError,ValueError)):
+                    result["use"] = {k:v for k,v in method(used[1]).items() if k in ("call","example")}
                 break
     return result
 
@@ -395,9 +414,16 @@ def direct_request(argv, *, backend=None):
         if len(argv) == 1:
             return {"actions": {name: entry[0] for name,entry in ACTIONS.items()},
                     "sections":list(SECTIONS),"examples":list(BUILTINS),
+                    "python shot":"describe s lists all a shot can use, describe s.text one of them","ask":"describe \"how do I make letters glow\" answers a question in plain words",
                     "example": {"action":"preview", "scene":"start"}}
+        if argv[1] in ("s","s.*","python"):
+            return shot()
+        if re.fullmatch(r"s\.\w+",argv[1]):
+            if argv[1][2:] not in methods():
+                raise Problem("name",missing(argv[1][2:]))
+            return method(argv[1][2:])
         if len(argv) not in (2,3) or (argv[1] not in ACTIONS and argv[1] not in SECTIONS):
-            raise Problem("action","Use ./run.sh agent describe to list available actions")
+            return ask(" ".join(argv[1:]))
         name = argv[1]
         fields = SECTIONS[name] if name in SECTIONS else inputs(name, backend=backend)
         if len(argv) == 3:
@@ -442,7 +468,7 @@ def main(argv, script=False, *, backend=None, launcher="./run.sh"):
     parser = Parser(prog=launcher + " " + ("shot" if script else "agent"))
     if script:
         parser.add_argument("file")
-        parser.add_argument("--film")
+        parser.add_argument("--film", help="score: the finished movie to put sound on. Every other take gets a folder of its own")
         parser.add_argument("action", choices=["preview","board","inspect","render","score"], nargs="?", default="preview")
     else:
         parser.add_argument("action", choices=[*ACTIONS, "serve","call","describe"], nargs="?", default="guide")
@@ -453,7 +479,7 @@ def main(argv, script=False, *, backend=None, launcher="./run.sh"):
         parser.add_argument("--final", action="store_true", default=None, help="film: draw the full size, with sound and a copy for a phone")
         parser.add_argument("--wait", type=float, help="film: seconds to wait before answering. It goes on drawing either way")
         parser.add_argument("--stop", action="store_true", default=None, help="film: stop drawing and keep what is finished")
-        parser.add_argument("--start", help="sculpt: person, blank or a finished sculpture to copy, such as traveler")
+        parser.add_argument("--start", help="sculpt: person, man, blank or a finished sculpture to copy, such as mei or traveler")
         parser.add_argument("--near", help="film: look closer at a shot or a second. sculpt: at a part, face, or [x, y, z, width] in centimetres. bring: at a thing in a place, or [x, y, width] in pixels")
         parser.add_argument("--move", help="sculpt: see it move, such as walk, or a JSON list of moves with from and to in seconds")
         parser.add_argument("--kind", choices=["person","animal","thing","place"], help="bring: what the picture shows")
@@ -554,6 +580,8 @@ def main(argv, script=False, *, backend=None, launcher="./run.sh"):
             patch = args["patch"]
             args["patch"] = decode(Path(patch[1:]).read_bytes() if patch.startswith("@") else patch)
         script_file = args.pop("file", None)
+        if script and action != "score" and "film" in args:
+            raise Problem("film","--film goes with score, where it names the movie to put sound on. Leave it out here: every take gets a folder of its own")
         result = run(action, args, script_file, local=True, film=film, backend=backend)
         print(json.dumps(result, separators=(",", ":")))
         return 0

@@ -30,6 +30,26 @@ The draft is 720 pixels high at 30 frames a second. It shows the timing and the 
 
 Only what changed is drawn again. Edit one shot and the others are kept, down to pieces of two seconds. A film that was stopped goes on where it was. Changing only sound or titles is quick.
 
+## Make a video from a folder of pictures
+
+```bash
+./run.sh agent film ~/Pictures/harbor
+```
+
+Hand over a folder of photos, drawings or images and get a film back. Every picture becomes a shot the camera moves through, with the people in it breathing and blinking, light running along what glows, music and fades. The shots follow the names of the files, so `01.jpg` comes first. Contact sheets and storyboards in the folder are left out. No 3D work and no script is needed.
+
+Then direct it by naming a shot:
+
+```bash
+./run.sh agent film harbor --set '{"shots": {"03-storm": {"seconds": 6, "camera": {"move": "into", "look": "person_1"}}}}'
+```
+
+A picture also works as one shot of any other film. Give its path as the `scene`. `./run.sh agent describe shot camera` lists the moves. [How a picture becomes a place](PICTURES.md#a-whole-picture-as-a-place).
+
+## Who stays sharp
+
+In a film with people the lens follows whoever speaks, else whoever acts, else whoever the camera looks at. It glides from one to the next and the rest falls soft. Say `"focus": "hero"` on a shot to stay with someone, `"hero.left_hand"` for a detail, or `false` to keep everything sharp. The same words work as `focus` on the camera of a [JSON scene](DIRECTING.md).
+
 ## Write the list
 
 The film lives in `takes/films/NAME`. Put the shots there as JSON scenes or [Python shots](STUDIO.md#python-shots), then list them in `film.json` by hand or with `--set`.

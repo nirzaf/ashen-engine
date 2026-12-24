@@ -263,10 +263,45 @@ extern "C" int ashen_picture_notice(const uint8_t *rgba, int w, int h, float *ma
                 for (NSUInteger i=0; i<eye.pointCount; ++i) [rim addObject:@[@(p[i].x), @(h-p[i].y)]];
                 [eyes addObject:rim];
             }
-            CGRect b = face.boundingBox; [faces addObject:@{@"box": @[@(b.origin.x*w), @((1-b.origin.y-b.size.height)*h), @(b.size.width*w), @(b.size.height*h)], @"eyes": eyes, @"sure": @(face.confidence)}];
+            NSMutableDictionary *marks = [NSMutableDictionary dictionary]; VNFaceLandmarks2D *l = face.landmarks;
+            NSDictionary *named = @{@"contour": l.faceContour ?: (id)NSNull.null, @"left_brow": l.leftEyebrow ?: (id)NSNull.null, @"right_brow": l.rightEyebrow ?: (id)NSNull.null, @"left_eye": l.leftEye ?: (id)NSNull.null,
+                @"right_eye": l.rightEye ?: (id)NSNull.null, @"left_pupil": l.leftPupil ?: (id)NSNull.null, @"right_pupil": l.rightPupil ?: (id)NSNull.null, @"nose": l.nose ?: (id)NSNull.null, @"crest": l.noseCrest ?: (id)NSNull.null,
+                @"middle": l.medianLine ?: (id)NSNull.null, @"lips": l.outerLips ?: (id)NSNull.null, @"mouth": l.innerLips ?: (id)NSNull.null};
+            for (NSString *name in named) {
+                VNFaceLandmarkRegion2D *part = named[name]; if ((id)part == NSNull.null) continue;
+                const CGPoint *p = [part pointsInImageOfSize:CGSizeMake(w, h)]; NSMutableArray *line = [NSMutableArray array];
+                for (NSUInteger i=0; i<part.pointCount; ++i) [line addObject:@[@(p[i].x), @(h-p[i].y)]];
+                marks[name] = line;
+            }
+            CGRect b = face.boundingBox; [faces addObject:@{@"marks": marks, @"turn": @[face.yaw ?: @0, face.pitch ?: @0, face.roll ?: @0],@"box": @[@(b.origin.x*w), @((1-b.origin.y-b.size.height)*h), @(b.size.width*w), @(b.size.height*h)], @"eyes": eyes, @"sure": @(face.confidence)}];
         }
         NSData *json = [NSJSONSerialization dataWithJSONObject:@{@"people": people, @"faces": faces} options:0 error:nil];
         if (json && json.length+1 < size) { std::memcpy(words, json.bytes, json.length); words[json.length] = 0; }
         return count;
+    }
+}
+
+// Where every dot of one picture went in another of the same size: two numbers a dot, across and down.
+extern "C" int ashen_picture_moved(const uint8_t *from, const uint8_t *to, int w, int h, float *out) {
+    @autoreleasepool {
+        auto image = [&](const uint8_t *rgba) {
+            CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB); CGDataProviderRef data = CGDataProviderCreateWithData(nullptr, rgba, size_t(w)*h*4, nullptr);
+            CGImageRef made = CGImageCreate(w, h, 8, 32, size_t(w)*4, space, CGBitmapInfo(kCGImageAlphaNoneSkipLast) | kCGBitmapByteOrder32Big, data, nullptr, false, kCGRenderingIntentDefault);
+            CGDataProviderRelease(data); CGColorSpaceRelease(space); return made;
+        };
+        CGImageRef a = image(from), b = image(to); int ok = 0;
+        VNGenerateOpticalFlowRequest *ask = [[VNGenerateOpticalFlowRequest alloc] initWithTargetedCGImage:b options:@{}];
+        ask.computationAccuracy = VNGenerateOpticalFlowRequestComputationAccuracyVeryHigh; ask.outputPixelFormat = kCVPixelFormatType_TwoComponent32Float;
+        VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:a options:@{}];
+        if ([handler performRequests:@[ask] error:nil] && ask.results.count) {
+            CVPixelBufferRef m = [(VNPixelBufferObservation *)ask.results.firstObject pixelBuffer]; CVPixelBufferLockBaseAddress(m, kCVPixelBufferLock_ReadOnly);
+            if (int(CVPixelBufferGetWidth(m)) == w && int(CVPixelBufferGetHeight(m)) == h) {
+                const char *p = (const char *)CVPixelBufferGetBaseAddress(m);
+                for (int y=0; y<h; ++y) std::memcpy(out+size_t(y)*w*2, p+y*CVPixelBufferGetBytesPerRow(m), size_t(w)*8);
+                ok = 1;
+            }
+            CVPixelBufferUnlockBaseAddress(m, kCVPixelBufferLock_ReadOnly);
+        }
+        CGImageRelease(a); CGImageRelease(b); return ok;
     }
 }

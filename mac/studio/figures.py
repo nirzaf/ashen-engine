@@ -8,6 +8,7 @@ Every run goes as far as it can and answers the same way: `look` is a sheet to l
 The engine drafts the joints, measures how wide each limb is and works out what is in
 front. An agent only says where a joint is when the draft has it wrong."""
 from concurrent.futures import ThreadPoolExecutor
+from functools import lru_cache
 import json
 from pathlib import Path
 import re
@@ -333,9 +334,17 @@ def names():
 
 def load(name):
     """A figure by its name, ready for a scene."""
-    here = folder(name); reading = json.loads((here/"reading.json").read_text()); ready = here/"built.json"
+    here = folder(name); reading = json.loads((here/"reading.json").read_text())
+    if "around" in reading: return worn(str(here), (here/"reading.json").stat().st_mtime_ns)
+    ready = here/"built.json"
     if ready.is_file() and (saved := json.loads(ready.read_text()))["from"] == reading: return bring(dict(saved["full"], **files(here)))
     return build(here, reading, *measure(reading, picture(here)))
+
+
+@lru_cache(maxsize=4)
+def worn(here, _):
+    from .sides import load
+    here = Path(here); return load(here, json.loads((here/"reading.json").read_text()))
 
 
 def files(here): return {"picture": str(here/"picture.png"), "cut": str(here/"cut.png")}
@@ -363,6 +372,9 @@ def advance(source, change=None, kind=None, height=None, way="cli", near=None):
         if way == "call": return {"action": action, **q}
         first, *rest = q.items(); return f"./run.sh agent {action} {first[1]}"+"".join(f" --{k} {shlex.quote(v if isinstance(v, str) else json.dumps(v))}" for k, v in rest)
     say = lambda **q: ask("bring", picture=name, **q)
+    if path.is_dir() or not fresh and (HOME/source/"reading.json").is_file() and "around" in json.loads((HOME/source/"reading.json").read_text()):
+        from .sides import advance
+        return advance(source, change, height, way, ask)
     if fresh and not path.is_file(): raise Problem("picture", f"No picture at {source}")
     from . import places                                              # a whole scene becomes a place, one plain figure a figure
     if fresh:
