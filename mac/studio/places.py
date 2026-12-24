@@ -270,13 +270,14 @@ def film(name, place, camera=None, seconds=None):
             "materials": {"picture": {"color": "#ffffff"}}, "objects": {"place": {"shape": "place", "place": name, "material": "picture"}}, "tracks": {"camera.eye": see(0), "camera.target": see(1), **({"camera.fov": [[round(float(s)*T, 4), round(float(v), 4)] for s, v in zip(u, fov)]} if np.ptp(fov) > .05 else {})}}
 
 
-def views(name, place):
+def views(name, place, draw_fn=None):
     """The place from where the picture was taken and from the ends of its moves, drawn by the engine itself."""
     from .render import render
     from .scene import Shot
+    draw = draw_fn or render
     own = place.w/place.h; aspect = "wide" if own > 1.2 else "portrait" if own < .8 else "square"; out = []; size = {"wide": "960x540", "portrait": "540x960", "square": "720x720"}[aspect]
     for word, move, at in (("as it was taken", "still", 0), ("from the left", "orbit", 0), ("from the right", "orbit", 6), ("close", "push", 6)):
-        q = film(name, place, {"move": move, "aspect": aspect, "strength": 1, "look": place.reading.get("camera", {}).get("look")}, 6); q["duration"] = 6.05; take = render(Shot(q), "preview", {"at": at, "size": size, "quality": "film"}, "0"*20); im = Image.open(take["file"]).convert("RGB"); note(ImageDraw.Draw(im), (im.width/2, im.height-20), word, 26, "white", "mm"); out.append(im)
+        q = film(name, place, {"move": move, "aspect": aspect, "strength": 1, "look": place.reading.get("camera", {}).get("look")}, 6); q["duration"] = 6.05; take = draw(Shot(q), "preview", {"at": at, "size": size, "quality": "film"}, "0"*20); im = Image.open(take["file"]).convert("RGB"); note(ImageDraw.Draw(im), (im.width/2, im.height-20), word, 26, "white", "mm"); out.append(im)
         shutil.rmtree(Path(take["file"]).parent, ignore_errors=True)
     shut = [q for q in place.layers if q.get("eye")]; faces = []
     for n in dict.fromkeys(q["part"] for q in shut):                       # and everyone with their eyes shut
@@ -316,7 +317,7 @@ def keep(here, reading):
     text = json.dumps({k: v for k, v in reading.items() if k != "things"}, separators=(", ", ": "))[:-1]+",\n \"things\": {\n"+",\n".join(f"  {json.dumps(n)}: {json.dumps(q)}" for n, q in reading["things"].items())+"\n }}\n"; new = here/".reading.json"; new.write_text(text); os.replace(new, here/"reading.json")
 
 
-def advance(source, change=None, way="cli", ask=None, fresh=None, near=None):
+def advance(source, change=None, way="cli", ask=None, fresh=None, near=None, draw_fn=None):
     """One step further with a picture as a place. `fresh` is the picture when it was just passed."""
     name = source; here = HOME/name
     if any(p.is_symlink() for p in (HOME, HOME.parent, here)): raise Problem("place", "Use a local, unlinked takes/places directory")
@@ -345,7 +346,7 @@ def advance(source, change=None, way="cli", ask=None, fresh=None, near=None):
     if wrong:
         chart(place).save(sheet); fix = {}; [fix.update(q) for _, q in wrong]
         return dict(step="2 of 3: put these right", do="; ".join(q for q, _ in wrong[:4])+". Look at the sheet, then run `next` for the engine's own fix or send better values with `change`.", change=say(set=example), next=say(set=fix), ready=False, **answer)
-    place = ready(here); views(name, place).save(sheet)
+    place = ready(here); views(name, place, draw_fn=draw_fn).save(sheet)
     from .agent import save
     scene = save(film(name, place)); lead = next((n for n, t in things.items() if t.head() is not None), first); y0, y1, x0, x1 = things[lead].box if lead else (0, 1, 0, 1); blink = [n for n, t in things.items() if "blink" in t.q.get("does", [])]
     return dict(step="3 of 3: alive", do=f"Look at the sheet: the place as the picture shows it, from both sides and close. Next to a thing, a smear or a ghost means its outline misses a bit. Send a better outline, or \"halo\" with the pixels its glow reaches.{' Where eyes look wrong when shut, send their rims again as eyes or leave blink out of does.' if blink else ''} A bent wall means the floor line is off. Otherwise it is done, and `next` films it.{soft}",

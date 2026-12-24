@@ -221,11 +221,12 @@ def stage(name, box, looks, aspect="wide", duration=4.):
                         "model": {"shape": "model", "model": name, "material": "floor", **looks}}}
 
 
-def sheet(name, made):
+def sheet(name, made, draw_fn=None):
     """Four sides and up to eight clips, drawn by the engine itself."""
     from .render import render
     from .scene import Shot
     from .figures import font
+    draw = draw_fn or render
     low, high = bounds(made, "none")
     tiles = []
     for angle, word in ((0, "front"), (45, "turned"), (90, "side"), (180, "back")):
@@ -237,7 +238,7 @@ def sheet(name, made):
         tiles.append((f"{c.name}  {c.length:.1f} s", bounds(made, c.name, (at,)), {"clip": [{"clip": c.name, "start": at}]}))
     pictures = []
     for word, box, looks in tiles:
-        take = render(Shot(stage(name, box, looks, "square")), "preview", {"at": 0, "size": "hd"}, "0"*20)
+        take = draw(Shot(stage(name, box, looks, "square")), "preview", {"at": 0, "size": "hd"}, "0"*20)
         im = Image.open(take["file"]).convert("RGB").resize((640, 640), Image.LANCZOS)
         ImageDraw.Draw(im).text((320, 626), word if len(word) < 44 else word[:42]+"…", font=font(24), fill="white", stroke_width=3, stroke_fill="black", anchor="mb")
         pictures.append(im)
@@ -248,7 +249,7 @@ def sheet(name, made):
     return str(HOME/name/"sheet.png")
 
 
-def advance(source, change=None, height=None, way="cli"):
+def advance(source, change=None, height=None, way="cli", draw_fn=None):
     """Bring in a model file or change one that is here, and say what comes next. The same fields as for a picture."""
     fresh = str(source).lower().endswith(KINDS)
     if fresh:
@@ -272,7 +273,7 @@ def advance(source, change=None, height=None, way="cli"):
     made = load(name)
     meta, report = saved["meta"], saved["report"]
     size = report["size_m"]
-    look = sheet(name, made)
+    look = sheet(name, made, draw_fn=draw_fn)
     clips = [dict(clip=c.name, seconds=round(c.length, 3)) for c in made.clips]
     from .agent import save
     # A film to start from: it plays its first clip, or turns once so every side is seen.

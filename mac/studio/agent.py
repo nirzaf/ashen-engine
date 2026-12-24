@@ -254,13 +254,15 @@ def run(action, params, script=None, *, local=False, film=None, backend=None, wa
             raise Problem("film","Pass a movie path or the take ID returned by render")
         return sound.create(TAKES,action,params,film=film)
     if action == "bring":
-        if backend: raise Problem("action", "Bring pictures and models in on a Mac. This backend does not draw them yet")
+        if backend and not getattr(backend, "supports_figures", False):
+            raise Problem("action", "Bring pictures and models in on a Mac or OpenGL backend. This backend does not draw them yet")
+        draw_fn = backend.render if backend else None
         what = params.get("model") or params.get("picture")
         if what and Path(what).expanduser().is_dir():
             from . import sides
             if params.get("kind") == "person" or not (Path(what).expanduser()/"film.json").is_file() and sides.given(Path(what).expanduser()):
                 from .figures import advance
-                return advance(what, params.get("set"), None, params.get("height"), way)
+                return advance(what, params.get("set"), None, params.get("height"), way, draw_fn=draw_fn)
             if way == "cli": return films.advance(what if "/" in what else "./"+what, way=way)
         if not what: raise Problem("picture", "Pass a picture, a model file such as robot.glb, or the name of one that is here")
         from . import models
@@ -268,13 +270,15 @@ def run(action, params, script=None, *, local=False, film=None, backend=None, wa
             raise Problem("model", f"Ashen reads {', '.join(models.KINDS[:-1])} and {models.KINDS[-1]} models. Open this {kind[0].lower()} file where it was made, or in Blender, export it as .glb with its pictures and bring that")
         if "model" in params or what.lower().endswith(models.KINDS) or what in models.names():
             if params.get("kind"): raise Problem("kind", "Only pictures need a kind")
-            return models.advance(what, params.get("set"), params.get("height"), way)
+            return models.advance(what, params.get("set"), params.get("height"), way, draw_fn=draw_fn)
         from .figures import advance
-        return advance(params["picture"], params.get("set"), params.get("kind"), params.get("height"), way, params.get("near"))
+        return advance(params["picture"], params.get("set"), params.get("kind"), params.get("height"), way, params.get("near"), draw_fn=draw_fn)
     if action == "sculpt":
-        if backend: raise Problem("action", "Sculpt on a Mac. This backend does not draw sculptures yet")
+        if backend and not getattr(backend, "supports_figures", False):
+            raise Problem("action", "Sculpt on a Mac or OpenGL backend. This backend does not draw sculptures yet")
         from .sculpture import advance
-        return advance(params["sculpture"], params.get("set"), params.get("start"), params.get("near"), params.get("move"), way)
+        return advance(params["sculpture"], params.get("set"), params.get("start"), params.get("near"), params.get("move"), way,
+                       draw_fn=backend.render if backend else None)
     if action == "film":
         if backend and not backend.films: raise Problem("action", "Make films on a Mac or with the Linux OpenGL launcher. This backend draws single shots")
         return films.advance(params["film"], params.get("set"), params.get("final", False), params.get("near"), params.get("wait"), params.get("stop", False), way)

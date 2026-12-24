@@ -48,6 +48,7 @@ def feature_report():
             "suggested_4k": {"quality":"film","size":"4k","fps":60,"codec":"h264"},
             "lighting": OPTIONS["lighting"]["enum"], "lighting_method": "raster, screen space or GLSL BVH",
             "ray_tracing": "GLSL triangle traversal", "deferred_msaa": 1, "tone_maps": ["classic","aces"],
+            "cloth": True, "bring": True, "sculpt": True, "living_shaders": True,
             "precision": "FP16 scene and FP32 accumulation for Film, RGB16 SDR or floating-point HDR movies"}
 
 

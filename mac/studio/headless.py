@@ -12,6 +12,7 @@ class HeadlessStudio:
     options = {key: OPTIONS[key] for key in ("geometry", "samples", "dry_run")}
     options["quality"] = choice("standard")
     films = False                                    # whether its helpers can draw a whole film
+    supports_figures = False                         # whether bring and sculpt run on this backend
 
     def __init__(self, renderer, writer):
         self.render = partial(render, renderer_type=renderer, writer=writer, resolve_settings=self.resolve)

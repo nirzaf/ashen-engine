@@ -9,6 +9,7 @@ class OpenGLStudio(HeadlessStudio):
     name = "ashen-opengl"
     export_options = EXPORT
     codecs, options, films = CODECS, OPTIONS, True
+    supports_figures = True
     custom = "Use ./run.sh shot FILE.py for trusted Python geometry and GLSL hooks. See LINUX.md."
     resolve = staticmethod(resolve)
 

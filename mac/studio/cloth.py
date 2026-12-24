@@ -2,13 +2,14 @@
 import ctypes as ct
 from functools import cache
 from pathlib import Path
+import sys
 
 import numpy as np
 from scipy import sparse
 
 from .sculpt import Figure
 
-LIBRARY = Path(__file__).resolve().parents[2] / ".build/ashen.dylib"
+LIBRARY = Path(__file__).resolve().parents[2] / (".build/ashen.dylib" if sys.platform == "darwin" else ".build/libashen_linux.so")
 PTR = ct.c_void_p
 
 
@@ -24,7 +25,7 @@ class _Step(ct.Structure):
 @cache
 def _native():
     if not LIBRARY.exists():
-        raise RuntimeError("Cloth needs the Mac renderer. Run ./run.sh setup on an Apple Silicon Mac")
+        raise RuntimeError("Native cloth library is missing. Run ./run.sh setup first")
     call = ct.CDLL(str(LIBRARY)).ashen_cloth
     call.argtypes, call.restype = [ct.POINTER(_Step)], None
     return call

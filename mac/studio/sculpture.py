@@ -568,17 +568,18 @@ def scene(name, sculpture, look, up=(0, 0), near=None, aspect="square", fov=6., 
 SIDES = {"front": (0, 0), "right": (90, 0), "back": (180, 0), "left": (-90, 0), "top": (0, 89.9)}
 
 
-def draw(shot, tile, at=0., lit=True):
+def draw(shot, tile, at=0., lit=True, draw_fn=None):
     from .render import render
-    take = render(shot, "preview", dict(at=at, size="hd", quality="cinema", lighting="gi", subframes=8) if lit else dict(at=at, size="hd", quality="film"), "0"*20); return Image.open(take["file"]).convert("RGB").resize((tile, tile), Image.LANCZOS)
+    run = draw_fn or render
+    take = run(shot, "preview", dict(at=at, size="hd", quality="cinema", lighting="gi", subframes=8) if lit else dict(at=at, size="hd", quality="film"), "0"*20); return Image.open(take["file"]).convert("RGB").resize((tile, tile), Image.LANCZOS)
 
 
-def moving(name, sculpture, do, tile=600):
+def moving(name, sculpture, do, tile=600, draw_fn=None):
     """The bones on rulers from the front and the right, and four moments of a move."""
     from .scene import Shot
     page = Image.new("RGB", (tile*3, tile*2)); bones, *_ = boned(sculpture.doc); mark = dict(stroke_width=3, stroke_fill="black"); at, wide = frame(sculpture, None); k = tile/wide; still = sculpture.still(); mover = sculpture.bones.mover
     for i, side in enumerate(("front", "right")):
-        im = draw(Shot(scene(name, still, *SIDES[side]), {name: still}), tile, lit=False); d = ImageDraw.Draw(im); _, across, tall = VIEWS[side]; said = []
+        im = draw(Shot(scene(name, still, *SIDES[side]), {name: still}), tile, lit=False, draw_fn=draw_fn); d = ImageDraw.Draw(im); _, across, tall = VIEWS[side]; said = []
         for n, q in bones.items():
             if q.get("as") in ("eye", "lid") or bones.get(q.get("on"), {}).get("as") == "arm": continue
             line = [(float((np.array(p[:3])-at) @ across)*k+tile/2, tile/2-float((np.array(p[:3])-at) @ tall)*k) for p in q["points"]]; d.line(line, fill="black", width=6); d.line(line, fill="#ffd23c", width=3)
@@ -590,17 +591,17 @@ def moving(name, sculpture, do, tile=600):
     word = do if isinstance(do, str) else "+".join(q if isinstance(q, str) else q["move"] for q in do); pace = mover.quick_round if "run" in word else mover.round if "walk" in word else 1.2; first = min([q.get("from", 0) for q in do if isinstance(q, dict)] or [0]) if isinstance(do, list) else 0
     for i in range(4):
         t = round(float(first+1+i*pace/4+(pace if word in ("walk", "run") else 0)), 3); look = (28, 100)[i//2]; s = scene(name, sculpture, look, 5, [*at, wide*1.3], fov=20., bright=2.3, ambient=.2, duration=t+1)
-        s["objects"][name].update(do=do, position=(-mover.at(do, t, None, 1)[1]*[1, 1, 0]).round(4).tolist()); im = draw(Shot(s, {name: sculpture}), tile, t)
+        s["objects"][name].update(do=do, position=(-mover.at(do, t, None, 1)[1]*[1, 1, 0]).round(4).tolist()); im = draw(Shot(s, {name: sculpture}), tile, t, draw_fn=draw_fn)
         ImageDraw.Draw(im).text((tile/2, 8), f"{word}, {t:.2f} s", font=font(18), fill="white", anchor="ma", **mark); page.paste(im, (tile*(1+i % 2), tile*(i//2)))
     return page
 
 
-def sheet(name, sculpture, near=None, tile=600):
+def sheet(name, sculpture, near=None, tile=600, draw_fn=None):
     """Five sides with rulers in centimetres as it was sculpted, and one lit view as it stands."""
     from .scene import Shot
     at, wide = frame(sculpture, near); still = sculpture.still(); k = tile/wide; step = next((s for s in (.25, .5, 1, 2, 5, 10, 20, 50, 100, 200) if wide/s <= 12), 500); page = Image.new("RGB", (tile*3, tile*2))
     for i, (side, (look, up)) in enumerate((*SIDES.items(), ("lit", (28, 6)))):
-        lit = side == "lit"; this = sculpture if lit else still; im = draw(Shot(scene(name, this, look, up, near, fov=20. if lit else 6., bright=2.3 if lit else 1.1, ambient=.2 if lit else .5), {name: this}), tile, lit=lit); d = ImageDraw.Draw(im, "RGBA")
+        lit = side == "lit"; this = sculpture if lit else still; im = draw(Shot(scene(name, this, look, up, near, fov=20. if lit else 6., bright=2.3 if lit else 1.1, ambient=.2 if lit else .5), {name: this}), tile, lit=lit, draw_fn=draw_fn); d = ImageDraw.Draw(im, "RGBA")
         if not lit:
             _, across, tall = VIEWS[side]; u, v = float(at @ across), float(at @ tall)
             for q in np.arange(np.ceil((u-wide/2)/step), (u+wide/2)/step)*step: x = (q-u)*k+tile/2; d.line([(x, 0), (x, tile)], fill=(255, 255, 255, 70 if abs(q) < 1e-6 else 28)); d.text((x+2, tile-15), f"{q:g}", font=font(12), fill=(255, 255, 255, 215), stroke_width=2, stroke_fill=(0, 0, 0, 170))
@@ -718,7 +719,7 @@ def merge(doc, change):
     return doc, touched
 
 
-def advance(name, change=None, start=None, near=None, move=None, way="cli"):
+def advance(name, change=None, start=None, near=None, move=None, way="cli", draw_fn=None):
     """Take a sculpture one step further and say what comes next, with the same fields every time."""
     if not re.fullmatch(NAME, name): raise Problem("sculpture", "Name sculptures with small letters, numbers, - and _")
     here = HOME/name; file = here/"sculpture.json"
@@ -739,7 +740,7 @@ def advance(name, change=None, start=None, near=None, move=None, way="cli"):
         except (ValueError, KeyError, TypeError) as e: raise Problem("move", str(e)) from None
     here.mkdir(parents=True, exist_ok=True); person = any(p.get("from") == "body" for p in doc["parts"].values())
     asked = near in (doc.get("match") or {}) if isinstance(near, str) else any(n == "match" for n, _ in touched); beside = matching(name, done) if asked and not move else None
-    page = here/"sheet.png"; (moving(name, done, move) if move else beside or sheet(name, done, near)).save(page); file.write_text(json.dumps(doc, indent=1)); lo, hi = (done.box.astype(float).round(1)+0.).tolist()
+    page = here/"sheet.png"; (moving(name, done, move, draw_fn=draw_fn) if move else beside or sheet(name, done, near, draw_fn=draw_fn)).save(page); file.write_text(json.dumps(doc, indent=1)); lo, hi = (done.box.astype(float).round(1)+0.).tolist()
     answer = dict(sculpture=name, look=str(page), size_cm=dict(low=lo, high=hi), parts={n: list(strokes(p)) for n, p in doc["parts"].items()}, can=can, move=say(move=lead) if lead else None, joints={l.name: len(l.joints) for l in done.bones.limbs} if mover else {}, file=str(file))
     if beside: return dict(**compared(doc, done, say, near if isinstance(near, str) else next((k for n, k in touched if n == "match"), None), ask("render", scene=film(name, done), quality="film")), words={k: WORDS[k] for k in ("match", "options", "shift", "push")}, **answer)
     touched = [q for q in touched if q[0] not in ("match", "spots")]+[w["at"] for w in wrong if "at" in w][:1]

@@ -113,8 +113,8 @@ Bridge setup (terrain, visibility and shadow maps) takes about 12 seconds per ta
 - OpenGL traces the direct key in Ray mode. Primary local lamp shadows use maps. A spotlight takes one map and other lamps take six. The atlas holds 48. In a crowded scene the lights take turns across subframes. Use `--subframes 24` or higher and check weaker lamps for missing shadows.
 - Letters that stand in the scene, `s.text` and the shape `text`, need the Mac. Use `s.title`, or a picture of the words with `s.picture`.
 - `./run.sh agent film` and `watch` work as on the Mac. The [NVIDIA backend](gpu/README.md) draws single shots only.
-- [Bringing in a picture](PICTURES.md), as a figure or a place, or a [3D model](MODELS.md) and [sculpting](SCULPTING.md) need the Mac.
-- Swarms become ordinary triangles, up to 8 million in a scene. Cloth from `studio.cloth` needs the Mac, so [Standard](examples/standard.py) stops with a message here.
+- `linux/run.sh` builds `.build/libashen_linux.so` from `mac/metal/Cloth.cpp`, `mac/metal/Clay.cpp` and `linux/native/bend.cpp` (requiring `g++` or `clang++`). This enables `studio.cloth` (including [Standard](examples/standard.py)), [bringing in pictures](PICTURES.md) and [3D models](MODELS.md), [sculpting](SCULPTING.md), multi-threaded skeletal bone deformation and `living` skin/eye/hair/cloth shaders on Linux.
+- Swarms become ordinary triangles, up to 8 million in a scene.
 - The MCP server identifies itself as `ashen-opengl`. Use `./run.sh agent capabilities` to check the device, codec probes and presets. MetalFX remains specific to Metal.
 - Plan a movie without rendering frames with `./run.sh agent render start --size 4k --fps 60 --dry-run`.
 - For Core scenes and shots on an NVIDIA CUDA worker there is also the separate Warp backend in [gpu/README.md](gpu/README.md). It does not render Bridge.

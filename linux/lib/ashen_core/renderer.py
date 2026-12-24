@@ -487,7 +487,7 @@ class Renderer:
             return self._packed
         vertices = flatten(scene, False, self._local, optics=True)[0]
         items = [(item, getattr(item, "count", 1)) for item in scene.objects]
-        each = [len(getattr(item.mesh, "corners", None) if getattr(item.mesh, "corners", None) is not None else item.mesh.positions) for item, _ in items]
+        each = [len(getattr(item.mesh, "corners", None) if getattr(item.mesh, "corners", None) is not None else getattr(item.mesh, "rest", item.mesh).positions) for item, _ in items]
         # A part is one object, or one copy in a swarm.
         sizes = np.repeat(each, [n for _, n in items]).astype(int)
         owner = np.repeat(np.arange(len(items)), [n for _, n in items])[sizes > 0]

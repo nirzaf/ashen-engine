@@ -521,6 +521,73 @@ class Cinematic(unittest.TestCase):
             np.testing.assert_array_equal(a,b)
 
 
+class NativeFeatures(unittest.TestCase):
+    """Native Linux C++17 cloth, skeletal posing, bring, sculpt and living shaders."""
+
+    def test_cloth_banner_renders(self):
+        from ashen_core import Renderer
+        from studio.direct import Script
+        shot = Script(str(ROOT / "examples" / "standard.py"))
+        scene, camera = shot.frame(2.5)
+        with Renderer(192, 108, 256, 1, subframes=2) as r:
+            rgb = r.render(scene, camera)
+        self.assertEqual(rgb.shape, (108, 192, 3))
+        self.assertGreater(rgb.std(), 10.0)
+
+    def test_bring_fox_figure_renders(self):
+        from ashen_core import Renderer
+        from studio.direct import Stage
+        def render_fox(t, do=()):
+            s = Stage(t, 2.0)
+            s.camera((0, -2.5, 0.55), (0, 0, 0.45), 32)
+            s.bring("fox", (0, 0, 0), do=do)
+            with Renderer(160, 120, 256, 1, subframes=2) as r:
+                return r.render(s.scene, s.view).astype(float)
+        still = render_fox(0.0)
+        waved = render_fox(0.5, do="wave")
+        self.assertGreater(still.std(), 8.0)
+        self.assertGreater(np.abs(waved - still).mean(), 0.5)
+
+    def test_sculpt_and_living_shaders(self):
+        from ashen_core import Renderer
+        from studio.clay import Clay, coat
+        from studio.direct import Stage
+        from studio.sculpt import Figure
+        clay = Clay({"body": {"look": "skin", "color": "#c98f72", "strokes": [
+            {"add": "ball", "at": [0, 0, 12], "size": [6, 5, 6]},
+            {"add": "limb", "path": [[0, 0, 6, 3], [0, 0, 0, 2.5]], "soft": 1.5},
+        ]}}, fine=0.6)
+        p, q, s, i = clay.raw("body")
+        body_mesh = coat(p, q, s, i)
+
+        def quad(center, half, kind, color):
+            cx, cy, cz = center
+            pos = np.array([
+                [cx - half, cy, cz - half], [cx + half, cy, cz - half], [cx + half, cy, cz + half],
+                [cx - half, cy, cz - half], [cx + half, cy, cz + half], [cx - half, cy, cz + half],
+            ], "f4")
+            nrm = np.tile([0.0, -1.0, 0.0], (6, 1)).astype("f4")
+            surf = np.zeros((6, 6), "f4")
+            surf[:, :3] = color
+            surf[:, 3] = [-0.5, 0.5, 0.5, -0.5, 0.5, -0.5]
+            surf[:, 4] = [-0.5, -0.5, 0.5, -0.5, 0.5, 0.5] if kind != -11.0 else 0.004
+            surf[:, 5] = kind
+            return Figure(pos, nrm, surf, np.arange(6, dtype=np.uint32))
+
+        st = Stage(0.0, 1.0)
+        st.camera((0, -1.6, 0.16), (0, 0, 0.14), 38)
+        st.add(body_mesh, "#ffffff", (0, 0.1, 0))
+        st.add(quad((-0.24, 0, 0.14), 0.06, -9.3, (0.7, 0.25, 0.22)))   # lip
+        st.add(quad((-0.08, 0, 0.14), 0.06, -10.0, (0.2, 0.45, 0.7)))   # eye
+        st.add(quad((0.08, 0, 0.14), 0.06, -11.0, (0.25, 0.16, 0.1)))   # hair
+        st.add(quad((0.24, 0, 0.14), 0.06, -12.0, (0.2, 0.35, 0.55)))   # cloth
+        with Renderer(192, 128, 256, 1, lighting="gi", gi_samples=2, subframes=2) as r:
+            rgb = r.render(st.scene, st.view)
+        self.assertEqual(rgb.shape, (128, 192, 3))
+        self.assertTrue(np.isfinite(rgb).all())
+        self.assertGreater(rgb.std(), 10.0)
+
+
 class Export(unittest.TestCase):
     def test_h264_and_hevc(self):
         import encode

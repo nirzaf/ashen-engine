@@ -297,6 +297,183 @@ vec3 coreWorldAt(vec2 uv, float depth) {
     return p.xyz / p.w;
 }
 
+float coreLobe(float nh, float nv, float nl, float a) {
+    float a2 = a * a;
+    float d = nh * nh * (a2 - 1.0) + 1.0;
+    float k = a * .5;
+    return a2 / max(d * d, 1e-12) * .25 / max((nv * (1.0 - k) + k) * (nl * (1.0 - k) + k), 1e-12);
+}
+
+vec3 coreBumped(vec3 n, vec3 p, float height) {
+    vec3 px = dFdx(p), py = dFdy(p);
+    vec3 r1 = cross(py, n), r2 = cross(n, px);
+    float det = dot(px, r1);
+    vec3 g = sign(det) * (dFdx(height) * r1 + dFdy(height) * r2);
+    vec3 res = abs(det) * n - g;
+    float len = length(res);
+    return len > 1e-12 ? res / len : n;
+}
+
+float coreBellCurve(float b, float x) {
+    return exp(-.5 * x * x / (b * b)) / (2.5066 * b);
+}
+
+float coreGlance(float c) {
+    return .0465 + .9535 * pow(1.0 - c, 5.0);
+}
+
+// Living materials ported from mac/metal/Core.metal (finish.z < -8.5):
+//  9 (-9.5..-8.5): living skin & lips (-9.3)
+// 10 (-10.5..-9.5): living eye (cornea parallax, iris fibres, sclera veins)
+// 11 (-11.5..-10.5): living hair strands (Marschner R + TT + TRT lobes)
+// 12 (<=-11.5): living woven cloth (cross-thread bump + grazing sheen)
+vec3 livingSurface(inout vec3 albedo, vec3 finish, vec3 n, vec3 rawNormal, vec3 v, vec3 p,
+                   vec3 light, float lit, vec3 sun, float spread) {
+    vec2 uv = finish.xy;
+    vec3 base = albedo;
+    float nl = saturate(dot(n, light));
+    float nv = max(dot(n, v), .02);
+    if (finish.z > -9.5) {
+        // Living skin & lips.
+        float foot = max(length(dFdx(uv)), length(dFdy(uv))) / min(2.0, sqrt(max(1.0, view.shutter.w)));
+        float wet = saturate((-finish.z - 9.0) * 2.5);
+        float fine = 1.0 - smoothstep(.10, .55, foot);
+        float cell = coreGrain(vec3(uv * 2.9, 3.0));
+        float small = coreGrain(vec3(uv * 6.5, 9.0));
+        float pore = smoothstep(.62, .9, cell);
+        float line = abs(coreGrain(vec3(uv.x * 1.7 + .6 * uv.y, uv.y * 2.6, 17.0)) - .5) * 2.0;
+        float height = fine * (1.0 - .55 * wet) * (-.030 * pore + .012 * (small - .5) + .014 * line) * .001
+                     + (1.0 - smoothstep(.5, 1.6, foot)) * (1.0 - wet) * .030 * (coreGrain(vec3(uv * .75, 23.0)) - .5) * .001
+                     + wet * (1.0 - smoothstep(.2, .8, foot)) * .00004 * coreGrain(vec3(uv.x * 2.6, uv.y * .5, 31.0));
+        vec3 nd = coreBumped(n, p, height * .6);
+        vec3 ns = coreBumped(n, p, height * 1.5);
+        float slow = coreGrain(vec3(uv * .16, 41.0)) - .5;
+        float blotch = coreGrain(vec3(uv * .55, 47.0)) - .5;
+        float spot = smoothstep(.86, .96, coreGrain(vec3(uv * .62, 83.0))) * (1.0 - wet);
+        base *= 1.0 + vec3(.05, .13, .14) * slow + vec3(.03, .085, .09) * blotch * (1.0 - smoothstep(1.0, 4.0, foot));
+        base *= 1.0 - spot * vec3(.08, .15, .18) * (1.0 - smoothstep(.5, 1.6, foot));
+        base *= 1.0 - fine * pore * .10;
+        float far = 1.0 - fine;
+        vec3 soft = vec3(.36, .20, .14);
+        vec3 scattered = lit * sun * saturate((dot(nd, light) + soft) / (1.0 + soft)) / (1.0 + soft);
+        float nlS = saturate(dot(ns, light));
+        vec3 h = normalize(v + light);
+        float nh = saturate(dot(ns, h));
+        float f = .028 + .972 * pow(1.0 - saturate(dot(v, h)), 5.0);
+        float oil = .52 + .5 * coreGrain(vec3(uv * .05, 61.0));
+        float spec = mix(
+            oil * (.62 * coreLobe(nh, nv, max(nlS, .02), .27 + .10 * far) + .38 * coreLobe(nh, nv, max(nlS, .02), .10 + .12 * far)),
+            coreLobe(nh, nv, max(nlS, .02), .045 + .06 * far) * .62 + .5 * coreLobe(nh, nv, max(nlS, .02), .2),
+            wet
+        );
+        float rim = pow(1.0 - saturate(dot(n, v)), 3.0);
+        vec3 shine = lit * sun * nlS * f * spec;
+        vec3 back = base * vec3(.22, .055, .025) * pow(saturate(-dot(n, light)), 2.5) * rim * sun;
+        albedo = base;
+        return base * scattered + shine + back;
+    } else if (finish.z > -10.5) {
+        // Living eye: cornea refraction parallax, layered iris, scleral veins & catchlight.
+        vec2 ux = dFdx(uv), uy = dFdy(uv);
+        float foot = max(length(ux), length(uy)) / sqrt(max(1.0, view.shutter.w));
+        float outR = length(uv);
+        vec3 px = dFdx(p), py = dFdy(p);
+        vec3 r1 = cross(py, n), r2 = cross(n, px);
+        float det = dot(px, r1);
+        det = abs(det) < 1e-18 ? 1e-18 : det;
+        vec3 gx = (r1 * ux.x + r2 * uy.x) / det;
+        vec3 gz = (r1 * ux.y + r2 * uy.y) / det;
+        float P = dot(gx, gz), D = dot(gz, gz) - dot(gx, gx);
+        float a2 = .5 * (D + sqrt(D * D + 4.0 * P * P));
+        float a = sqrt(max(a2, 0.0)) * (uv.x < 0.0 ? -1.0 : 1.0);
+        float b = sqrt(max(a2 - D, 0.0)) * (uv.y < 0.0 ? -1.0 : 1.0);
+        float gl2 = dot(gx, gx) + a2;
+        bool hasUvFrame = (dot(ux, ux) + dot(uy, uy)) > 1e-10 && gl2 > 1e-12 && abs(det) > 1e-12;
+        vec3 X = hasUvFrame ? normalize(gx + n * a) : brushAxis(n);
+        vec3 zRaw = gz + n * b - X * dot(gz + n * b, X);
+        vec3 Z = (hasUvFrame && dot(zRaw, zRaw) > 1e-12) ? normalize(zRaw) : cross(n, X);
+        vec3 F = dot(cross(X, Z), cross(X, Z)) > 1e-12 ? normalize(cross(X, Z)) : n;
+        vec2 at = uv;
+        vec3 down = refract(-v, n, 1.0 / 1.336);
+        if (hasUvFrame && outR < 1.02 && foot < .25) {
+            float t = .46 * max(0.0, 1.0 - outR * outR) / max(.25, -dot(down, F));
+            at = uv + t * vec2(dot(down, X), dot(down, Z));
+        }
+        float r = length(at), w = clamp(foot, .012, .3), sharp = 1.0 - smoothstep(.03, .2, foot);
+        vec2 dir = at / max(r, 1e-4);
+        float pupil = .34, ring = .50 + .05 * (coreGrain(vec3(dir * 3.0, 2.0)) - .5);
+        float strands = .5 * coreGrain(vec3(dir * 13.0, r * 1.7))
+                      + .3 * coreGrain(vec3(dir * 29.0, r * 2.3 + 5.0))
+                      + .2 * coreGrain(vec3(dir * 61.0, r * 3.1 + 9.0));
+        vec3 iris = base * (1.0 + sharp * 2.1 * (strands - .5));
+        iris *= mix(1.18, .92, smoothstep(ring - .05, ring + .06, r));
+        iris = mix(iris, iris * vec3(1.5, 1.02, .55) + vec3(.010, .005, 0.0), .6 * (1.0 - smoothstep(ring - .10, ring + .10, r)));
+        iris *= 1.0 + sharp * .35 * smoothstep(.62, .8, coreGrain(vec3(at * 7.0, 19.0))) * (1.0 - smoothstep(.75, .9, r));
+        iris *= 1.0 - .86 * smoothstep(.76, 1.0, r);
+        iris = mix(vec3(.0015), iris, smoothstep(pupil - .5 * w - .015, pupil + .5 * w + .02, r));
+        float veins = smoothstep(.80, 1.0, 1.0 - abs(coreGrain(vec3(uv * vec2(1.1, 3.2) + 2.0 * coreGrain(vec3(uv * 1.3, 3.0)), 7.0)) - .5) * 5.0)
+                    * smoothstep(1.25, 2.0, outR) * sharp;
+        vec3 white = mix(vec3(.74, .70, .66), vec3(.66, .42, .36), smoothstep(1.45, 2.15, abs(uv.x)) * .75);
+        white = mix(white, vec3(.60, .24, .20), .33 * veins);
+        white *= mix(vec3(.80, .86, .95), vec3(1.0), smoothstep(.98, 1.25, outR));
+        float edge = smoothstep(.93 - w * .5, 1.05 + w * .5, outR);
+        base = mix(iris, white, edge);
+        vec3 bowlRaw = F - .42 * (X * at.x + Z * at.y);
+        vec3 bowl = dot(bowlRaw, bowlRaw) > 1e-12 ? normalize(bowlRaw) : n;
+        vec3 soft = vec3(.30, .20, .15);
+        vec3 onWhite = saturate((dot(n, light) + soft) / (1.0 + soft)) / (1.0 + soft);
+        float onIris = saturate(dot(bowl, light)) * 1.15;
+        vec3 h = normalize(v + light);
+        vec3 horiz = brushAxis(v), vert = cross(v, horiz);
+        vec2 catchlight = vec2(dot(h, horiz), dot(h, vert)) * .98;
+        float radius = .075 + .41 * spread;
+        float glint = length(uv - catchlight);
+        float energy = radius * radius / (radius * radius + .48 * w * w);
+        float vis = lit * smoothstep(-.12, .3, dot(n, light)) * smoothstep(-.65, -.08, dot(v, light));
+        vec3 catchCol = vis * energy * min(sun * .6, vec3(2.0)) * (1.0 - smoothstep(max(0.0, radius - .025 - w), radius + .025 + w, glint));
+        float wetSpec = lit * .03 * coreLobe(saturate(dot(n, h)), nv, max(nl, .02), .05) * nl;
+        albedo = base * mix(.85, 1.0, edge);
+        return base * lit * sun * mix(vec3(onIris), onWhite, edge) + wetSpec * sun + catchCol;
+    } else if (finish.z > -11.5) {
+        // Living hair strands: Marschner R + TT + TRT lobes along strand tangent.
+        vec3 T = normalize(rawNormal);
+        const float rough = .30, shift = .045;
+        const vec3 B = vec3(rough * rough, rough * rough * .5, rough * rough * 2.0) + .02;
+        vec3 c = clamp(base, vec3(.002), vec3(.96));
+        float sv = dot(T, v);
+        vec3 facingRaw = v - T * sv;
+        vec3 facing = dot(facingRaw, facingRaw) > 1e-12 ? normalize(facingRaw) : n;
+        float sl = dot(T, light), vl = dot(v, light);
+        float cd = max(cos(.5 * abs(asin(clamp(sv, -1.0, 1.0)) - asin(clamp(sl, -1.0, 1.0)))), .05);
+        vec3 lp = light - sl * T, vp = v - sv * T;
+        float cp = dot(lp, vp) * inversesqrt(dot(lp, lp) * dot(vp, vp) + 1e-4);
+        float ch = sqrt(saturate(.5 + .5 * cp)), m = sl + sv;
+        vec3 s = vec3(coreBellCurve(B.x * 1.414 * ch + .01, m + 2.0 * shift) * .25 * ch * coreGlance(sqrt(saturate(.5 + .5 * vl))) * (finish.z < -11.2 ? .25 : 1.6));
+        float n1 = 1.19 / cd + .36 * cd, ia = 1.0 / n1, hh = ch * (1.0 + ia * (.6 - .8 * cp));
+        float f = coreGlance(cd * sqrt(saturate(1.0 - hh * hh)));
+        s += coreBellCurve(B.y, m - shift) * exp(-3.65 * cp - 3.98) * (1.0 - f) * (1.0 - f) * pow(c, vec3(.5 * sqrt(saturate(1.0 - hh * hh * ia * ia)) / cd));
+        f = coreGlance(cd * .5);
+        s += coreBellCurve(B.z, m - 4.0 * shift) * exp(17.0 * cp - 16.78) * (1.0 - f) * (1.0 - f) * f * pow(c, vec3(.8 / cd));
+        s += .32 * sqrt(c) * c / max(.05, sqrt(dot(c, vec3(.3, .59, .11)))) * saturate((dot(facing, light) + 1.0) * .25);
+        albedo = c * .55;
+        return s * mix(.25, 1.0, lit) * sun * 1.4;
+    } else {
+        // Living woven cloth: cross-thread bump, slub and grazing sheen.
+        vec2 cUv = uv * 4.2;
+        float foot = max(length(dFdx(cUv)), length(dFdy(cUv)));
+        float near = 1.0 - smoothstep(.4, 1.1, foot);
+        vec2 wave = vec2(sin(cUv.x), sin(cUv.y));
+        float over = sin(cUv.x * .5) * sin(cUv.y * .5) > 0.0 ? abs(wave.x) : abs(wave.y);
+        float slub = (coreGrain(vec3(cUv * vec2(.08, .9), 3.0)) - .5) * (1.0 - smoothstep(.4, 1.3, foot));
+        vec3 m = coreBumped(n, p, near * .00006 * over + .00004 * slub);
+        base *= 1.0 - near * .24 * (1.0 - over) + .10 * slub;
+        float edge = pow(1.0 - saturate(dot(n, v)), 3.0);
+        float nlM = saturate(dot(m, light));
+        float nhM = saturate(dot(m, normalize(v + light)));
+        albedo = base;
+        return lit * sun * nlM * (base * (1.0 + .9 * edge) + .03 * coreLobe(nhM, nv, max(nlM, .02), .55) + .05 * edge * sqrt(max(base, vec3(0.0))));
+    }
+}
+
 vec3 coreLinear(vec3 c) { return pow(max(c, vec3(0.0)), vec3(2.2)); }
 vec3 coreGamma(vec3 c) { return pow(max(c, vec3(0.0)), vec3(1.0 / 2.2)); }
 
@@ -656,6 +833,21 @@ centroid out vec4 vLightClip;
 void main() {
     vec3 at = point, facing = normal, tint = albedo;
     float glow = emission;
+    if (finish.z < -10.5 && finish.z > -11.5) {
+        // Billboard thin hair strand ribbons toward the camera with a minimum pixel width.
+        vec3 t = normalize(facing);
+        vec3 side = normalize(cross(t, abs(t.z) < .95 ? vec3(0.0, 0.0, 1.0) : vec3(0.0, 1.0, 0.0)));
+        float halfW = finish.y;
+        vec3 baseAt = at - side * halfW;
+        float w = (view.camera * vec4(baseAt, 1.0)).w;
+        float col1 = length(vec3(view.camera[0][1], view.camera[1][1], view.camera[2][1]));
+        float pixel = 2.0 * w / max(col1 * view.viewportAndFlags.y, 1e-6);
+        halfW *= clamp(.30 * pixel / max(abs(halfW), 1e-7), 1.0, 2.6);
+        vec3 eyeVec = view.eyeAndPlane.xyz - baseAt;
+        vec3 billboard = cross(t, eyeVec);
+        float bl = length(billboard);
+        if (bl > 1e-7) at = baseAt + (billboard / bl) * halfW;
+    }
     {
         // Attributes are read-only. Give a hook copies under the same names.
         vec3 normal = facing, albedo = tint;
@@ -924,7 +1116,15 @@ void main() {
     vec3 sheen = mirrored * around * share_;
 #endif
     if (figure) {
-        direct = figureSurface(base, vFinish, n, v, light, lit, emitter.energy, spread);
+        if (vFinish.z < -8.5) {
+            vec3 rawT = normalize(vNormal);
+            vec3 shadeN = (vFinish.z < -10.5 && vFinish.z > -11.5)
+                ? normalize(v - rawT * dot(v, rawT) + vec3(1e-7))
+                : n;
+            direct = livingSurface(base, vFinish, shadeN, vNormal, v, p, light, lit, emitter.energy, spread);
+        } else {
+            direct = figureSurface(base, vFinish, n, v, light, lit, emitter.energy, spread);
+        }
         ambient = view.sunlightAndAmbient.w * sky * base * crease;
         sheen = vec3(0.0);
     }
