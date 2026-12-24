@@ -400,12 +400,15 @@ class Renderer:
     def device(self):
         return self._device.copy()
 
-    def _context(self):
+    def _make_current(self):
         # A film fade keeps two renderers alive on one thread. A second
         # renderer or a capabilities probe can change the current context.
         if self.ctx is None:
             raise RuntimeError("This renderer is closed")
-        return self.ctx
+        # glcontext's enter operation makes this standalone context current.
+        # Leave it bound until the next renderer takes over or close unbinds
+        # it so callers can read intermediate textures after drawing.
+        self.ctx.__enter__()
 
     def close(self):
         with self._lock:
@@ -451,7 +454,8 @@ class Renderer:
 
     def still(self, scene, camera, *, shadows=True):
         """Start a frame of one frozen pose. With subframes only the camera sample changes."""
-        with self._lock, self._context():
+        with self._lock:
+            self._make_current()
             geometry = self._geometry(scene, shadows)
             for i in range(self._subframes):
                 result = self._sample(scene, camera, shadows, i, scene.surface_time, geometry)
@@ -462,7 +466,8 @@ class Renderer:
 
     def submit(self, poses, frame_time, *, shadows=True):
         """Draw one pose per subframe and return a function that gives the pixels."""
-        with self._lock, self._context():
+        with self._lock:
+            self._make_current()
             it = iter(poses)
             for i in range(self._subframes):
                 scene, camera = next(it)
