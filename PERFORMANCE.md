@@ -1,6 +1,6 @@
 # Direct a speaking portrait
 
-The [three-second scene](examples/dialogue.json) mouths “Meet me at the lake,” pauses and smiles. The [mix](examples/dialogue.mix.json) speaks the three phrases on a shared timeline with a quiet score. Speech audio uses the installed macOS voice and FFmpeg. A silent render only needs the [engine setup](ONBOARDING.md).
+The [three-second scene](examples/dialogue.json) mouths “Meet me at the lake,” pauses and smiles. The [mix](examples/dialogue.mix.json) speaks the three phrases on a shared timeline with a quiet score. Speech uses the installed macOS voice. The [engine setup](ONBOARDING.md) is all it needs.
 
 ```sh
 ./run.sh agent describe person speech

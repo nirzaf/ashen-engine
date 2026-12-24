@@ -3,6 +3,9 @@
 .build/
 kits/
 takes/
+examples/*/pieces/
+examples/*/*.mp4
+examples/*/*.jpg
 __pycache__/
 .DS_Store
 .venv-metal/

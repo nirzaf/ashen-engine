@@ -40,7 +40,7 @@ Use a single set of objects, tracks and character seeds. Add this fragment to a 
 
 ## Preserve detail on delivery
 
-Use [Daybreak](examples/daybreak.json) for a one-second pan from rings and wire to a sky cut. Check capabilities before choosing HDR. Audio needs FFmpeg.
+Use [Daybreak](examples/daybreak.json) for a one-second pan from rings and wire to a sky cut. Check capabilities before choosing HDR.
 
 ```sh
 ./run.sh agent render daybreak --size 4k --fps 60 --quality film --codec h264 --cue 0.5:chime:0.6

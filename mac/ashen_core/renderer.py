@@ -6,6 +6,7 @@ record per object, and the GPU places, shades and traces the shared meshes.
 """
 import ctypes as ct
 from copy import copy
+from dataclasses import replace
 from functools import cache, lru_cache, partial
 from hashlib import sha256
 from itertools import product
@@ -15,9 +16,10 @@ from weakref import finalize, ref
 
 import numpy as np
 
-from .scene import Camera, Scene, unit, vector, view_matrix
+from .scene import Camera, Scene, Sun, unit, vector, view_matrix
 
 _MAC = Path(__file__).resolve().parents[1]
+_SHADOW_WORK = 6e7                                 # triangles the sun may draw for one frame
 
 
 @cache
@@ -29,7 +31,7 @@ def _library():
     ptr, uint, size, char = ct.c_void_p, ct.c_uint, ct.c_size_t, ct.c_char_p
     lib.ashen_core_create.argtypes = [uint, uint, uint, uint, char, char, size, uint, uint, uint]
     lib.ashen_core_create.restype = ptr
-    lib.ashen_core_draw.argtypes = [ptr, ptr, ptr, ptr, size, ptr, ptr, ct.c_int, ptr, ptr, char, size]
+    lib.ashen_core_draw.argtypes = [ptr, ptr, ptr, ptr, size, ptr, ptr, ct.c_int, ptr, ptr, ptr, char, size]
     lib.ashen_core_draw.restype = ct.c_int
     lib.ashen_core_read.argtypes = [ptr, uint, ptr, char, size]
     lib.ashen_core_read.restype = ct.c_int
@@ -39,6 +41,16 @@ def _library():
     lib.ashen_mesh_bind.restype = ct.c_int
     lib.ashen_mesh_pose.argtypes = [ptr, ptr, ptr, size, char, size]
     lib.ashen_mesh_pose.restype = ptr
+    lib.ashen_paint_create.argtypes = [ptr, ptr, ptr, ptr, char, size]
+    lib.ashen_paint_create.restype = ptr
+    lib.ashen_paint_release.argtypes = [ptr, ptr]
+    lib.ashen_paint_release.restype = None
+    lib.ashen_mesh_paint.argtypes = [ptr, ptr]
+    lib.ashen_mesh_paint.restype = None
+    lib.ashen_mesh_skin.argtypes = [ptr, ptr, ptr, uint, ptr, size, char, size]
+    lib.ashen_mesh_skin.restype = ct.c_int
+    lib.ashen_mesh_move.argtypes = [ptr, ptr, ptr, size, ptr, size, char, size]
+    lib.ashen_mesh_move.restype = ptr
     lib.ashen_mesh_release.argtypes = [ptr, ptr]
     lib.ashen_mesh_release.restype = None
     lib.ashen_mesh_matches.argtypes = [ptr, ptr, ptr, ptr, ptr]
@@ -88,15 +100,19 @@ class _Upload:
         # Read-only arrays cannot change under us. Check the others each pose.
         self.fixed = all(a is None or not a.flags.writeable for a in arrays)
         self.count = len(points)
-        detail = 0 if extra is None else (1 if extra.ndim == 1 else 6)
+        detail = 0 if extra is None else 1 if extra.ndim == 1 else 3 if hasattr(mesh, "wrap") else 6
         if extra is not None and self.data[2].size != self.count*detail:
-            raise ValueError("Surface detail needs one plume seed or six floats per vertex")
+            raise ValueError("Surface detail needs one plume seed, three floats of a wrap or six floats per vertex")
         error = ct.create_string_buffer(1024)
+        self.triangles = (self.count if corners is None else len(corners))//3
         self.handle = renderer._lib.ashen_mesh_create(
             renderer._handle, *self._pointers(), detail, self.count,
             0 if corners is None else len(corners), error, len(error))
         if not self.handle:
             raise RuntimeError(error.value.decode(errors="replace"))
+        if hasattr(mesh, "wrap"):
+            self.paint = renderer._paint(mesh.paint)
+            renderer._lib.ashen_mesh_paint(self.handle, self.paint)
 
     def _read(self):
         # Keep the converted arrays. The bounds scan reads the points again.
@@ -133,7 +149,41 @@ class _Posed:
             raise RuntimeError(error.value.decode(errors="replace"))
         # The light only needs to know how far the body reaches.
         self.reach = np.ascontiguousarray(mesh.reach, "f4")
-        self.address, self.count = self.reach.ctypes.data, len(self.reach)
+        self.address, self.count, self.triangles = self.reach.ctypes.data, len(self.reach), rest.triangles
+
+    def current(self, renderer, arrays):
+        return True
+
+
+class _Moved:
+    """A model from a file in one pose. The GPU changes its shapes and bends it by its bones."""
+
+    def __init__(self, renderer, mesh):
+        error, lib = ct.create_string_buffer(1024), renderer._lib
+        rest = self.rest = renderer._mesh(mesh.rest)
+        if getattr(rest, "bound", None) is not mesh.skin or getattr(rest, "looks", None) is not mesh.shapes:
+            skin, looks = mesh.skin, mesh.shapes
+            if skin is not None and (len(skin) != rest.count or skin.dtype != np.uint16):
+                raise ValueError("Every vertex needs a place on the bones")
+            if looks is not None and (looks.dtype.itemsize != 28 or looks["at"].max(initial=0) >= rest.count):
+                raise ValueError("A shape moves a vertex that is not there")
+            skin, looks = (None if a is None else np.ascontiguousarray(a) for a in (skin, looks))
+            if lib.ashen_mesh_skin(renderer._handle, rest.handle, None if skin is None else skin.ctypes.data,
+                                   0 if skin is None else skin.shape[1]//2, None if looks is None else looks.ctypes.data,
+                                   0 if looks is None else len(looks), error, len(error)):
+                raise RuntimeError(error.value.decode(errors="replace"))
+            rest.bound, rest.looks = mesh.skin, mesh.shapes
+            rest.most = 0 if skin is None else int(skin[:, :skin.shape[1]//2].max(initial=0))
+        bones = np.empty((0, 3, 4), "f4") if mesh.bones is None else np.ascontiguousarray(mesh.bones, "f4")
+        if mesh.bones is not None and rest.most >= len(bones):
+            raise ValueError("Every vertex needs a place on the bones")
+        moves = np.array([tuple(a) for a in mesh.amounts], [("first", "<u4"), ("count", "<u4"), ("amount", "<f4")])
+        self.handle = lib.ashen_mesh_move(renderer._handle, rest.handle, bones.ctypes.data, len(bones),
+                                          moves.ctypes.data, len(moves), error, len(error))
+        if not self.handle:
+            raise RuntimeError(error.value.decode(errors="replace"))
+        self.reach = np.ascontiguousarray(mesh.positions, "f4")
+        self.address, self.count, self.triangles = self.reach.ctypes.data, len(self.reach), rest.triangles
 
     def current(self, renderer, arrays):
         return True
@@ -157,6 +207,48 @@ def _sun_matrix(low, high, direction):
     proj[0, 0], proj[1, 1], proj[2, 2] = np.array([2., 2., -2.]) / (upper - lower)
     proj[:3, 3] = -(upper + lower) / (upper - lower) * np.array([1, 1, -1])
     return proj @ view
+
+
+class _Sun:
+    """What stands in the light, and the four maps that show its shadows: the
+    whole scene, then ever closer looks at what is near the camera."""
+
+    def __init__(self, low, high, spheres, triangles):
+        self.low, self.high, self.spheres, self.triangles = low, high, spheres, triangles
+
+    def fit(self, scene, eye, target, fov, aspect, size, part=0, parts=1):
+        """The light of one part of an exposure, each from its own point of the sun's disc."""
+        direction, wide = unit(scene.sun.direction, "sun direction"), .5
+        if parts > 1:
+            at, side = part*next(n for n in range(max(1, round(parts*.618)), parts+1) if np.gcd(n, parts) == 1) % parts, np.cross(direction, [0, 0, 1] if abs(direction[2]) < .99 else [0, 1, 0])
+            side /= np.linalg.norm(side)
+            spread = np.tan(np.radians(getattr(scene, "softness", .27)))*min(1, parts/8)*np.sqrt((at+.5)/parts)
+            direction = unit(direction+spread*(np.cos(at*2.39996)*side+np.sin(at*2.39996)*np.cross(direction, side)), "sun direction")
+            wide = np.array([(part*.7548777+.5) % 1, (part*.5698403+.5) % 1])
+        base = _sun_matrix(self.low, self.high, direction)
+        stretch = np.linalg.norm(base[:2, :3], axis=1)         # map widths in a metre
+        axes, start = base[:2, :3]/stretch[:, None], base[:2, 3]
+        levels, within = np.array([[1, 1, 0, 0]]+[[0, 0, 2, 2]]*3, "f4"), np.ones(len(self.spheres), np.uint8)
+        centre, reach = self.spheres[:, :3], self.spheres[:, 3]
+        away = np.linalg.norm(centre-eye, axis=1)
+        far = max(.1, float((away+reach).max(initial=0)))
+        close = away-reach
+        near = max(1.5*float(close[close > 0].min(initial=far)), far/216)
+        forward = (np.asarray(target, float)-eye)/max(1e-9, np.linalg.norm(np.asarray(target, float)-eye))
+        rim = np.tan(np.radians(fov)/2)*np.hypot(1, aspect)
+        for k in (1, 2, 3):
+            # A ball round everything seen up to this far. It keeps its size as the
+            # camera turns, and moves by whole dots, so that shadows hold still.
+            deep = 2**(np.ceil(2*np.log2(near*(far/near)**((3-k)/3)))/2)
+            middle = deep*min(1, (1+rim*rim)/2)
+            radius = 2**(np.ceil(8*np.log2(middle if rim < 1 else deep*rim))/8)
+            if (radius*stretch > .9).all():
+                continue
+            dot = 2*radius/size
+            place = (np.floor(axes @ (eye+forward*middle)/dot)+wide)*dot
+            levels[k] = [*1/(stretch*radius), *(-start/stretch-place)/radius]
+            within |= (np.abs(centre @ axes.T-place) < radius+reach[:, None]).all(axis=1).astype(np.uint8) << k
+        return base, levels, within
 
 
 def _seen(swarm, view, plane):
@@ -195,8 +287,8 @@ class Renderer:
         self._hdr = hdr
         self._gi = gi_samples if lighting == "gi" else 0
         self._exposure = 2.0**exposure
-        if type(subframes)!=int or not 1<=subframes<=32 or not 0<=aperture<=150:
-            raise ValueError("Use 1–32 subframes and a lens opening from 0 to 150 mm")
+        if type(subframes)!=int or not 1<=subframes<=128 or not 0<=aperture<=150:
+            raise ValueError("Use 1–128 subframes and a lens opening from 0 to 150 mm")
         if (aperture and subframes<2) or (focus is not None and (not aperture or not .001<=focus<=10000)):
             raise ValueError("Lens focus requires a positive aperture and multiple subframes")
         if not 0<=detail<=1 or (bloom is not None and not 0<=bloom<=1):
@@ -213,8 +305,10 @@ class Renderer:
         flags = int(self._trace) | (2 if self._gi else 0) | (4 if linear else 0) | (8 if hdr else 0)
         flags |= (16 if film else 0) | (32 if subframes>1 else 0)
         self._lock = RLock()
-        self._geometry_key = self._packed = self._uploaded = None
+        self._geometry_key = self._packed = self._uploaded = self._sunlit = None
+        self._shadow = shadow_size
         self._meshes = {}
+        self._paints = {}
         self._gone = []
         self._outputs = [0, 1, 2]
         self._lib = _library()
@@ -260,6 +354,7 @@ class Renderer:
             self._release()
             self._packed = self._uploaded = None
             self._meshes.clear()
+            self._paints.clear()
 
     def __enter__(self):
         return self
@@ -272,7 +367,7 @@ class Renderer:
         key = id(mesh)
         bent = hasattr(mesh, "bones")
         arrays = None if bent else (mesh.positions, mesh.normals,
-                  getattr(mesh, "surface", None) if hasattr(mesh, "surface") else getattr(mesh, "smoke", None),
+                  next((getattr(mesh, name) for name in ("wrap", "surface", "smoke") if hasattr(mesh, name)), None),
                   getattr(mesh, "corners", None))
         entry = self._meshes.get(key)
         if entry is not None:
@@ -280,7 +375,7 @@ class Renderer:
                 return entry
             self._lib.ashen_mesh_release(self._handle, entry.handle)
             del self._meshes[key]
-        entry = _Posed(self, mesh) if bent else _Upload(self, mesh, arrays)
+        entry = _Moved(self, mesh) if hasattr(mesh, "skin") else _Posed(self, mesh) if bent else _Upload(self, mesh, arrays)
         gone = self._gone
         # The callback may run on any thread. Free the memory at the next pose.
         entry.watch = ref(mesh, lambda _: gone.append((key, entry_ref())))
@@ -288,22 +383,42 @@ class Renderer:
         self._meshes[key] = entry
         return entry
 
+    def _paint(self, paint):
+        """Pictures go up once and leave with the last thing they cover."""
+        key = id(paint)
+        if key not in self._paints:
+            pictures = [None if a is None else np.ascontiguousarray(a, "u1") for a in paint.pictures]
+            for a in pictures:
+                if a is not None and (a.ndim != 3 or a.shape[2] != 4 or max(a.shape) > 16384):
+                    raise ValueError("A picture needs rows of 8-bit RGBA, up to 16384 across")
+            pixels = (ct.c_void_p*4)(*[None if a is None else a.ctypes.data for a in pictures])
+            sizes = (ct.c_uint*8)(*[n for a in pictures for n in ((0, 0) if a is None else a.shape[1::-1])])
+            numbers, error = np.ascontiguousarray(paint.numbers, "f4"), ct.create_string_buffer(1024)
+            handle = self._lib.ashen_paint_create(self._handle, pixels, sizes, numbers.ctypes.data, error, len(error))
+            if not handle:
+                raise RuntimeError(error.value.decode(errors="replace"))
+            gone = self._gone
+            self._paints[key] = handle, ref(paint, lambda _: gone.append((key, None)))
+        return self._paints[key][0]
+
     def _place(self, scene, shadows):
+        faded = []
         while self._gone:
             key, entry = self._gone.pop()
+            if entry is None and key in self._paints and self._paints[key][1]() is None:
+                faded.append(self._paints.pop(key)[0])
             if entry is not None and self._meshes.get(key) is entry:
                 self._lib.ashen_mesh_release(self._handle, entry.handle)
                 del self._meshes[key]
+        for paint in faded:                            # after every mesh that wore it
+            self._lib.ashen_paint_release(self._handle, paint)
         items = scene.objects
         count = len(items)
-        direction = unit(scene.sun.direction, "sun direction")
         if not count:
-            return np.empty((0, 32), "f4"), None, None, False, np.eye(4), items
+            return np.empty((0, 32), "f4"), None, None, False, None, items
         if any(hasattr(item, "records") for item in items):
-            return self._crowd(items, shadows, direction)
-        records, handles, casts, shaded, box, held = self._singles(items, shadows)
-        light = np.eye(4) if box is None else _sun_matrix(*box, direction)
-        return records, handles, casts, shaded, light, held
+            return self._crowd(items, shadows)
+        return self._singles(items, shadows)
 
     def _singles(self, items, shadows):
         count = len(items)
@@ -322,7 +437,7 @@ class Renderer:
         grid[:, :, 3] = finish[:, :3]
         records[:, 24:] = finish[:, 3:]
         lit = np.flatnonzero(casts & 1) if shadows else ()
-        bounds = None
+        sun = None
         if len(lit):
             box = np.empty((len(lit), 6), "f4")
             points = np.array([uploads[i].address for i in lit], np.uint64)
@@ -330,36 +445,41 @@ class Renderer:
             local = np.ascontiguousarray(turns[lit], "f4")
             self._lib.ashen_mesh_bounds(points.ctypes.data, sizes.ctypes.data, local.ctypes.data,
                                         len(lit), box.ctypes.data)
-            low = (box[:, :3] + places[lit]).min(axis=0)
-            high = (box[:, 3:] + places[lit]).max(axis=0)
-            bounds = low, high
+            low, high = box[:, :3]+places[lit], box[:, 3:]+places[lit]
+            spheres, triangles = np.zeros((count, 4)), np.zeros(count)
+            spheres[lit, :3], spheres[lit, 3] = (low+high)/2, np.linalg.norm(high-low, axis=1)/2
+            triangles[lit] = [uploads[i].triangles for i in lit]
+            sun = _Sun(low.min(axis=0), high.max(axis=0), spheres, triangles)
         # Hold the objects so their meshes outlive this pose on the GPU.
-        return records, handles, casts, len(lit) > 0, bounds, [item.mesh for item in items]
+        return records, handles, casts, len(lit) > 0, sun, [item.mesh for item in items]
 
-    def _crowd(self, items, shadows, direction):
+    def _crowd(self, items, shadows):
         """Join swarms, which bring their own records, with single objects."""
-        blocks, handles, casts, low, high, start = [], [], [], [], [], 0
+        blocks, handles, casts, suns, start = [], [], [], [], 0
         while start < len(items):
             item, end = items[start], start+1
             if hasattr(item, "records"):
+                upload = self._mesh(item.mesh)
                 blocks.append(item.records)
-                handles.append(np.full(item.count, self._mesh(item.mesh).handle, np.uint64))
+                handles.append(np.full(item.count, upload.handle, np.uint64))
                 casts.append(np.full(item.count, _rays(item), np.uint8))
-                box = item.low, item.high
+                sun = None
+                if shadows and item.casts_shadow and item.count:
+                    sun = _Sun(item.low, item.high, np.column_stack((item.records[:, 3:12:4], item.reach)),
+                               np.full(item.count, upload.triangles))
             else:
                 while end < len(items) and not hasattr(items[end], "records"):
                     end += 1
-                records, mesh, cast, _, box, _ = self._singles(items[start:end], shadows)
+                records, mesh, cast, _, sun, _ = self._singles(items[start:end], shadows)
                 blocks.append(records)
                 handles.append(mesh)
                 casts.append(cast)
-            if shadows and (casts[-1] & 1).any() and box is not None:
-                low.append(box[0])
-                high.append(box[1])
+            suns.append(sun or _Sun(np.full(3, np.inf), np.full(3, -np.inf), np.zeros((len(blocks[-1]), 4)), np.zeros(len(blocks[-1]))))
             start = end
-        light = _sun_matrix(np.min(low, axis=0), np.max(high, axis=0), direction) if low else np.eye(4)
+        low, high = np.min([s.low for s in suns], axis=0), np.max([s.high for s in suns], axis=0)
+        sun = _Sun(low, high, np.concatenate([s.spheres for s in suns]), np.concatenate([s.triangles for s in suns]))
         return (np.concatenate(blocks), np.concatenate(handles), np.concatenate(casts),
-                bool(low), light, [item.mesh for item in items])
+                bool(np.isfinite(low).all()), sun if np.isfinite(low).all() else None, [item.mesh for item in items])
 
     def _prepare(self,scene,shadows):
         # Only immutable Studio geometry gets a token. Any moving pose,
@@ -410,8 +530,6 @@ class Renderer:
         32 samples cost the host the same as two. The objects must match one
         to one: the same order, and the same layout in meshes that deform.
         """
-        if self._trace:
-            raise ValueError("A swept shutter needs raster lighting")
         (first, a), (last, b) = opening, closing
         with self._lock:
             geometry = self._pair(first, last, a, b, shadows)
@@ -420,17 +538,30 @@ class Renderer:
             total = self._subframes
             stride = next((n for n in range(max(1, round(total*.382)), total) if np.gcd(n, total) == 1), 1)
             focus = [getattr(x, "focus_m", None) for x in (first, last)]
+            lamps = [np.asarray(getattr(x, "lamps", ()), float) for x in (first, last)]
+            if lamps[0].shape != lamps[1].shape:
+                raise ValueError("Lamps may not appear or leave during a swept exposure")
             for i in range(total):
                 k = (i+.5)/self._subframes
                 between = lambda x, y: (1-k)*np.asarray(x, float)+k*np.asarray(y, float)
                 scene = copy(first)
                 scene.surface_time = float(between(first.surface_time, last.surface_time))
+                scene.sun = Sun(tuple(between(first.sun.direction, last.sun.direction)), float(between(first.sun.power, last.sun.power)),
+                                tuple(between(first.sun.color, last.sun.color)))
+                scene.ambient, scene.fog = float(between(first.ambient, last.ambient)), float(between(first.fog, last.fog))
+                scene.horizon, scene.zenith = tuple(between(first.horizon, last.horizon)), tuple(between(first.zenith, last.zenith))
+                for word in ("air", "clouds", "stars"):
+                    if hasattr(first, word):
+                        setattr(scene, word, float(between(getattr(first, word), getattr(last, word))))
+                if lamps[0].size:
+                    scene.lamps = between(*lamps)
                 if hasattr(first, "area_position"):
                     scene.area_position = tuple(between(first.area_position, last.area_position))
                 if None not in focus:
                     scene.focus_m = float(between(*focus))
-                camera = Camera(tuple(between(a.eye, b.eye)), tuple(between(a.target, b.target)),
-                                float(between(a.fov, b.fov)), a.near, a.far)
+                lean = {"roll": float(between(a.roll, b.roll))} if hasattr(a, "roll") else {}
+                camera = replace(a, eye=tuple(between(a.eye, b.eye)), target=tuple(between(a.target, b.target)),
+                                 fov=float(between(a.fov, b.fov)), **lean)
                 result = self._sample(scene, camera, shadows, i, frame_time, geometry, k, i*stride % total)
             return result
 
@@ -491,21 +622,34 @@ class Renderer:
         plane = float(scene.reflection_z) if reflection else 0.0
         if not np.isfinite([plane, scene.surface_time]).all():
             raise ValueError("reflection_z and surface_time must be finite")
-        records, handles, casts, shaded, light, _, *closing = geometry
+        records, handles, casts, shaded, sun, _, *closing = geometry
+        if not i:
+            self._sunlit, self._parts = None, 0
+        if sun and not self._parts:
+            # Draw the shadows again and again through the exposure, each time from another
+            # point of the sun and another moment, as often as the size of the scene allows.
+            near = sun.fit(scene, eye, camera.target, camera.fov, self.width/self.height, self._shadow)[2]
+            work = float((sun.triangles*(1+(near >> 1 & 1)+(near >> 2 & 1)+(near >> 3 & 1))).sum())
+            self._parts = int(np.clip(_SHADOW_WORK/max(1., work), 1, total))
+        if sun and (part := i*self._parts//total, id(sun)) != self._sunlit:
+            self._light = sun.fit(scene, eye, camera.target, camera.fov, self.width/self.height, self._shadow, part, self._parts)
+            self._sunlit = part, id(sun)
+        light, levels, within = self._light if sun else (np.eye(4), np.array([[1, 1, 0, 0]]+[[0, 0, 2, 2]]*3), None)
         known = self._uploaded is geometry
         if known:
             self._device["geometry_reuses"] += 1
         swept = bool(closing) and not known
 
-        lamps = np.asarray(getattr(scene, "lamps", ()), "f4").reshape(-1, 3, 4)
-        if len(lamps) > 16 or not np.isfinite(lamps).all():
-            raise ValueError("Use up to 16 lamps with finite settings")
+        lamps = np.asarray(getattr(scene, "lamps", ()), "f4").reshape(-1, 4, 4)
+        if len(lamps) > 64 or not np.isfinite(lamps).all():
+            raise ValueError("Use up to 64 lamps with finite settings")
 
         def view(matrix, position, mirror_mode):
             # Layout matches CoreView in Core.metal, with column-major matrices.
-            values = np.zeros((71, 4), "f4")
-            values[22, 0] = len(lamps)
-            values[23:23+3*len(lamps)] = lamps.reshape(-1, 4)
+            values = np.zeros((283, 4), "f4")
+            values[22, :2] = len(lamps), getattr(scene, "air", 0)
+            values[23:27] = levels
+            values[27:27+4*len(lamps)] = lamps.reshape(-1, 4)
             values[:4] = matrix.T
             values[4:8] = np.linalg.inv(matrix).T
             values[8:12] = light.T
@@ -545,7 +689,8 @@ class Renderer:
                 None if casts is None else casts.ctypes.data, len(records),
                 main.ctypes.data, None if reflected is None else reflected.ctypes.data,
                 output, closing[0].ctypes.data if swept else None,
-                closing[1].ctypes.data if swept and closing[1] is not None else None, error, len(error),
+                closing[1].ctypes.data if swept and closing[1] is not None else None,
+                None if within is None else within.ctypes.data, error, len(error),
             )
         if status:
             if output >= 0:

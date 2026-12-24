@@ -16,7 +16,7 @@ Run from the checkout root. Ashen synthesizes music and effects locally at 48 kH
 | Recreate the Astra soundtrack | `./run.sh agent sound 17.5 --soundtrack astra` |
 | Score the original eight-second Bridge flight | `./run.sh agent score /path/to/bridge.mp4 --mix @examples/bridge_sound.json` |
 
-Music and effects WAVs use 16-bit PCM and work with the standard Mac setup. Install [FFmpeg](ONBOARDING.md) for dialogue, movies with sound or local clips. Scoring existing films also requires ffprobe. The engine mixes in floating point before encoding AAC at 256 kb/s for movies.
+Everything here works with the standard Mac setup. WAVs use 16-bit PCM. For movies the engine mixes in floating point and encodes AAC at 320 kb/s with the Mac's own encoder. Linux uses the FFmpeg that comes with its setup.
 
 Use the returned `file`. Each run creates a fresh take. The `receipt` keeps the full cue sheet and detected accents under `sound` or `plan.sound`. Replies summarize long lists. Use `--dry-run` to check timings and options before export. Cut detection runs during production.
 
@@ -47,7 +47,7 @@ Set `room` to `studio` for close reflections or `hall` for a longer stereo decay
 }
 ```
 
-Speech uses the default installed macOS voice through `say` and requires FFmpeg, including for a standalone WAV. Check `sound.dialogue` in capabilities for the two executables. A dry run checks the inputs without speaking. The actual sound depends on the installed system voice. The text is saved in the receipt. For a performed voice, bring a local recording with `--clip`.
+Speech uses the default installed macOS voice through `say`. Check `sound.dialogue` in capabilities. A dry run checks the inputs without speaking. The actual sound depends on the installed system voice. The text is saved in the receipt. For a performed voice, bring a local recording with `--clip`.
 
 - Give up to 32 phrases, each with `at`, `duration` (0.12–30 seconds) and `text` (1–320 printable characters without square brackets). The phrase must fit inside the output. Leave gaps for pauses. Stay near a normal speaking rate. If timing is too far from the synthesized length, the error suggests a duration.
 - Set each phrase's `gain` from 0 to 2. During speech, `duck` lowers the generated music in advance of the line and restores it gradually. The default 0.72 leaves 28% of the music level. Zero leaves it unchanged. This control does not change footstep levels or apply to imported clips.
@@ -118,9 +118,9 @@ Separate notes with spaces. Use uppercase A–G and octave 1–7, with optional 
 ./run.sh agent score /path/to/film.mp4 --replace-audio --soundtrack tension
 ```
 
-The local CLI accepts MP4, MOV, M4V, MKV, WebM and AVI movies. It copies the first video stream into MP4, MOV or MKV. Other video streams, subtitles and extra tracks are omitted. By default it keeps the first audio track in the mix and lowers generated audio to 23%. Use `--replace-audio` to omit the previous soundtrack in the new take. The original file stays intact.
+The local CLI accepts MP4, MOV and M4V movies, and MKV, WebM and AVI when FFmpeg is installed. It copies the first video stream into MP4, MOV or MKV. Other video streams, subtitles and extra tracks are omitted. By default it keeps the first audio track in the mix and lowers generated audio to 23%. Use `--replace-audio` to omit the previous soundtrack in the new take. The original file stays intact.
 
-Repeat `--clip` for up to 16 local audio files FFmpeg can decode. For precise edits use `"clips":[{"at":1,"file":"voice.wav","trim":0.3,"duration":2,"gain":0.8}]` inside a mix. Paths are relative to the checkout or absolute. Trim skips seconds at the beginning of the recording. Keep your recordings for revisions.
+Repeat `--clip` for up to 16 local recordings, such as M4A, MP3, WAV, AIFF or FLAC, or a movie with sound. For precise edits use `"clips":[{"at":1,"file":"voice.wav","trim":0.3,"duration":2,"gain":0.8}]` inside a mix. Paths are relative to the checkout or absolute. Trim skips seconds at the beginning of the recording. Keep your recordings for revisions.
 
 ## MCP and Python
 
@@ -132,6 +132,6 @@ MCP uses the same mix fields as top-level arguments. Pass data only. Local clip 
 | `ashen_sound` | `{"seconds":3,"parts":[{"voice":"choir","notes":"D4+A4:6"}],"cues":[{"at":1,"kind":"bell"}]}` |
 | `ashen_score` | `{"take":"shot-abcdefgh","soundtrack":"tension","replace_audio":true}` |
 
-Substitute the actual `take` returned by a movie render or score. Use `ashen_capabilities` for installed audio tools and choices. See [MCP setup](STUDIO.md#connecting-an-mcp-client).
+Substitute the actual `take` returned by a movie render or score. Use `ashen_capabilities` for the sounds, voices and rooms you can choose. See [MCP setup](STUDIO.md#connecting-an-mcp-client).
 
 For a trusted [Python shot](STUDIO.md#python-shots), set `SOUNDTRACK = "astra"` or assign the mix dictionary to `SOUNDTRACK`. An explicit `--soundtrack` replaces that setting. To generate arbitrary samples, define `score(t)` instead. Built-in audio options take precedence over that callback. To add effects to an existing custom score, run `agent score` on its finished movie.

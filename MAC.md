@@ -29,7 +29,7 @@ Full-size modes use 1920 × 1080 with eight time and subpixel offsets per frame.
 
 ### Score the flight
 
-After `./run.sh full --fps 60`, replace `NAME` with the printed take folder name. With FFmpeg and ffprobe on PATH, run
+After `./run.sh full --fps 60`, replace `NAME` with the printed take folder name. Then run
 
 ```sh
 ./run.sh agent score takes/NAME/Bridge-60fps.mp4 --mix @examples/bridge_sound.json
@@ -44,7 +44,7 @@ The [nine cues](examples/bridge_sound.json) follow the eight-second camera move.
 ./run.sh shot examples/observatory.py render --size 4k
 ```
 
-[First Light](examples/observatory.py) runs for six seconds. The board needs only the Mac setup. The stereo score requires FFmpeg on PATH. See [Python shots](STUDIO.md#python-shots) for the script API, [JSON scenes](STUDIO.md#data-edits-and-agent-tools) for editable data and [characters](CHARACTERS.md) for people and motion.
+[First Light](examples/observatory.py) runs for six seconds. It has its own stereo score. See [Python shots](STUDIO.md#python-shots) for the script API, [JSON scenes](STUDIO.md#data-edits-and-agent-tools) for editable data and [characters](CHARACTERS.md) for people and motion.
 
 ## Core and custom scenes
 
@@ -126,7 +126,7 @@ The two 30 fps runs used identical time and subpixel samples and the same genera
 | Ray tracing, MetalFX or HEVC is unavailable | Read `./run.sh agent capabilities`. Apply the suggested settings when they satisfy the brief. For a basic preview use `./run.sh agent preview start` with default settings. Disclose any requested feature that cannot run. |
 | MCP cannot launch or times out | Run setup first. Use an executable absolute launcher path, `agent` and `serve` as separate arguments, and a timeout long enough for the movie. Check for a completed take before retrying. [MCP guide](STUDIO.md#connecting-an-mcp-client) |
 | Scene edits disappear | Pass the latest revision ID and the quality options again. If an animation track drives the field, update the track. |
-| The score fails | Locate the silent film and receipt. Fix FFmpeg or the score, then [rescore the take](STUDIO.md#output). |
+| The score fails | Locate the silent film and receipt. Fix the score, then [rescore the take](STUDIO.md#output). |
 | Bridge MP4 encoding fails | Run `./run.sh encode takes/NAME` on a completed Bridge take. This command expects the original PNG sequence and receipt. |
 
 ## Code map

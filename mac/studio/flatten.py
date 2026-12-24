@@ -29,15 +29,20 @@ def _figure(surface):
     return out
 
 
-def _single(chunk, item, pick):
+def _single(chunk, item, pick, optics):
     mesh, mat = item.mesh, item.material
     chunk[:, :3] = (mesh.positions @ item.transform.T + item.position)[pick]
     chunk[:, 3:6] = (mesh.normals @ np.linalg.inv(item.transform))[pick]
     chunk[:, 6:15] = (*mat.linear_rgb(), mat.roughness, mat.metallic, mat.grain, mat.reflection,
                       getattr(mat, "emission", 0), getattr(mat, "tag", 0))
+    if optics:
+        # How much light passes, brushing and wall thickness, packed as in a Metal record.
+        packed = (round(getattr(mat, "transmission", 0)*255) + 256*round(getattr(mat, "brush", 0)*255)
+                  + 65536*round(getattr(mat, "thickness", 0)*1000))
+        chunk[:, 15] = packed if item.casts_shadow else -packed-1
 
 
-def _swarm(chunk, item, pick):
+def _swarm(chunk, item, pick, optics):
     """Place every copy from its record. See studio.swarm for the layout."""
     r, mesh = item.records, item.mesh
     copies = chunk.reshape(item.count, -1, chunk.shape[1])
@@ -45,17 +50,23 @@ def _swarm(chunk, item, pick):
     copies[..., :3] = mesh.positions[pick] @ place[:, :, :3].transpose(0, 2, 1) + place[:, None, :, 3]
     copies[..., 3:6] = mesh.normals[pick] @ normal[:, :, :3].transpose(0, 2, 1)
     copies[..., 6:9], copies[..., 9:12], copies[..., 12:15] = r[:, None, 24:27], r[:, None, 28:31], normal[:, None, :, 3]
+    if optics:
+        copies[..., 15] = r[:, None, 27]
 
 
-def flatten(scene, shadows=True, local=False, figures=False):
-    """Return (vertices, casters). Smoke needs a translucent pass, so it is left out.
+def flatten(scene, shadows=True, local=False, optics=False):
+    """Return (vertices, casters).
 
     local adds three columns with each corner's position in its own mesh.
-    figures keeps a generated character's own surface data for a renderer that
-    shades skin, hair and eyes itself, as the Linux film path does.
+    optics is for a renderer with all of Core.metal's surfaces, such as OpenGL.
+    It adds a column for glass and brushed metal, keeps the skin, hair and eyes
+    of a generated character and draws smoke. Otherwise characters get plain
+    materials and smoke is left out.
     """
-    width = 18 if local else 15
-    items = [item for item in scene.objects if not hasattr(item.mesh, "smoke")]
+    width = 15+optics+3*local
+    items = [item for item in scene.objects if optics or not hasattr(item.mesh, "smoke")]
+    if not optics and any(getattr(item.mesh, "paint", None) for item in items):
+        raise RuntimeError("Pictures need the Metal or the OpenGL renderer")
     if not items:
         return np.empty((0, width), "f4"), None
     corners = [getattr(item.mesh, "corners", None) for item in items]
@@ -72,12 +83,14 @@ def flatten(scene, shadows=True, local=False, figures=False):
         start += size
         if not size:
             continue
-        (_swarm if hasattr(item, "records") else _single)(chunk, item, pick)
+        (_swarm if hasattr(item, "records") else _single)(chunk, item, pick, optics)
         if hasattr(mesh, "surface"):
-            surface = np.asarray(mesh.surface, "f4") if figures else _figure(mesh.surface)
+            surface = np.asarray(mesh.surface, "f4") if optics else _figure(mesh.surface)
             chunk[:, 6:12] = np.tile(surface[pick], (count, 1))
+        if hasattr(mesh, "smoke"):
+            chunk[:, 11] = 2+np.asarray(mesh.smoke, "f4")[pick]
         if local:
-            chunk[:, 15:] = np.tile(mesh.positions[pick], (count, 1))
+            chunk[:, -3:] = np.tile(mesh.positions[pick], (count, 1))
     normals = vertices[:, 3:6]
     normals /= np.linalg.norm(normals, axis=1, keepdims=True)
     casters = None

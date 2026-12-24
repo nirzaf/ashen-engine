@@ -108,9 +108,18 @@ class Skeleton:
 
     def standing(self, t, do=(), pose=None, life=0., heading=None):
         """Where every bone is at time t: turns and shifts in its own frame, and where the whole of it has gone."""
-        total, go, face = self.mover.at(do, t, heading, life); total = dict(total)
-        for k, v in (pose or {}).items(): v = v if np.ndim(v) == 2 else rotate(*v).astype(float); total[k] = total[k] @ v if k in total else v
-        R, T = self.turns(total); F = rotate(0, 0, face).astype(float); return F @ R, (T+go) @ F.T
+        if isinstance(pose, (list, tuple)):
+            a, b, u = between_poses(pose, t); ends = [(q, g, f+k.get("heading", 0)) for k in (a, b) if k for q, g, f in [self.turned(t, do, k.get("pose"), life, heading)]]; made = self.mover.blend(*ends, u) if b else ends[0]
+        else: made = self.turned(t, do, pose, life, heading)
+        total, go, face = made; R, T = self.turns(total); F = rotate(0, 0, face).astype(float); return F @ R, (T+go) @ F.T
+
+    def turned(self, t, do, pose, life, heading):
+        """Every joint's turn in one pose, how far the body has gone and which way it faces."""
+        put = {k: v for k, v in (pose or {}).items() if isinstance(v, dict)}; total, go, face = self.mover.at(do, t, heading, life, put); total = dict(total)
+        for k, v in (pose or {}).items():
+            if k in put: continue
+            v = v if np.ndim(v) == 2 else rotate(*v).astype(float); total[k] = total[k] @ v if k in total else v
+        return self.mover.hands(total, go, put) if put else total, go, face
 
     def breath(self, t, life=1.):
         """How much every bone's surroundings swell with a breath, as a share of their thickness."""
@@ -128,6 +137,15 @@ class Skeleton:
     def places(self, R, T):
         """Where the joints are, by name."""
         return {l.name+(f".{k}" if k else ""): R[b := self.start[i]+min(k, max(0, len(l.joints)-2))] @ l.joints[k]+T[b] for i, l in enumerate(self.limbs) for k in range(len(l.joints))}
+
+
+def between_poses(poses, t):
+    """The two poses time t lies between, and how far along it is. Each one is there `at` its second and stays for `hold`."""
+    own = sorted(poses, key=lambda q: q["at"]); k = sum(q["at"] <= t for q in own)
+    if k == 0: return own[0], None, 0.
+    left = own[k-1]["at"]+own[k-1].get("hold", 0)
+    if k == len(own) or t <= left: return own[k-1], None, 0.
+    return own[k-1], own[k], (t-left)/max(own[k]["at"]-left, 1e-6)
 
 
 def swing(beat=1.5, loss=.42, long=54):

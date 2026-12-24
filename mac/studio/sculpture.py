@@ -16,14 +16,14 @@ from functools import lru_cache
 from pathlib import Path
 
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageOps
 from scipy.sparse import coo_matrix, csr_matrix, diags
 from scipy.sparse.linalg import splu
 from scipy.spatial import cKDTree
 
-from . import bones as bones_, clay as clay_, human, rig, strands
+from . import bones as bones_, clay as clay_, human, match as match_, rig, strands, whole as whole_
 from .bones import BIND, Bent, Binding, lumps, outer, smooth, told
-from .clay import KEPT, LIBRARY, LOOKS, VERBS, VIEWS, Clay, coat, keep, normals, pieces
+from .clay import KEPT, LOOKS, VERBS, VIEWS, Clay, coat, keep, normals, pieces
 from .figures import font
 from .schema import Problem
 from .sculpt import Figure, indices
@@ -31,21 +31,154 @@ from .sculpt import Figure, indices
 ROOT = Path(__file__).resolve().parents[2]
 HOME, SHIPPED = ROOT/"takes/sculptures", ROOT/"examples/sculptures"
 NAME = r"[a-z0-9][a-z0-9_-]{0,39}"
-READY = {"body": human.body, "suit": human.suit, "shirt": human.shirt, "jeans": human.jeans, "shoes": human.shoes}
+READY = {"body": human.body, "suit": human.suit, "shirt": human.shirt, "jeans": human.jeans, "shoes": human.shoes, "teeth": human.teeth}
 GROWN = ("hair", "brows", "lashes", "beard", "fur")
-CODE = "".join(str(Path(q).stat().st_mtime_ns) for q in (__file__, *(m.__file__ for m in (bones_, clay_, human, rig, strands))))      # what is kept is made again when any of these changes
-PLAIN = {"look", "color", "from", "worn", "slack", "stiff", "gap", "grow", "on", "length", "part", "wave", "sweep", "volume", "count", "lie", "width", "spread", "curl",
-         "eye", "lids", "size", "iris", "gaze", "pupil", "mirror", "roughness", "metalness", "grain", "finest", "coarse"}
-PERSON = {"measures": {}, "parts": {
-    "skin": {"from": "body", "look": "skin", "color": "#dab19b"}, "eyes": {"eye": [3.12, -7.0, human.EYES], "color": "#5a7078", "mirror": True},
-    "hair": {"grow": "hair", "on": "skin", "color": "#5a412f"}, "brows": {"grow": "brows", "on": "skin", "color": "#4a3527"}, "lashes": {"grow": "lashes", "on": "skin", "color": "#5a412f"},
+CODE, FIT = (hashlib.sha1(b"".join(Path(q).read_bytes() for q in made)).hexdigest() for made in ((__file__, *(m.__file__ for m in (bones_, clay_, human, rig, strands)), ROOT/"mac/metal/Clay.cpp"), (match_.__file__,)))      # what is kept is made again when any of these says something else
+PROBE = np.stack(np.meshgrid(np.linspace(-40, 40, 9), np.linspace(-20, 20, 7), np.linspace(0, 190, 24), indexing="ij"), -1).reshape(-1, 3)      # where a change of shape is looked at to know it again
+PLAIN = {"look", "color", "from", "worn", "slack", "stiff", "gap", "grow", "on", "length", "part", "wave", "sweep", "volume", "count", "lie", "width", "spread", "curl", "bun", "locks", "loose", "drawn", "streaks",
+         "eye", "lids", "size", "iris", "gaze", "pupil", "mirror", "roughness", "metalness", "grain", "finest", "coarse", "whole"}
+PERSON = {"measures": {"jaw": 0.9, "cheeks": 1.05, "full": 0.45, "nose": 0.82}, "parts": {
+    "skin": {"from": "body", "look": "skin", "color": "#dab19b"}, "eyes": {"eye": [3.12, -7.0, human.EYES], "iris": .66, "color": "#5a7078", "mirror": True},
+    "hair": {"grow": "hair", "on": "skin", "color": "#5a412f"}, "brows": {"grow": "brows", "on": "skin", "color": "#5a4130", "volume": .72}, "lashes": {"grow": "lashes", "on": "skin", "color": "#5a412f"},
     "shirt": {"from": "shirt", "look": "cloth", "color": "#d9d2c6", "worn": ["skin", "jeans"], "slack": 1.04, "gap": .32},
     "jeans": {"from": "jeans", "look": "cloth", "color": "#475a72", "worn": ["skin", "shoes"], "slack": 1.045, "stiff": 2., "gap": .3}, "shoes": {"from": "shoes", "look": "leather", "color": "#e4e0d8"}}}
 BLANK = {"parts": {"body": {"look": "matte", "color": "#b8a48c", "middle": {"add": "ball", "at": [0, 0, 15], "size": [12, 12, 15]}}}}
 WORDS = {"verbs": "add, cut and keep shape it; swell, crease and rough work its surface, rough with grain size and kind smooth, fine, folds or plates (scales, cobbles); paint colours it; open and hold are for a worn part",
          "shapes": "ball at size turn | limb path [[x,y,z,radius],...] | block at size round | loft rows [[z, half width, front y, back y],...] | plate outline thick | web paths thick sag, a skin stretched over two or more lines | plane at away | wrap of out",
          "options": "soft blends, mirror repeats it on the other side, on front/back/left/right/top/bottom draws points as [across, up] and finds the surface, width and strength fade it, color and look change it",
-         "parts": "look is "+", ".join((*LOOKS, "matte", "metal", "gloss"))+". eye [x,y,z] sets eyes with their own lids (lids from 0 bare to 1 shut, iris is its size, gaze [right, up] in degrees), grow fur, hair or beard covers a part, worn [part] hangs cloth on it"}
+         "parts": "look is "+", ".join((*LOOKS, "matte", "metal", "gloss"))+". eye [x,y,z] sets eyes with their own lids (lids from 0 bare to 1 shut, iris is its size, gaze [right, up] in degrees), grow fur, hair or beard covers a part, worn [part] hangs cloth on it",
+         "match": "match {name: {picture: file, box: [left, top, right, bottom], points: {place: [x, y]}, edges: [[[x, y], ...]], paint: true}} shapes it until every named place lies where the picture has it, over several pictures at once, then takes their colours. A picture named body shows the whole figure: mark its joints, name the limb of each edge, and it takes the pose, proportions, flesh and colours from there. More views of the same stance get \"same\": \"body\" and \"from\": right, back, left or degrees. spots {name: [x, y, z]} names places of your own, and whole: true keeps a hard part such as glasses from bending",
+         "shift": "shift {place: [x, y, z]} sends named places of the face, or spots of your own, that many centimetres from where they are, and all between them follows smoothly on both sides. The best way to change a face: {\"chin\": [0, -0.3, 0.2], \"left eye outer\": [0.3, 0, 0.1]}",
+         "push": "push {name: {at, size, soft, move, grow, turn, mirror}} moves or grows a region of everything that is there, to match a face or a drawing",
+         "pose": "in a scene, left_arm {at [x,y,z], palm, fingers, grip} puts a hand there and left_leg {at} a foot; a list of {at seconds, hold, pose} goes from pose to pose"}
+
+
+MATCH = 'Name a picture and mark places in it, in its pixels: {"face": {"picture": "/path/face.jpg", "points": {"chin": [580, 898], "left eye outer": [747, 644]}, "edges": [[[410, 755], [500, 850], [580, 898]]]}}. With "paint": true it also takes the colours of the picture. Under the name body, or with "shows": "body", mark the joints of the whole figure instead, with edges by limb: {"left_leg": [[[478, 744], [466, 856]]]}'
+
+
+SHIFT = 'Send named places somewhere, in centimetres from where they are, such as {"chin": [0, -0.4, 0.2], "left eye outer": [0.3, 0, 0.1]}. y goes away, so forward is minus. The other side follows'
+
+
+def opened(doc, made, m, shape, views):
+    """What is still off at the eyes once a face has its shape. A smooth change cannot open an eye by two millimetres, and that is what a likeness hangs on."""
+    home = places(doc, made, m); sum_ = {}
+    for k, v in views.items():
+        w = max(float(v.turn[1][1]), 0)**4
+        for n, px in (doc["match"][k].get("points") or {}).items():
+            if " eye " in n and n in home and w > .05: x, y = (v(shape(home[n]))[0]-px)/np.exp(v.v[3]); a = sum_.setdefault(n, [0., 0.]); a[0] = a[0]+w*(y*v.turn[2]-x*v.turn[0]); a[1] += w
+    return {n: np.clip(a/w, -.4, .4).tolist() for n, (a, w) in sum_.items()}
+
+
+def sent(doc, made, m, shape, views=None):
+    """The smooth change that takes named places where `shift` sends them, after what the pictures did."""
+    go = {**(opened(doc, made, m, shape, views) if shape and views and person(doc) else {}), **(doc.get("shift") or {})}
+    if not go: return None
+    home = places(doc, made, m); odd = [k for k in go if k not in home]
+    if odd: raise Problem("set.shift", f"No place called {', '.join(odd)}. There are: {', '.join(home) or 'none, name some with spots'}")
+    at = {k: shape(v)[0] if shape else v for k, v in home.items()}; p = made[main(doc, made)][0].astype(float)[::3]; return match_.shifted(shape(p) if shape else p, at, go)
+
+
+def pushes(doc):
+    """What pushes everything that is already there, as a mover of points, or nothing. Each push takes hold of an
+    egg `at` with `size`, lets go over `soft`, and moves, grows or turns what it holds. One after the other."""
+    held = []
+    for n, q in (doc.get("push") or {}).items():
+        try:
+            at, size = np.array(q["at"], float), np.broadcast_to(np.array(q.get("size", 1.), float), 3); soft = float(q.get("soft", size.min())); go = np.array(q.get("move", (0, 0, 0)), float)
+            A = clay_.frame(q.get("turn")) @ np.diag(np.broadcast_to(np.array(q.get("grow", 1.), float), 3))
+            if at.shape != (3,) or go.shape != (3,) or size.min() <= 0 or soft <= 0 or np.linalg.det(A) <= 0: raise ValueError
+        except (KeyError, TypeError, ValueError): raise Problem(f"push.{n}", 'A push looks like {"at": [3, -9, 150], "size": 2, "soft": 2, "move": [0, 0, 0.4]}, with grow for size and turn in degrees') from None
+        M = np.diag([-1., 1, 1]); held.append([(at, size, soft, A, go)]+([(at*[-1, 1, 1], size, soft, M @ A @ M, go*[-1, 1, 1])] if q.get("mirror") else []))
+    if not held: return None
+    def one(p, at, size, soft, A, go):
+        v = p-at; far = np.linalg.norm(v/size, axis=1); w = 1-smooth(0, soft, (far-1)*np.linalg.norm(v, axis=1)/np.maximum(far, 1e-6)); hit = np.flatnonzero(w > 0); out = np.zeros_like(p); out[hit] = w[hit, None]*(v[hit] @ (A-np.eye(3)).T+go); return out
+    def move(p):
+        p = np.asarray(p, float).reshape(-1, 3)
+        for sides in held: p = p+sum(one(p, *q) for q in sides)         # both sides at once, so the middle stays in the middle
+        return p
+    return move
+
+
+def matched(doc, made, m):
+    """The change of shape that its pictures ask for, how each picture sees it, and what is still off. Kept once solved."""
+    todo = {k: q for k, q in (doc.get("match") or {}).items() if whole_.shows(k, q) == "face"}
+    if not any(len(q.get("points") or {}) >= 5 for q in todo.values()): return None, {}, {}
+    p, n = made[main(doc, made)][:2]; home = places(doc, made, m)
+    for k, q in todo.items():
+        odd = [v for v in q.get("points") or {} if v not in home]
+        if odd: raise Problem(f"set.match.{k}.points", f"No place called {', '.join(odd)}. "+("Open the mouth first with measures {\"smile\": 0.6}. " if any("mouth" in v for v in odd) and not m.get("smile") else "")+f"There are: {', '.join(home)}")
+    told = json.dumps([{k: [q.get("points"), q.get("edges")] for k, q in todo.items()}, {k: np.round(v, 3).tolist() for k, v in home.items()}, len(p), Path(match_.__file__).stat().st_mtime_ns]); kept = KEPT/hashlib.sha1(("match"+told).encode()).hexdigest()[:20]
+    try: got = {k: np.load(kept/f"{k}.npy") for k in ("c", "w", "k", "v")}; text = json.loads((np.load(kept/"text.npy")).tobytes().decode())
+    except (OSError, ValueError, EOFError):
+        skin = ~((np.abs(p[:, 0]) > 6.4) & (p[:, 1] > -2.4) & (p[:, 2] > 144)) if person(doc) else slice(None); shape, views, off = match_.meet(todo, home, (p[skin], n[skin])); a = next(iter(views.values())); text = [list(views), off, a.far, a.mid.tolist()]
+        got = {"c": shape.c, "w": shape.w, "k": shape.k, "v": np.array([v.v for v in views.values()])}; keep(kept, {**got, "text": np.frombuffer(json.dumps(text).encode(), "u1")})
+    shape = match_.Shape(got["c"], got["w"]); shape.k = got["k"]; far, mid = text[2], np.array(text[3])
+    if person(doc): chin = home["chin"]; h = float(chin[2]-shape(chin)[0, 2]); shape.up = (h, chin[2]-9, chin[2]); mid = mid+[0, 0, h]      # a longer face makes a taller head, not a shorter neck
+    return shape, {k: match_.View(v, far, mid) for k, v in zip(text[0], got["v"])}, text[1]
+
+
+def tinted(doc, made, shape, views, known=()):
+    """The parts in the colours their pictures show, kept once worked out."""
+    todo = {k: q for k, q in (doc.get("match") or {}).items() if q.get("paint") and k in views and q.get("picture")}
+    if not todo: return made
+    for k, q in todo.items():
+        if not Path(q["picture"]).expanduser().is_file(): raise Problem(f"set.match.{k}.picture", f"No picture at {q['picture']}")
+    pick = {n for q in todo.values() for n in (q["paint"] if isinstance(q["paint"], list) else [n for n in made if n in doc["parts"] and "eye" not in doc["parts"][n] and doc["parts"][n].get("grow") != "lashes" and doc["parts"][n].get("from") != "teeth" and n != "glasses"])}
+    told = json.dumps([doc["match"], doc["parts"], doc.get("measures"), doc.get("spots"), sorted(pick), list(known), [Path(q["picture"]).expanduser().stat().st_mtime_ns for q in todo.values()], {n: len(q[0]) for n, q in made.items()}, CODE, Path(match_.__file__).stat().st_mtime_ns]); kept = KEPT/hashlib.sha1(("tint"+told).encode()).hexdigest()[:20]; lead = main(doc, made)
+    try: got = {n: np.load(kept/f"{n}.npy") for n in json.loads(np.load(kept/"text.npy").tobytes().decode())}
+    except (OSError, ValueError, EOFError):
+        images = {k: (np.asarray(ImageOps.exif_transpose(Image.open(Path(q["picture"]).expanduser())).convert("RGB"), "f4")/255)**2.2 for k, q in todo.items()}; home = places(doc, made, human.settled({**human.MEASURES, **doc.get("measures", {})})); at = np.array([home[k] for q in todo.values() for k in q["points"] if k in home]); at = shape(at)
+        got = match_.colours(images, views, {n: (made[n][0], made[n][1], made[n][2][:, :3], float(made[n][2][0, 5])) for n in made if n in pick or n == lead}, shape, {k: np.array(list(q["points"].values()), float) for k, q in todo.items()}, (at.min(0)+at.max(0))/2, match_.spread(at), lead, [n for n in made if doc["parts"].get(n, {}).get("grow") == "brows"], known, before={n: pushed(q, match_.Mover(shape), whole=doc["parts"].get(n, {}).get("whole"))[0] for n, q in made.items() if n == "glasses" and n not in pick}); got = {n: c for n, c in got.items() if n in pick}
+        if person(doc) and lead in got: size = human.settled({**human.MEASURES, **doc.get("measures", {})})["nose"]; far = np.linalg.norm((np.abs(made[lead][0]*[1, 0, 0])+made[lead][0]*[0, 1, 1]-[.54*size, -10.3, human.EYES-3.95])/[.27, .48, .31], axis=1); got[lead] = got[lead]*(1-.9*(1-smooth(.8, 1.3, far)))[:, None].astype("f4")      # no picture lights the inside of a nose
+        keep(kept, {**got, "text": np.frombuffer(json.dumps(list(got)).encode(), "u1")})
+    out = dict(made)
+    for n, c in got.items(): s = made[n][2].copy(); s[:, :3] = c; out[n] = (*made[n][:2], s, *made[n][3:])
+    return out
+
+
+def traced(doc, made, m, drawn):
+    """Hair drawn on a picture, laid on the head: sheets of lines in centimetres, before anything was matched or pushed."""
+    shape, views, _ = matched(doc, made, m); out = []; skin = made[main(doc, made)][0].astype(float); middle = np.array([0, .2, human.EYES+2.6]); head = skin[(skin[:, 2] > middle[2]-15) & (np.linalg.norm(skin-middle, axis=1) < 15)][::7]; head = shape(head) if shape else head
+    for i, q in enumerate(drawn):
+        try:
+            lines = [np.array(l, float) for l in q["lines"]]; view = q.get("in"); lift = np.atleast_1d(np.array(q.get("lift", .5), float))
+            if view is None: flat = [l for l in lines if l.shape[1] == 3]; out.append({**q, "lines": flat, "middle": middle}); continue
+            if view not in views: raise Problem(f"set.hair.drawn[{i}].in", "Name a picture of `match` with at least five points. Here now: "+(", ".join(views) or "none"))
+            laid = []
+            for l in lines:
+                l = match_.even(l, np.linalg.norm(np.diff(l, axis=0), axis=1).sum()/11); up = np.interp(np.linspace(0, 1, len(l)), np.linspace(0, 1, len(lift)), lift); p = match_.lay(views[view], l, head, middle, up); laid.append(match_.unshaped(shape, p))
+            out.append({**q, "lines": laid, "middle": middle})
+        except (KeyError, IndexError, TypeError, ValueError): raise Problem(f"set.hair.drawn[{i}]", 'Drawn hair looks like {"in": "face", "lines": [[[419, 160], [395, 133], [345, 166]], [[416, 160], [400, 149], [351, 189]]], "lift": [0.4, 1.4, 0.6]}, each line from root to tip in pixels of that picture') from None
+    return out
+
+
+def person(doc): return next((n for n, p in doc["parts"].items() if p.get("from") == "body"), None)
+def main(doc, made): return person(doc) or max((n for n in made if not doc["parts"].get(n, {}).get("grow")), key=lambda n: float(np.prod(np.ptp(made[n][0], axis=0))))
+
+
+def places(doc, made, m):
+    """Named places a picture can be marked with: those of a face, and any the sculpture names itself."""
+    out = human.spots(made[person(doc)][0], m) if person(doc) else {}
+    return {**out, **{k: np.array(v, float) for k, v in (doc.get("spots") or {}).items()}}
+
+
+def pushed(q, move, eyes=(), whole=False, piece=None):
+    """A mesh after the pushes. Its normals turn with it. Hair is read from a grid, and eyes stay round."""
+    p, n = q[0], q[1]
+    if eyes:
+        near = np.argmin([np.linalg.norm(p-a, axis=1) for a, _ in eyes], 0); out, m = p.astype("f4").copy(), n.copy()
+        for k, (a, r) in enumerate(eyes): A, b = move.ball(a, [0, -r, 0]); i = near == k; out[i] = p[i] @ A.T+b; v = n[i] @ A.T; m[i] = v/np.linalg.norm(v, axis=1, keepdims=True)
+        return (out, m, *q[2:])
+    if whole:                                                            # a hard thing keeps its shape: the best turn, size and step for all of it
+        a = p[::max(1, len(p)//4000)].astype(float); b = move(a); ca, cb = a.mean(0), b.mean(0); u, z, v = np.linalg.svd((b-cb).T @ (a-ca)); f = np.diag([1, 1, np.sign(np.linalg.det(u @ v))]); R = u @ f @ v; k = (z*np.diag(f)).sum()/((a-ca)**2).sum()
+        return (((p-ca) @ R.T*k+cb).astype("f4"), (n @ R.T).astype("f4"), *q[2:])
+    if len(p) > 1500000 and -11.9 < q[2][0, 5] < -10.9: return (*move.many(p, n), *q[2:])
+    if piece is not None: k = next(i for i, v in enumerate(move.steps) if isinstance(v, match_.Build)); q = pushed(q, match_.Mover(*move.steps[:k])) if k else q; return pushed((move.steps[k](q[0], piece).astype("f4"), *q[1:]), match_.Mover(*move.steps[k+1:]))
+    new = move(p); hit = np.flatnonzero(np.abs(new-p).max(1) > 1e-7)
+    if not len(hit): return q
+    e = .02; J = np.stack([(move(p[hit]+np.eye(3)[k]*e)-new[hit])/e for k in range(3)], 2); m = n.copy()
+    v = np.einsum("nij,nj->ni", J if len(q[2]) and -11.9 < q[2][0, 5] < -10.9 else np.linalg.inv(J).transpose(0, 2, 1), n[hit])      # a hair's normal is the way it runs
+    m[hit] = v/np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9); return (new.astype("f4"), m, *q[2:])
 
 
 def strokes(part): return {k: v for k, v in part.items() if isinstance(v, dict) and k not in PLAIN}
@@ -60,6 +193,7 @@ def expand(doc):
     m = human.settled(m)
     parts = {n: dict(p) for n, p in doc["parts"].items()}; people = [n for n, p in parts.items() if p.get("from") == "body"]
     if people and not {"shirt", "jeans"} <= {p.get("from") for p in parts.values()}: parts["suit"] = {"from": "suit", "look": "cloth", "color": "#5c6470", **parts.get("suit", {})}
+    if people and human.parted(m): parts.setdefault("teeth", {"from": "teeth", "look": "gloss", "color": "#e8e2d6"})
     for n, p in parts.items():
         odd = [k for k, v in p.items() if k not in PLAIN and not isinstance(v, dict)]
         if odd: raise Problem(f"set.{n}.{odd[0]}", "A stroke is an object such as {\"add\": \"ball\", \"at\": [0,0,10], \"size\": 4}. Settings of a part are "+", ".join(sorted(PLAIN)))
@@ -127,7 +261,7 @@ def under(part): return [q] if isinstance(q := part.get("worn") or [], str) else
 
 def layers(parts, names):
     """The parts in the order they are put on."""
-    deep = lambda n, seen=(): 1+max((deep(k, (*seen, n)) for k in under(parts[n]) if k in parts and k not in seen), default=0); return sorted(names, key=deep)
+    deep = lambda n, seen=(): 1+max((deep(k, (*seen, n)) for k in (*under(parts[n]), *([parts[n]["on"]] if parts[n].get("on") else [])) if k in parts and k not in seen), default=0); return sorted(names, key=deep)
 
 
 def settled(q, below, gap):
@@ -146,7 +280,7 @@ def boned(doc):
     """The bones of a sculpture in centimetres, by name, and how it stands. Nothing for a thing that has none."""
     parts, m = expand(doc); person = any(p.get("from") == "body" for p in parts.values())
     body = next((n for n, p in parts.items() if p.get("from") == "body"), None); given = {n: {**q, "of": body} for n, q in human.bones(m).items()} if person else {}
-    try: out = {**given, **{n: q for n, q in rig.found(parts).items() if not person or n not in ("body", "head", "neck")}}
+    try: out = {**given, **{n: q for n, q in rig.found(parts).items() if not person or any(w in q.get("of", "") for w in ("wing", "tail"))}}      # sleeves, straps and frames are worn: a person only grows what is called a wing or a tail
     except (KeyError, TypeError, ValueError, IndexError): out = given      # clay.py says what is wrong with a stroke
     out = rig.checked(doc.get("bones"), out)
     if not out: return {}, None, None
@@ -225,10 +359,15 @@ def bound(doc, made):
             rows = []
             for i in range(0, count, 8000):
                 v = p[i*step:(i+8000)*step].reshape(-1, step, 3); line = v.reshape(-1, step//2, 2, 3).mean(2); run = np.r_['1', np.zeros((len(line), 1)), np.cumsum(np.linalg.norm(np.diff(line, axis=1), axis=2), 1)]; f = smooth(5, 20, run)[..., None]
-                W = to.weights(line.reshape(-1, 3).astype("f4")).reshape(*run.shape, -1)*f*.8+W0[i:i+8000, None]*(1-f*.8); rows.append(np.repeat(to.bind(line.reshape(-1, 3).astype("f4"), W.reshape(-1, W.shape[-1]).astype("f4"), loose=(.75*smooth(3, 32, run)).ravel()), 2))
+                W = to.weights(line.reshape(-1, 3).astype("f4")).reshape(*run.shape, -1)*f*.8+W0[i:i+8000, None]*(1-f*.8); rows.append(np.repeat(to.bind(line.reshape(-1, 3).astype("f4"), W.reshape(-1, W.shape[-1]).astype("f4"), loose=((.2 if q.get("bun") else .75)*smooth(3, 32, run)).ravel()), 2))
             out[n] = np.concatenate(rows); continue
         if "eye" in q: sides = [k for k in s.named if s.limbs[s.named[k]].kind == "eye" and k in (n, "left_"+n, "right_"+n)]; W = np.zeros((len(p), s.start[-1]), "f4"); near = np.argmin([np.linalg.norm(p-s.limbs[s.named[k]].joints[0], axis=1) for k in sides], 0); W[np.arange(len(p)), np.array([at(k) for k in sides])[near]] = 1; out[n] = to.bind(p, W); continue
         if over[n]: out[n] = cover(n, [(*made[k][:2], out[k], k) for k in over[n]]); continue
+        if q.get("on") in made and n not in homes and not any(l.of == n for l in s.limbs):      # each piece keeps its shape and goes with the spot it sits on
+            under_, piece = tree(q["on"]), lumps(corners, len(p)); far, near = under_.query(p, workers=-1); below = out[q["on"]] if q["on"] in out else to.bind(made[q["on"]][0], to.weights(made[q["on"]][0])); W = np.zeros((len(p), s.start[-1]), "f4")
+            for k in range(piece.max()+1):
+                at_ = np.flatnonzero(piece == k); b = below[near[at_[np.argsort(far[at_])[:max(3, len(at_)//20)]]]*3]; w = np.zeros(s.start[-1], "f4"); np.add.at(w, b["bone"].ravel(), b["weight"].ravel().astype("f4")); W[at_] = w/w.sum()
+            out[n] = to.bind(p, W); continue
         hard = q.get("look", "matte") in ("metal", "gloss"); out[n] = np.zeros(len(p), BIND); piece, whose = pieced(n)
         for k, own_ in whose.items():
             to = binding(k)
@@ -245,10 +384,10 @@ def flat(f): return f.positions*100, f.normals, f.surface, np.asarray(f.corners,
 
 @lru_cache(maxsize=6)
 def _build(text):
-    doc = json.loads(text); parts, m = expand(doc); c = None; out = {}; o = np.array([0, 0, human.EYES]); stamp = LIBRARY.stat().st_mtime_ns; code = CODE
+    doc = json.loads(text); parts, m = expand(doc); c = None; out = {}; o = np.array([0, 0, human.EYES])
     def told_(names, seen=()): return {n: (parts[n], {q: told_([q], (*seen, n)) for k in ("on", "worn") for q in ([parts[n][k]] if isinstance(parts[n].get(k), str) else parts[n].get(k, ())) if q not in seen}) for n in names}
     for n in layers(parts, parts):
-        p = parts[n]; kept = KEPT/hashlib.sha1((json.dumps([told_(parts if p.get("grow") == "fur" else [n]), [[v["grow"], v.get("color")] for v in parts.values() if "grow" in v and v.get("on") == n], doc.get("measures"), [q.get("from") for q in parts.values()], stamp, code], sort_keys=True)+n).encode()).hexdigest()[:20]
+        p = parts[n]; kept = KEPT/hashlib.sha1((json.dumps([told_(parts if p.get("grow") == "fur" else [n]), [[v["grow"], v.get("color")] for v in parts.values() if "grow" in v and v.get("on") == n], doc.get("measures"), [q.get("from") for q in parts.values()], CODE, *([doc.get("match"), FIT] if p.get("drawn") else ())], sort_keys=True)+n).encode()).hexdigest()[:20]
         try: out[n] = tuple(np.load(kept/f"{k}.npy") for k in "pqsic"); continue
         except (OSError, ValueError, EOFError): pass
         if "eye" in p:
@@ -261,8 +400,8 @@ def _build(text):
                 return np.min([np.full(len(r), 1e3), *far, *(np.abs(c.distance(k, r, 12.)) for k, q in parts.items() if k != on and "eye" not in q and "grow" not in q)], 0)
             if p["grow"] == "fur": f = strands.fur(c, c.raw(on, finest=max(size/500, .1)), on, ink, bare=bare, **pick, **{k: p[k] for k in ("lie", "width", "spread", "curl") if k in p})
             elif p["grow"] == "beard": f = human.beard(c, c.raw(on), ink, o, **pick)
-            elif p["grow"] == "hair": f = human.hair(c, c.raw(on, finest=.12), ink, o, over=[on, *(n for n, q in parts.items() if q.get("from") in ("shirt", "suit"))], **pick, **{k: p[k] for k in ("part", "wave", "sweep", "volume") if k in p})
-            else: f = getattr(human, p["grow"])(c, ink, o, **({"thick": 1+.45*m["male"]} if p["grow"] == "brows" else {"long": 1-.35*m["male"]}))
+            elif p["grow"] == "hair": f = human.hair(c, c.raw(on, finest=.12), ink, o, over=[on, *(n for n, q in parts.items() if q.get("from") in ("shirt", "suit"))], sheets=traced(doc, {k: v for k, v in out.items()}, m, p["drawn"]) if p.get("drawn") else (), **pick, **{k: p[k] for k in ("part", "wave", "sweep", "volume", "bun", "locks", "loose", "streaks") if k in p})
+            else: f = getattr(human, p["grow"])(c, ink, o, **({"thick": 1+.45*m["male"], "volume": p.get("volume", 1.), "count": int(600*p.get("volume", 1.))} if p["grow"] == "brows" else {"long": p.get("length", 1.)*(1-.35*m["male"])}))
             q = flat(f)
         else:
             c = c or clay(parts, m)
@@ -274,14 +413,42 @@ def _build(text):
             if beard and p.get("from") == "body": q = (q[0], q[1], human.stubbled(q[2], q[0], np.asarray(Clay.tint(beard["color"])), o), q[3])
         if "from" not in p and any(v.get("grow") == "fur" and v.get("on") == n for v in parts.values()): s = q[2].copy(); s[:, :3] *= .5; q = (q[0], q[1], s, *q[3:])      # the skin under fur is in shade
         q = q if len(q) == 5 else (*q, np.zeros((0, 3), "f4")); keep(kept, dict(zip("pqsic", q))); out[n] = q
-    done = Sculpture(doc, out); done.key = hashlib.sha1((json.dumps([told_(parts), doc.get("measures"), doc.get("bones"), stamp, code])).encode()).hexdigest()[:20]; return done
+    key = hashlib.sha1((json.dumps([told_(parts), doc.get("measures"), doc.get("bones"), CODE])).encode()).hexdigest()[:20]; done = whole_.embodied(doc, out, key) or Sculpture(doc, out, key); done.key = key; return done
+
+
+def along(bone, move):
+    """A bone goes where the shape around it went."""
+    v = np.array(bone["points"], float); a = move(v[:, :3]); wide = np.linalg.norm(move(v[:, :3]+[1e-2, 0, 0])-a, axis=1)*100; bone["points"] = np.column_stack((a, v[:, 3]*wide)).tolist()
 
 
 class Sculpture:
     """Finished meshes in metres, standing on the floor."""
 
-    def __init__(self, doc, made):
-        self.doc = doc; low = min(float(q[0][:, 2].min()) for q in made.values()); high = max(float(q[0][:, 2].max()) for q in made.values()); self.low, self.height = low, (high-low)*.01; self.meshes = {}
+    def __init__(self, doc, made, key="", known=()):
+        self.doc, self.made, self.known, m = doc, made, known, human.settled({**human.MEASURES, **doc.get("measures", {})}); shape, self.views, self.misses = matched(doc, made, m); self.shape = shape; made = tinted(doc, made, shape, self.views, known) if shape else made; self.push = match_.Mover(shape, sent(doc, made, m, shape, self.views), pushes(doc))      # bones are tied to the shape as it was before the pushes
+        bones, stance, palms = boned(doc)
+        if self.push:
+            for q in bones.values(): along(q, self.push)
+        if doc.get("proportions"):                                       # sizes of head, trunk and limbs, measured on the figure as the pushes left it
+            self.push.steps.append(match_.Build({l.name: np.asarray(l.joints, float)*100 for l in rig.skeleton(json.loads(json.dumps(bones)), .01, 0, stance, palms).limbs}, doc["proportions"]))
+            for q in bones.values(): along(q, self.push.steps[-1])
+        ball = lambda p: [(np.array(p["eye"], float)*[k, 1, 1], p.get("size", 1.24)) for k in ((1, -1) if p.get("mirror") else (1,))] if "eye" in p else ()
+        fuller = doc.get("flesh") and bones; girth = binds = None
+        if fuller:                                                       # thinner or fuller around the same bones
+            frame = rig.skeleton(json.loads(json.dumps(bones)), .01, 0, stance, palms); girth = match_.Girth([(l.name, np.asarray(l.joints, float)*100) for l in frame.limbs], frame.start); binds = self.bonded(key)
+        if self.push or fuller:                                          # what came of the same points and the same changes is read back
+            told_ = json.dumps([CODE, Path(match_.__file__).stat().st_mtime_ns, {k: v for k, v in doc.items() if k != "parts"}, {n: q for n, q in bones.items()} if fuller else 0], sort_keys=True, default=float).encode()+(self.push(PROBE).tobytes() if self.push else b"")
+            def final(n, q):
+                part = doc["parts"].get(n, {}); h = hashlib.sha1(told_+json.dumps([n, {k: part.get(k) for k in ("eye", "size", "mirror", "whole", "on", "grow")}], default=float).encode())
+                for a in (q[0], q[1], q[2][:1], q[3], *([binds[n]["bone"], binds[n]["weight"]] if fuller else ())): h.update(np.ascontiguousarray(a))
+                kept = KEPT/h.hexdigest()[:20]
+                try: return (*(np.load(kept/f"{k}.npy") for k in "pn"), *q[2:])
+                except (OSError, ValueError, EOFError): pass
+                if self.push: q = pushed(q, self.push, ball(part), part.get("whole"), lumps(q[3], len(q[0])) if doc.get("proportions") and part.get("on") and not part.get("grow") else None)
+                if fuller: q = (girth(q[0], binds[n], doc["flesh"]), *q[1:])
+                keep(kept, dict(p=q[0], n=q[1])); return q
+            made = {n: final(n, q) for n, q in made.items()}
+        low = min(float(q[0][:, 2].min()) for q in made.values()); high = max(float(q[0][:, 2].max()) for q in made.values()); self.low, self.height = low, (high-low)*.01; self.meshes = {}
         lift = np.array([0, 0, 0 if doc.get("floats") else -low], "f4")
         for n, (p, q, s, i, cut) in made.items():
             if doc["parts"].get(n, {}).get("grow"): f = Figure((p+lift)*np.float32(.01), q, s, i); f.alive = 11
@@ -289,18 +456,21 @@ class Sculpture:
             for a in (f.positions, f.normals, f.surface, f.corners): a.setflags(write=False)
             self.meshes[n] = f
         self.triangles = sum(len(f.corners.ravel())//3 for f in self.meshes.values()); self.main = max((n for n in made if not doc["parts"].get(n, {}).get("grow")), key=lambda n: float(np.prod(np.ptp(made[n][0], axis=0))))
-        self.made, self.lift, self.bones, self.last = made, float(lift[2]), None, (None, None)
-        bones, stance, palms = boned(doc); self.living = float(any(q.get("as") == "head" for q in bones.values()))
+        self.lift, self.bones, self.last = float(lift[2]), None, (None, None)
+        self.living = float(any(q.get("as") == "head" for q in bones.values()))
         if bones: self.bones = rig.skeleton(bones, .01, self.lift, stance, palms)
         self.box = np.array([np.min([f.positions.min(0) for f in self.meshes.values()], 0), np.max([f.positions.max(0) for f in self.meshes.values()], 0)])*100-lift
+
+    def bonded(self, key):
+        kept = KEPT/hashlib.sha1((key+"bones").encode()).hexdigest()[:20]
+        try: return {n: np.load(kept/f"{n}.npy") for n in self.made}
+        except (OSError, ValueError, EOFError): got = bound(self.doc, self.made); keep(kept, got); return got
 
     def tied(self):
         """The bones of every point, worked out once and kept."""
         if not hasattr(self, "binds"):
-            kept = KEPT/hashlib.sha1((self.key+"bones").encode()).hexdigest()[:20]
-            try: got = {n: np.load(kept/f"{n}.npy") for n in self.made}
-            except (OSError, ValueError, EOFError): got = bound(self.doc, self.made); keep(kept, got)
-            for b in got.values(): b["middle"] = (b["middle"]+[0, 0, self.lift])*np.float32(.01); b.setflags(write=False)
+            got = self.bonded(self.key)
+            for b in got.values(): b["middle"] = ((self.push(b["middle"]) if self.push else b["middle"])+[0, 0, self.lift])*np.float32(.01); b.setflags(write=False)
             self.binds = {n: (b, outer(self.meshes[n].positions, b, self.bones.start[-1])) for n, b in got.items()}; self.hangs = any(b["loose"].max(initial=0) > 0 for b in got.values())
         return self.binds
 
@@ -309,13 +479,27 @@ class Sculpture:
         if self.bones is None:
             if do or pose: raise ValueError("This sculpture has no bones. Give it some with set: {\"bones\": {\"body\": [[x, y, z], [x, y, z]]}}")
             return self.meshes, {}
-        life = self.living if life is None else life; do = do or (); pose = {**self.doc.get("pose", {}), **(pose or {})}; key = json.dumps([t if do or life or heading else 0, do, pose, life]), heading
+        life = self.living if life is None else life; do = do or (); own = self.doc.get("pose", {}); pose = [{**q, "pose": {**own, **(q.get("pose") or {})}} for q in pose] if isinstance(pose, (list, tuple)) else {**own, **(pose or {})}; key = json.dumps([t if do or life or heading or isinstance(pose, list) else 0, do, pose, life]), heading
         if self.last[0] != key:
             binds = self.tied(); late = None; steady = not (do or life)
             if self.hangs and not steady: late, R, T = self.bones.trailing(t, do, pose, life, heading)
             else: R, T = self.bones.standing(t, do, pose, life, heading)
             bones = told(R, T, late, self.bones.breath(t, life)); self.last = key, ({n: Bent(self.meshes[n], *b[:1], bones, b[1]) for n, b in binds.items()}, self.bones.places(R, T))
         return self.last[1]
+
+    @property
+    def shaped(self):
+        """The skin as the pictures shaped it, without hair, clothes or pushes: what a match is judged on."""
+        if not hasattr(self, "bald"):
+            doc = {k: v for k, v in self.doc.items() if k not in ("shift", "push", "pose", "proportions", "flesh")}; keep_ = {n: q for n, q in self.made.items() if n == main(doc, self.made) or "eye" in doc["parts"].get(n, {}) or doc["parts"].get(n, {}).get("grow") in ("brows", "lashes") or doc["parts"].get(n, {}).get("from") == "teeth" or n == "glasses" or not person(doc) and not doc["parts"].get(n, {}).get("grow")}
+            self.bald = Sculpture(doc, keep_, "", self.known).still()
+        return self.bald
+
+    @property
+    def seen(self):
+        """All of it as the pictures shaped it: what is laid beside a picture."""
+        if not hasattr(self, "whole"): self.whole = Sculpture({k: v for k, v in self.doc.items() if k not in ("shift", "push", "pose", "proportions", "flesh")}, self.made, "", self.known).still()
+        return self.whole
 
     def still(self):
         """The same thing as it was sculpted, without its bones."""
@@ -424,6 +608,54 @@ def sheet(name, sculpture, near=None, tile=600):
     return page
 
 
+def ruled(seen, box, tile):
+    """A picture, or the box [left, top, right, bottom] of it, with its own pixels ruled over it."""
+    x0, y0, x1, y1 = box or (0, 0, *seen.size); wide = max(x1-x0, y1-y0); k = tile/wide; a = seen.transform((tile, tile), Image.AFFINE, (1/k, 0, x0, 0, 1/k, y0), Image.BICUBIC); d = ImageDraw.Draw(a, "RGBA"); step = next(v for v in (1, 2, 5, 10, 20, 50, 100, 200, 500, 1000, 5000) if wide/v <= 18); a.info["at"] = x0, y0, k
+    for o, t in ((x0, 0), (y0, 1)):
+        for v in range(int(np.ceil(o/step)*step), int(o+wide)+1, step): u = (v-o)*k; d.line([(u, 0), (u, tile)] if not t else [(0, u), (tile, u)], fill=(255, 255, 255, 60)); d.text((u+2, 2) if not t else (2, u+2), str(v), font=font(12), fill="yellow", stroke_width=2, stroke_fill="black")
+    return a
+
+
+def matching(name, sculpture, tile=700):
+    """Each picture with its marks, the sculpture seen the same way, and the same thing from the other side."""
+    from .scene import Shot
+    doc = sculpture.doc; home = places(doc, sculpture.made, human.settled({**human.MEASURES, **doc.get("measures", {})})); still = sculpture.still(); rows = []
+    for n, q in (doc.get("match") or {}).items():
+        file = Path(q.get("picture") or "").expanduser(); seen = ImageOps.exif_transpose(Image.open(file)).convert("RGB") if q.get("picture") and file.is_file() else None; marks = q.get("points") or {}; view = sculpture.views.get(n)
+        if view is None:                                                 # nothing to go by yet: a ruler over the picture, and where the places are
+            if seen is None: continue
+            a = ruled(seen, q.get("box"), tile)
+            for k_, (x, y) in marks.items(): x0, y0, k = a.info["at"]; x, y = (x-x0)*k, (y-y0)*k; d = ImageDraw.Draw(a); d.ellipse((x-3, y-3, x+3, y+3), outline="yellow"); d.text((x+5, y-7), k_, font=font(11), fill="yellow", stroke_width=2, stroke_fill="black")
+            body = whole_.shows(n, q) == "body" and sculpture.bones is not None; spots_ = {k_: np.asarray(sculpture.bones.limbs[sculpture.bones.named[v.split(".")[0]]].joints[int((v+".0").split(".")[1])], float)*100-[0, 0, sculpture.lift] for k_, v in match_.JOINTS.items() if v.split(".")[0] in sculpture.bones.named} if body else {k_: sculpture.push(v)[0] if sculpture.push else v for k_, v in home.items()}
+            where = np.array(list(spots_.values())); mid = (where.min(0)+where.max(0))/2; wide = 1.3*float(np.ptp(where, axis=0).max()); sides = []; mid, wide = frame(sculpture, None) if body else (mid, wide)
+            for look in (0, 50):
+                b = draw(Shot(scene(name, still, look, 0, [*mid, wide], fov=6.), {name: still}), tile, lit=False); d = ImageDraw.Draw(b); c, t = np.cos(np.radians(look)), np.sin(np.radians(look))
+                for i, (k_, v) in enumerate(spots_.items()):
+                    x, y = tile/2+((v-mid) @ [c, t, 0])*tile/wide, tile/2-(v-mid)[2]*tile/wide
+                    if body or (v-mid) @ [t, -c, 0] > -.1*wide: d.ellipse((x-3, y-3, x+3, y+3), fill="yellow", outline="black"); d.text((x+5, y-7), k_.replace("left ", "L ").replace("right ", "R "), font=font(11), fill="white", stroke_width=2, stroke_fill="black")
+                sides.append(b)
+            rows.append([a, *sides]); continue
+        body = n in getattr(sculpture, "stood", {}); lines = [l for _, l in whole_.outlines(q)] if body else q.get("edges") or (); px = np.array([*marks.values(), *(v for l in lines for v in l)], float); lo, hi = px.min(0), px.max(0); mid, span = (lo+hi)/2, 1.25*float((hi-lo).max()); k = tile/span; at = lambda v: (np.asarray(v, float)-mid)*k+tile/2
+        a = seen.transform((tile, tile), Image.AFFINE, (1/k, 0, mid[0]-span/2, 0, 1/k, mid[1]-span/2), Image.BICUBIC) if seen else Image.new("RGB", (tile, tile), "#222")
+        R = view.turn; e = R.T @ [0, -1., 0]; look, up = float(np.degrees(np.arctan2(e[0], -e[1]))), float(np.degrees(np.arcsin(np.clip(e[2], -1, 1)))); size = np.exp(view.v[3]); shape = sculpture.shape
+        now_ = {k_: np.array(v) for k_, v in sculpture.stood[n]["places"].items()} if body else {k_: shape(v)[0] for k_, v in home.items()}; w = np.array(list(now_.values())); c = (w.min(0)+w.max(0))/2; wide = 1.5*float(np.ptp(w, axis=0).max()); fov = float(2*np.degrees(np.arctan(wide/2/view.far))); la, lu = np.radians(look), np.radians(up); side = np.array([np.cos(la), np.sin(la), 0]); tall = np.cross(e, side); m = 2*tile
+        show = whole_.standing(sculpture, n) if body else sculpture.seen if q.get("paint") else sculpture.shaped; low = np.array([0, 0, sculpture.low if body and not doc.get("floats") else 0.]); b = draw(Shot(scene(name, show, look, up, [*(c+low), wide], fov=fov, bright=1.6 if q.get("paint") else 2.3, ambient=.6 if q.get("paint") else .25), {name: show}), m); far = view.far
+        there = lambda v: np.array([m/2+(v-c) @ side*m/wide, m/2-(v-c) @ tall*m/wide]); p3 = [c, c+side*wide*.3, c+tall*wide*.3]; A = np.array([[*there(v), 1] for v in p3]); B = np.array([[*at(view(v[None])[0]), 1] for v in p3]); T = np.linalg.solve(B, A)
+        b = b.transform((tile, tile), Image.AFFINE, (*T[:, 0], *T[:, 1]), Image.BICUBIC); other = draw(Shot(scene(name, show, look-70 if look > 0 else look+70, 0, [*(c+low), wide], fov=6., bright=1.6 if q.get("paint") else 2.3, ambient=.6 if q.get("paint") else .25), {name: show}), tile)
+        for im, now in ((a, False), (b, True)) if not q.get("paint") else ():
+            d = ImageDraw.Draw(im)
+            for l in lines: d.line([tuple(at(v)) for v in l], fill="yellow", width=1)
+            for k_, v in marks.items():
+                x, y = at(v); d.ellipse((x-3, y-3, x+3, y+3), outline="yellow")
+                if now: u = at(view(now_[k_][None])[0]); d.line([(x, y), tuple(u)], fill="red", width=2); d.ellipse((u[0]-3, u[1]-3, u[0]+3, u[1]+3), outline="red")
+        rows.append([a, b, other])
+    if not rows: return None
+    page = Image.new("RGB", (tile*3, tile*len(rows)))
+    for i, row in enumerate(rows):
+        for j, im in enumerate(row): page.paste(im, (tile*j, tile*i))
+    return page
+
+
 # ---- the one command -----------------------------------------------------------------------------
 def names(): return sorted({p.parent.name for home in (HOME, SHIPPED) for p in home.glob("*/sculpture.json")})
 
@@ -442,12 +674,34 @@ def merge(doc, change):
     """Lay a change over a sculpture and say which strokes it touched. null removes."""
     doc = json.loads(json.dumps(doc)); touched = []
     for n, q in change.items():
-        if n in ("measures", "floats", "bones", "pose"):
+        if n == "shift":
+            if q is not None and (not isinstance(q, dict) or not all(v is None or np.shape(v) == (3,) and np.isfinite(np.asarray(v, float)).all() for v in q.values())): raise Problem("set.shift", SHIFT)
+            new = {k: v for k, v in {**(doc.get(n) or {}), **q}.items() if v is not None} if q else {}; doc.pop(n, None); doc.update({n: new} if new else {}); continue
+        if n in ("match", "spots"):
+            if not isinstance(q, (dict, type(None))): raise Problem("set."+n, MATCH if n == "match" else 'Name places on the sculpture, such as {"snout": [0, -20, 41]}')
+            old = doc.get(n) or {}; new = {**old, **(q or {})} if q else {}
+            if n == "match":
+                for k, v in (q or {}).items():
+                    if not isinstance(v, (dict, type(None))) or set(v or ()) - {"picture", "points", "edges", "paint", "box", "shows", "same", "from"} or (v or {}).get("shows", "body") not in ("body", "face"): raise Problem(f"set.match.{k}", MATCH)
+                    if v and v.get("picture"):
+                        file = Path(v["picture"]).expanduser().resolve(); v = {**v, "picture": str(file)}
+                        if not file.is_file(): raise Problem(f"set.match.{k}.picture", f"No picture at {file}")
+                    if v is not None: v = {**(old.get(k) or {}), **v, "points": {a: b for a, b in {**((old.get(k) or {}).get("points") or {}), **(v.get("points") or {})}.items() if b is not None}}; new[k] = {a: b for a, b in v.items() if b is not None}
+                    if v and isinstance(v.get("edges"), dict): was = (old.get(k) or {}).get("edges"); new[k]["edges"] = {a: b for a, b in {**(was if isinstance(was, dict) else {}), **v["edges"]}.items() if b is not None}
+            new = {k: v for k, v in new.items() if v is not None}; doc.pop(n, None); doc.update({n: new} if new else {}); touched.append((n, next(iter(q), "")) if q else (n, "")); continue
+        if n in ("proportions", "flesh"):
+            sizes = match_.PARTS if n == "proportions" else match_.GIRTHS; fits = lambda k, v: k in sizes and np.shape(v) == (() if n == "proportions" else (sizes[k],)) and bool((np.abs(np.asarray(v, float)-1.1) <= .8).all())
+            if q is not None and (not isinstance(q, dict) or not all(v is None or fits(k, v) for k, v in q.items())): raise Problem("set."+n, "Sizes from 0.3 to 1.9, 1 as it is: "+(", ".join(sizes) if n == "proportions" else ", ".join(f"{k} takes {v} numbers" for k, v in sizes.items())+", from its root to its tip"))
+            new = {k: v for k, v in {**(doc.get(n) or {}), **q}.items() if v is not None} if q else {}; doc.pop(n, None); doc.update({n: new} if new else {}); continue
+        if n in ("measures", "floats", "bones", "pose", "push"):
             if n == "floats": doc[n] = bool(q); continue
             if n in ("bones", "pose"):
                 if q is None or q is False and n == "bones": doc.pop(n, None); doc.update({n: False} if q is False else {}); continue
                 if not isinstance(q, dict): raise Problem("set."+n, "Give an object such as "+("{\"tail\": [[0, 10, 30], [0, 30, 20]]}. null takes a bone away" if n == "bones" else "{\"left_arm\": [0, 0, 20]}, in degrees"))
                 doc[n] = {**(doc.get(n) or {}), **q} if n == "bones" else {k: v for k, v in {**doc.get(n, {}), **q}.items() if v is not None}; continue
+            if n == "push":
+                if not isinstance(q, (dict, type(None))): raise Problem("set.push", 'Give named pushes such as {"smile": {"at": [2.6, -9, 150], "size": 1, "soft": 2, "move": [0.2, 0, 0.4], "mirror": true}}')
+                old = doc.get(n, {}); doc[n] = {k: {a: b for a, b in {**(old.get(k) or {}), **v}.items() if b is not None} for k, v in {**old, **(q or {})}.items() if v is not None} if q else {}; pushes(doc); continue
             if not isinstance(q, dict): raise Problem("set.measures", "Give an object such as {\"jaw\": 0.9}")
             doc["measures"] = {k: v for k, v in {**doc.get("measures", {}), **q}.items() if v is not None}; continue
         if not re.fullmatch(r"[a-z][a-z0-9_-]{0,39}", n): raise Problem("set", f"Name parts with small letters, numbers, - and _, not {n!r}")
@@ -473,23 +727,27 @@ def advance(name, change=None, start=None, near=None, move=None, way="cli"):
         first, *rest = q.items(); return f"./run.sh agent {action} {first[1]}"+"".join(f" --{k} {shlex.quote(v if isinstance(v, str) else json.dumps(v))}" for k, v in rest)
     say = lambda **q: ask("sculpt", sculpture=name, **q); new = name not in names()
     if start and not new: raise Problem("start", f"{name} is already begun. Change it with set, or choose another name for a new one")
-    doc = read(name) if not new else json.loads(json.dumps(PERSON if start == "person" else BLANK)); touched = []
-    if change: doc, touched = merge(doc if not new or start == "person" else {"parts": {}}, change)
+    if start not in (None, "person", "blank", *names()): raise Problem("start", f"Start from person, blank or a finished sculpture: {', '.join(names())}")
+    given = start in names() and start not in ("person", "blank"); doc = read(name) if not new else read(start) if given else json.loads(json.dumps(PERSON if start == "person" else BLANK)); touched = []
+    if change: doc, touched = merge(doc if not new or start == "person" or given else {"parts": {}}, change)
     wrong = checks(doc, touched); done = build(doc); mover = done.bones.mover if done.bones else None; can = mover.can() if mover else []; lead = next((n for n in ("wave", "flap", "walk", "look", "sway") if n in can), None)
     if move:
         if not mover: raise Problem("move", 'This has no bones to move. Give it some with set, such as {"bones": {"body": [[0, 0, 0], [0, 0, 20]]}}')
         try: mover.at(move, 0)
         except (ValueError, KeyError, TypeError) as e: raise Problem("move", str(e)) from None
     here.mkdir(parents=True, exist_ok=True); person = any(p.get("from") == "body" for p in doc["parts"].values())
-    page = here/"sheet.png"; (moving(name, done, move) if move else sheet(name, done, near)).save(page); file.write_text(json.dumps(doc, indent=1)); lo, hi = (done.box.astype(float).round(1)+0.).tolist()
+    asked = near in (doc.get("match") or {}) if isinstance(near, str) else any(n == "match" for n, _ in touched); beside = matching(name, done) if asked and not move else None
+    page = here/"sheet.png"; (moving(name, done, move) if move else beside or sheet(name, done, near)).save(page); file.write_text(json.dumps(doc, indent=1)); lo, hi = (done.box.astype(float).round(1)+0.).tolist()
     answer = dict(sculpture=name, look=str(page), size_cm=dict(low=lo, high=hi), parts={n: list(strokes(p)) for n, p in doc["parts"].items()}, can=can, move=say(move=lead) if lead else None, joints={l.name: len(l.joints) for l in done.bones.limbs} if mover else {}, file=str(file))
-    touched += [w["at"] for w in wrong if "at" in w][:1]
+    if beside: return dict(**compared(doc, done, say, near if isinstance(near, str) else next((k for n, k in touched if n == "match"), None), ask("render", scene=film(name, done), quality="film")), words={k: WORDS[k] for k in ("match", "options", "shift", "push")}, **answer)
+    touched = [q for q in touched if q[0] not in ("match", "spots")]+[w["at"] for w in wrong if "at" in w][:1]
     n, k = touched[-1] if touched and touched[-1][1] in strokes(doc["parts"].get(touched[-1][0], {})) else next(((n, k) for n, p in doc["parts"].items() for k in strokes(p)), (None, None)); example = {"measures": {"jaw": .95}, "hair": {"length": 22}} if person else {"body": {"head": {"add": "ball", "at": [0, -9, 32], "size": 7, "soft": 2}}} if (new and not change) or not n else {n: {k: doc["parts"][n][k]}}
     closer = say(near="face" if person else next(iter(doc["parts"])))
     if new and not change:
-        if start == "person": do = "Look at the sheet: a dressed person from every side. Say who this one is with `change`: measures shape the body and face, hair, eyes and clothes are parts, and any stroke you name on skin sculpts it further. If it is already right, run `next`."
+        if given: do = f"Look at the sheet: a copy of {start}, finished and yours to change. Say who this one is with `change`: shift moves places of the face, hair, eyes and clothes are parts with colours of their own, and null takes a part away. "+("Its clothes are cut for this body, so change the build with proportions and flesh rather than measures. " if person else "")+"If it is already right, run `next`."; example = {"shift": {"chin": [0, -.2, .1]}, "hair": {"color": "#2b1d15"}} if person else example
+        elif start == "person": do = "Look at the sheet: a dressed person from every side. Say who this one is with `change`: measures shape the body and face, shift moves places of the face, hair, eyes and clothes are parts, and any stroke you name on skin sculpts it further. For someone in a jacket, belt and boots begin another one from traveler instead. If it is already right, run `next`."
         else: do = "Look at the sheet: one ball on rulers in centimetres. Say what you are making as parts with named strokes and send them with `change`, big shapes first. Send `body: {\"middle\": null}` once yours stands."
-        return dict(step="1 of 3: block it in", do=do, change=say(set=example), closer=closer, next=say(near="face") if person else say(set=example), ready=False, words={**WORDS, **({"measures": ", ".join(human.MEASURES)+". 1 is usual, male and muscle start at 0"} if person else {})}, **answer)
+        return dict(step="1 of 3: block it in", do=do, change=say(set=example), closer=closer, next=say(near="face") if person else say(set=example), ready=False, words={**WORDS, **({"shift places": ", ".join(places(doc, done.made, human.settled({**human.MEASURES, **doc.get("measures", {})}))), "measures": ", ".join(human.MEASURES)+". 1 is usual, male and muscle start at 0"} if person else {})}, **answer)
     if wrong:
         return dict(step="2 of 3: put these right", do="; ".join(w["say"] for w in wrong[:4])+". Look at the sheet, then send better numbers with `change`. If it is meant that way, run `next`.", change=say(set=example), closer=closer, next=ask("render", scene=film(name, done), quality="film"), ready=False, words=WORDS, **answer)
     use = {"json": {"shape": "sculpture", "sculpture": name, **({"do": move or lead} if lead else {}), "material": "any"}, "python": f's.sculpt("{name}", (0, 0, 0)'+(f", do={move or lead!r}" if lead else "")+")"}
@@ -497,8 +755,27 @@ def advance(name, change=None, start=None, near=None, move=None, way="cli"):
         points = {n: q["points"] for n, q in boned(doc)[0].items() if q.get("as") in ("leg", "arm", "wing", "tail", "head", "neck")}; n, p = next(iter(points.items()), ("body", [[0, 0, 0, 5], [0, 0, 20, 5]]))
         return dict(step="3 of 3: it moves", do="Look at the sheet: its bones in yellow, then four moments of the move. If a limb bends in the wrong place, send its points with `change`, null to take a bone away. Try any move in `can`. When it looks right, `next` films it.",
                     change=say(set={"bones": {n: [[round(float(v), 1) for v in q] for q in p]}}), closer=closer, next=ask("render", scene=film(name, done, move), quality="film"), ready=True, words=WORDS, use=use, **answer)
+    todo = next((k for k, q in (doc.get("match") or {}).items() if not (k in done.views and "paint" in q)), None)
+    if todo: return dict(step="2 of 3: like the picture", do=f"Look at the sheet. When this change is right, `next` goes back to laying it beside the picture called {todo}.", change=say(set=example), closer=closer, next=say(near=todo), ready=False, words=WORDS, **answer)
     return dict(step="3 of 3: it stands", do="Look at the sheet from every side. Work on with `change`: big shapes, then smaller ones, then colour. Use `closer` with any part or [x, y, z, width] to see detail. "+("It has bones: run `move` to see it "+lead+", or name any move in `can`. " if lead else "")+"When it looks right, `next` films it.",
                 change=say(set=example), closer=closer, next=ask("render", scene=film(name, done), quality="film"), ready=True, words=WORDS, use=use, **answer)
+
+
+def compared(doc, done, say, name, last):
+    """What to do next with a sculpture that is laid beside a picture."""
+    todo = doc["match"]; name = name if name in todo else next(iter(todo)); q = todo[name]; home = places(doc, done.made, human.settled({**human.MEASURES, **doc.get("measures", {})})); marks = q.get("points") or {}; file = q.get("picture") and Path(q["picture"]).expanduser()
+    if not file or not file.is_file(): raise Problem(f"set.match.{name}.picture", f"No picture at {q.get('picture')}. "+MATCH)
+    if not home: raise Problem("set.spots", 'Name five or more places on your sculpture first, such as {"snout": [0, -20, 41], "left ear": [5, 0, 50]}')
+    order = [k for k in ("chin", "nose tip", "left eye outer", "left eye inner", "right eye inner", "right eye outer", "left mouth corner", "right mouth corner", "left brow peak", "right brow peak", "left ear bottom", "right ear bottom") if k in home]; left = [k for k in (*order, *(k for k in home if k not in order)) if k not in marks]; w, h = ImageOps.exif_transpose(Image.open(file)).size; spot = lambda ks: {k: [round(w*(.4+.05*i)), round(h*.5)] for i, k in enumerate(ks)}
+    base = dict(picture=name, places=list(home), closer=say(near=name))
+    if whole_.shows(name, q) == "body": return whole_.compared(doc, done, say, name, last, base)
+    if len(marks) < 5 or name not in done.views:
+        return dict(step=f"beside {name}: mark it", do=f"Look at the sheet: your picture with its pixels ruled on the left, then your sculpture with its places named. Read off where the picture shows at least five of `places`, better ten, spread wide, and send them with `change`. Left means the figure's own left. Leave out what is hidden. The numbers in `change` are only an example. "+("If it is small in the picture, send `box` as [left, top, right, bottom] in pixels first to see it large. " if "box" not in q else "")+("If the mouth smiles in the picture, send measures {\"smile\": 0.6} first." if person(doc) and not doc.get("measures", {}).get("smile") else ""), change=say(set={"match": {name: {"points": spot(left[:6])}}}), next=say(near=name), ready=False, **base)
+    off = {k: round(float(np.hypot(*v)), 2) for k, v in done.misses[name].items()}; worst = sorted(off, key=off.get, reverse=True); wide = match_.spread(np.array([home[k] for k in marks])); fine = .012*wide; mean = round(float(np.mean(list(off.values()))), 2); far = [k for k in worst if off[k] > (4 if "ear" in k else 1.8)*fine][:4]
+    base.update(off_cm=dict(mean=mean, **{k: off[k] for k in worst[:6]})); good = mean <= fine and not far
+    if not good: return dict(step=f"beside {name}: bring it closer", do="Look at the sheet: the picture, your sculpture seen the same way, and its other side. Yellow is where the picture has a place, red how far yours is still off. "+(f"Furthest are {', '.join(f'{k} ({off[k]} cm)' for k in far)}. A long red line is mostly a mark in the wrong spot, or a left for a right: read it off again. " if far else "")+"Add more places and draw what you can see of the outline as `edges`, then send `change`.", change=say(set={"match": {name: {"points": {k: marks[k] for k in (far or worst[:3])}}}}), next=say(near=name), ready=False, **base)
+    if "paint" not in q: return dict(step=f"beside {name}: now its colours", do="It has the shape of the picture. Check the red and yellow marks on the sheet and the outline. "+(f"For an even closer fit mark {', '.join(left[:4])} too, and draw the jaw or any outline as `edges`. " if left else "")+"Model what still lies over it, such as hair and glasses, first. Then `next` paints it with the colours of the picture.", change=say(set={"match": {name: {"points": spot(left[:3]) if left else {k: marks[k] for k in worst[:2]}}}}), next=say(set={"match": {name: {"paint": True}}}), ready=False, **base)
+    return dict(step=f"beside {name}: compare", do="Look at the sheet: the picture, your sculpture seen the same way, and the side the picture does not show. Say what still differs and send it with `change`: a mark, a part, a push. A second picture from another side makes the rest of it true as well: add it to `match` under a new name. When the two read as the same, `next` films it.", change=say(set={"match": {"side": {"picture": "/path/from-the-side.jpg"}}}), next=last, ready=True, **base)
 
 
 def film(name, done, do=None):

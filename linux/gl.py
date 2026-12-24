@@ -40,10 +40,13 @@ def settings():
 def create_standalone_context(*args, **kwargs):
     for key, value in settings().items():
         kwargs.setdefault(key, value)
+    egl = kwargs["backend"] == "egl"
+    if not egl:
+        del kwargs["backend"]  # glcontext only knows the name egl and uses X11 without one.
     try:
         return _original(*args, **kwargs)
     except Exception as exc:
-        if kwargs.get("backend") == "egl":
+        if egl:
             raise RuntimeError(
                 f"Could not create a headless OpenGL 3.3+ context through EGL ({exc}). "
                 "Install the Mesa EGL drivers, for example: sudo apt install libegl1 libgl1-mesa-dri. "

@@ -15,7 +15,7 @@ def shapes(strokes, web=False):
     limbs, blobs = [], []
     for s in spread(strokes):
         kind = s.get("add")
-        if kind not in ("limb", "ball", "block", "loft"): continue
+        if kind not in ("limb", "ball", "block", "loft") or s.get("on"): continue      # what is laid on a surface moves with it
         R, at = frame(s.get("turn")), np.asarray(s.get("at", (0, 0, 0)), float); name = s.get("name", kind)
         if kind == "limb": r = s.get("radius", 1.); q = np.array([[*p[:3], p[3] if len(p) > 3 else r] for p in s["path"]], float); q[:, :3] = q[:, :3] @ R.T+at; f = np.broadcast_to(np.asarray(s.get("flat", 1), float), 3); q[:, 3] *= f.mean(); one = (name, q)
         elif kind == "loft": z = np.array([r[0] for r in s["rows"]], float); w = max(r[1] for r in s["rows"]); a, b = min(r[2] for r in s["rows"]), max(r[3] for r in s["rows"]); one = (name, R @ [0, (a+b)/2, (z.min()+z.max())/2]+at, R*np.array([w, (b-a)/2, np.ptp(z)/2]))

@@ -41,6 +41,11 @@ Studio, sound and Core
   ./run.sh agent render dialogue --mix @examples/dialogue.mix.json
   ./run.sh agent call                        Read one JSON request on stdin, write one JSON result
   ./run.sh agent preview halo --quality cinema
+  ./run.sh agent film lightkeeper            Make a whole film from a list of shots, with sound and titles
+  ./run.sh agent watch movie.mp4             See a whole movie in one picture, with what stands out
+  ./run.sh agent bring robot.glb             Bring in a 3D model with its pictures, bones and clips
+  ./run.sh agent bring fox                   Turn a drawing or photo into a figure that moves
+  ./run.sh agent sculpt sam --start person   Make a person, a creature or anything from scratch
   ./run.sh agent guide                       JSON scene and command guide
   ./run.sh agent board person                Direct a built-in animated character
   ./run.sh agent serve                       Local MCP over stdio
@@ -89,7 +94,7 @@ library=.build/ashen.dylib
 sources=(mac/metal/*.mm mac/metal/*.cpp)
 flags=(-std=c++17 -O3 -fobjc-arc -dynamiclib -framework Metal -weak_framework MetalFX -framework Foundation
        -framework Accelerate -framework QuartzCore -framework AVFoundation -framework CoreMedia -framework CoreVideo
-       -framework VideoToolbox -framework ImageIO -framework CoreGraphics -framework CoreFoundation)
+       -framework VideoToolbox -framework ImageIO -framework CoreGraphics -framework CoreText -framework CoreFoundation -framework Vision)
 shopt -s nullglob
 inputs=("${sources[@]}" mac/metal/*.h mac/metal/*.hpp)
 key=$(printf '%s\n' "${flags[@]}" "$(shasum -a 256 "${inputs[@]}")" | shasum -a 256)

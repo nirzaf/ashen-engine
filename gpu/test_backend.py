@@ -2,6 +2,7 @@
 import argparse
 from functools import partial
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -65,6 +66,22 @@ class HeadlessTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "invalid frame"):
                 stream(movie, broken, 2, 24, 16, 16)
             self.assertEqual(list(Path(folder).iterdir()), [])
+
+    def test_movies_keep_their_colors(self):
+        """A player that takes HD video as BT.709 shows the color that was drawn, and the file names it."""
+        red = np.full((64, 64, 3), (200, 30, 0), np.uint8)
+        for name in ("film.mp4", "film.mov"):
+            with self.subTest(name), tempfile.TemporaryDirectory() as folder:
+                movie = Path(folder) / name
+                stream(movie, lambda t: lambda: red, 3, 24, 64, 64)
+                shown = subprocess.run(["ffmpeg", "-nostdin", "-hide_banner", "-i", str(movie), "-frames:v", "1",
+                                        "-f", "rawvideo", "-pix_fmt", "yuv444p", "-"], capture_output=True)
+                y, u, v = np.frombuffer(shown.stdout, np.uint8).reshape(3, 64, 64)[:, 32, 32].astype(float)
+                y, u, v = (y - 16) / 219, (u - 128) / 224, (v - 128) / 224
+                rgb = 255 * np.array([y + 1.5748 * v, y - .1873 * u - .4681 * v, y + 1.8556 * u])
+                np.testing.assert_allclose(rgb, (200, 30, 0), atol=3)
+                # Named once, bt709 covers the matrix, the primaries and the transfer.
+                self.assertRegex(shown.stderr.decode(), r"Stream #0:0.*[( ]bt709, progressive\)")
 
 
 if __name__ == "__main__":

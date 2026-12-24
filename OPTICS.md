@@ -1,16 +1,16 @@
 # Glass, brushed metal and area lights
 
-Run `./run.sh agent capabilities` first. For a shot through glass, use `--lighting reflections` or `--lighting gi` on a Mac with `ray_tracing`. Keep the lighting setting on boards, previews and exports. See [render quality](STUDIO.md#choosing-render-quality) for preset defaults.
+Glass and metal show what is around them in every preset on a Mac with `ray_tracing`. Run `./run.sh agent capabilities` to check. Use `--lighting reflections` or `gi` for the most exact path through thick or nested glass, on boards, previews and exports alike. See [render quality](STUDIO.md#choosing-render-quality) for preset defaults.
 
 ## Try a glass sphere
 
 This command changes the existing gold sphere over water. Look for the distorted horizon through the sphere, a brighter rim and the lamp reflected on the near side.
 
 ```sh
-./run.sh agent preview start --size hd --quality film --lighting reflections --patch '{"materials":{"gold":{"color":"#c6eee6","metallic":0,"roughness":0.09,"transmission":0.98,"thickness":0.012}},"light":{"area_position":[-1.5,-1.9,3.2],"area_radius":0.55,"power":9}}'
+./run.sh agent preview start --quality film --patch '{"materials":{"gold":{"color":"#c6eee6","metallic":0,"roughness":0.09,"transmission":0.98,"thickness":0.012}},"light":{"area_position":[-1.5,-1.9,3.2],"area_radius":0.55,"power":9}}'
 ```
 
-Reuse the returned revision with `./run.sh agent board ID --quality film --lighting reflections`. To compare the glass with brushed metal, reuse the revision and patch the same material.
+Reuse the returned revision with `./run.sh agent board ID --quality film`. To compare the glass with brushed metal, reuse the revision and patch the same material.
 
 ```json
 {"materials":{"gold":{"color":"#dfb270","transmission":0,"metallic":0.96,"brush":0.85,"roughness":0.29}}}
@@ -24,9 +24,11 @@ Reuse the returned revision with `./run.sh agent board ID --quality film --light
 | `thickness` | 0–0.255 metres in 1 mm steps. At 0, the traced distance through glass determines absorption. A positive value limits the optical path to the specified wall thickness adjusted for the ray angle. It leaves the actual mesh and its refraction unchanged. |
 | `brush` | 0–1, default 0. Stretches highlights and blurs reflections across fine grooves. Start near 0.7 on a metal cylinder. Strokes follow the circumference on upright walls and run horizontally across caps. The pattern uses world coordinates and can slide on translating objects. |
 
-The refraction model uses an index of 1.5. The material color approximates how much light survives a 10 cm path in each color channel. Use light colors for thick solids and deeper tints for thin walls. After entering glass, the shader follows up to five additional glass interfaces, including internal reflections. Nested media, caustics and physically rough transmission are outside this model. Raster previews approximate the view through glass with tinted sky.
+The refraction model uses an index of 1.5. The material color approximates how much light survives a 10 cm path in each color channel. Use light colors for thick solids and deeper tints for thin walls. After entering glass, the shader follows up to five additional glass interfaces, including internal reflections. Nested media, caustics and physically rough transmission are outside this model. Without ray tracing, the view through glass is tinted sky.
 
 ## Move a soft light
+
+For most scenes a [lamp](STUDIO.md#lamps) is simpler: up to 64 of them, round, long or aimed, with shadows in every preset. The area light below takes the place of the sun.
 
 Use this patch on a shot at least two seconds long. Distances are in metres. Move the light to suit the subject's height.
 

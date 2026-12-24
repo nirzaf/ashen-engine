@@ -1,6 +1,6 @@
 """Linux studio: the Mac shot and agent modules with OpenGL rendering and FFmpeg export.
 
-Modules not found here (agent, schema, scene, world, audio) load unchanged from mac/studio.
+Modules not found here (agent, schema, scene, world, sound) load unchanged from mac/studio.
 """
 from pathlib import Path
 
