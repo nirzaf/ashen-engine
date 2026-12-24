@@ -22,6 +22,14 @@ PRESETS = {
 }
 
 
+def render_warp(draw, shot, action, args, revision):
+    # Hook code cannot be translated to Warp. Surface this even on a dry run,
+    # before Studio creates a take or a worker starts a long job.
+    if getattr(shot, "has_glsl", False) or getattr(shot, "source", None):
+        raise Problem("shader", "Use Linux OpenGL for GLSL hooks or Metal for Metal hooks. Warp accepts plain geometry.")
+    return draw(shot, action, args, revision)
+
+
 class WarpStudio(HeadlessStudio):
     name = "ashen-warp"
     custom = "Use python -I -B gpu shot FILE.py for trusted Python geometry without Metal hooks."
@@ -46,6 +54,7 @@ class WarpStudio(HeadlessStudio):
     def __init__(self, device):
         self.device = device
         super().__init__(partial(Renderer, device=device), stream)
+        self.render = partial(render_warp, self.render)
 
     def guide(self, base):
         guide = super().guide(base)

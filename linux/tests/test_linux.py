@@ -369,12 +369,16 @@ class Cinematic(unittest.TestCase):
         from ashen_core import Renderer
         from studio.direct import Stage
         # The red panel is behind the eye and can only be visible in the mirror.
-        s = Stage(0,1)
-        s.light(power=0,ambient=0,fog=0,horizon=(0,0,0),zenith=(0,0,0))
-        s.camera((0,-3,1),(0,0,1),40)
-        s.add("box","#ffffff",(0,1,0),(4,.1,3),metallic=1,roughness=.04)
-        s.add("box","#ff1200",(0,-5,-3),(8,.1,10),emission=2)
-        s.scene._static_token = object()
+        def mirror(panel):
+            s = Stage(0,1)
+            s.light(power=0,ambient=0,fog=0,horizon=(0,0,0),zenith=(0,0,0))
+            s.camera((0,-3,1),(0,0,1),40)
+            s.add("box","#ffffff",(0,1,0),(4,.1,3),metallic=1,roughness=.04)
+            s.add("box",panel,(0,-5,-3),(8,.1,10),emission=2)
+            s.scene._static_token = object()
+            return s
+
+        s, control = mirror("#ff1200"), mirror("#0012ff")
         with Renderer(96,64,128,1,lighting="ray",subframes=2,gi_samples=1,bounces=2) as r:
             a = r.render(s.scene,s.view)
             b = r.render(s.scene,s.view)
@@ -382,8 +386,11 @@ class Cinematic(unittest.TestCase):
             self.assertEqual(r.device["bvh_builds"],1)
             self.assertEqual(r.device["geometry_uploads"],1)
             self.assertGreater(int(a[32,48,0])-int(a[32,48,1]),100)
+            blue = r.render(control.scene,control.view)
+            self.assertGreater(int(blue[32,48,2])-int(blue[32,48,0]),100)
         with Renderer(96,64,128,1,lighting="gi",subframes=2,gi_samples=1) as r:
-            self.assertLess(r.render(s.scene,s.view)[32,48,0],10)
+            # Screen space has the same environment for either off-camera panel.
+            np.testing.assert_array_equal(r.render(s.scene,s.view),r.render(control.scene,control.view))
 
     def test_precision_and_budget(self):
         from ashen_core import Renderer
@@ -405,6 +412,21 @@ class Cinematic(unittest.TestCase):
             Renderer(1920,1080,memory_mb=1)
         with self.assertRaisesRegex(ValueError,"samples"):
             Renderer(128,72,128,4,lighting="gi")
+
+    def test_sdr_fade_and_title_preserve_rgb16(self):
+        from studio.film import _blend
+        from studio.titles import _lay
+        def draw(level):
+            return lambda i: lambda: np.full((2,3,3),level,np.uint16)
+
+        task = dict(layers=[dict(at=0,fade=None),dict(at=0,fade=(0,1))],dim=None)
+        frame = _blend([draw(100),draw(60000)],task,0,24,False)()
+        self.assertEqual(frame.dtype,np.uint16)
+        np.testing.assert_array_equal(frame,30050)
+        _lay(frame,np.array([[1,.5,0]],np.float32),0,0,(255,0,0),1)
+        np.testing.assert_array_equal(frame[0,0],[65535,0,0])
+        np.testing.assert_array_equal(frame[0,1],[47792,15025,15025])
+        np.testing.assert_array_equal(frame[0,2],30050)
 
     def test_static_light_does_not_reseed(self):
         from ashen_core import Renderer

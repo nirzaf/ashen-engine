@@ -9,4 +9,4 @@ examples/*/*.jpg
 __pycache__/
 .DS_Store
 .venv-metal/
-.venv-linux/
+/.venv-linux

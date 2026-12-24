@@ -20,12 +20,13 @@ import time
 
 import numpy as np
 
-from . import sound
+from . import quality, sound
 from .quality import CODECS, OPTIONS, resolve
 from .render import SIZE, dimensions
 from .schema import Problem, array, choice, number, record, validate
 from .titles import PLACES, over, title
 
+RGB16 = getattr(quality, "RGB16", False)
 ROOT = Path(__file__).resolve().parents[2]
 FILMS = ROOT/"takes"/"films"
 MOVIES = (".mp4", ".mov", ".m4v")
@@ -302,7 +303,7 @@ class Piece:
         self.film, self.start, self.frames, self.layers, self.dim = film, start, frames, layers, dim
         shots = {s["name"]: s for s in film.shots}
         self.job = dict(size=[film.wide, film.high], name=film.size, fps=film.fps, codec=film.codec, draws=[film.draw(shots[l["shot"]]) for l in layers])
-        if "png16" in CODECS:
+        if RGB16:
             self.job["rgb16"] = True  # invalidate older RGB8 pieces on Linux
         self.task = dict(frames=frames, layers=[{k: l[k] for k in ("at", "fade")} for l in layers], dim=dim)
         if words := film.words(start, frames):
@@ -411,7 +412,7 @@ class _Drawn:
             while True:
                 yield min(self.first+i/self.fps, about["seconds"])
                 i += 1
-        options = {"rgb16":True} if "png16" in CODECS else {}
+        options = {"rgb16":True} if RGB16 else {}
         for image in media.frames(self.file, *full, at=times(), **options):
             yield np.ascontiguousarray(image[y:y+h, x:x+w])
 

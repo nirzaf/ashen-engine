@@ -11,6 +11,7 @@ _spec = importlib.util.spec_from_file_location("studio.metal_quality", Path(__fi
 _metal = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_metal)
 
+RGB16 = True
 FILM = dict(subframes=4, shutter=180, bloom=.085, detail=.16)
 PRESETS = {
     "draft": dict(lighting="raster", samples=1, shadow_size=512),

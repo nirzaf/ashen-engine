@@ -25,7 +25,7 @@ def pack(vertices, max_side, budget=None):
     base = 1 << height
     nodes = 2 * base - 1
     texels = 2 * nodes + 8 * count
-    width = min(max_side, 2048, texels)
+    width = min(max_side, max(2048, (texels + max_side - 1) // max_side), texels)
     rows = (texels + width - 1) // width
     if rows > max_side or (budget is not None and width * rows * 16 > budget):
         raise ValueError(f"Ray geometry needs {width * rows * 16 / 2**20:.1f} MiB for the BVH. "
@@ -48,11 +48,14 @@ def pack(vertices, max_side, budget=None):
     starts = np.arange(0, count, 4)
     low[:leaves] = np.minimum.reduceat(tri[:, :3, :3].min(1), starts)
     high[:leaves] = np.maximum.reduceat(tri[:, :3, :3].max(1), starts)
+    # Compute escape offsets once per node, without a bit loop per level.
+    levels = [np.zeros(1, dtype=np.int64)]
+    for level in range(height):
+        parent = levels[-1]
+        levels.append(np.column_stack((parent + 1, parent + (1 << (height-level)))).ravel())
     for level in range(height, -1, -1):
         # Descending left skips one parent. Descending right also skips its left subtree.
-        index = np.zeros(1 << level, np.int64)
-        for bit in range(level):
-            index += 1 + ((np.arange(1 << level) >> bit) & 1) * ((1 << (height-level+bit+1))-1)
+        index = levels.pop()
         pos = 2 * index
         data[pos, :3] = low - .00001
         data[pos+1, :3] = high + .00001

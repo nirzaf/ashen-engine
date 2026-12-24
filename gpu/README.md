@@ -67,4 +67,6 @@ The Warp backend does not render Bridge, textured geometry, Metal or GLSL shot h
 
 ## Validation scope
 
+On Ubuntu 24.04, [the CPU job for d302ca4](https://github.com/nirzaf/ashen-engine/actions/runs/51659928892/job/159686394919) passed 22 tests with the pinned environment. The tests cover per-pose focus, refits, glass absorption, lamps, GI, FP32 highlights, RGB16 output, memory rejection, dependency failures and movie colour. The job also rendered a person preview and a 29-frame Keyfall movie.
+
 Earlier Standard-only checks covered the RTX 4090 (sm_89, driver 570) on Daytona Spot hardware, including doctor, renderer tests, 4K preview and movie export. Older kernels compiled for the RTX 5090 (sm_120), A100 (sm_80) and H100 (sm_90). Those checks do not establish support or performance for the new film kernel.

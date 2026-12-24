@@ -480,7 +480,7 @@ class Renderer:
         shiny = (first[:, 11] >= 0) & ((first[:, 10] > 0) | (first[:, 12] > 0) | self._anywhere) & ~glass & ~painted
         shiny |= np.array([bool(paints[k]) and paints[k].numbers[5] > 0 for k in owner], bool)
         # The later passes of the screen-space modes light what is behind glass, so it casts no shadow there.
-        casts = (first[:, 15] >= 0) & shadows & ~(glass & bool(self._screen))
+        casts = (first[:, 15] >= 0) & shadows & ~(glass & (self._screen in (1, 2)))
         sun = spheres = None
         if casts.any():
             low, high = (f.reduceat(vertices[:, :3], starts) for f in (np.minimum, np.maximum))

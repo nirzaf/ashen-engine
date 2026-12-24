@@ -68,6 +68,24 @@ class HeadlessTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "h264 unavailable.*FFmpeg"):
                 agent.run("render", args, backend=studio)
 
+    def test_python_and_mcp_plans_and_unsupported_hooks(self):
+        studio = WarpStudio(self.device)
+        settings = dict(dry_run=True, quality="high", subframes=7, gi_samples=3, aperture=10, focus=2.)
+        call = agent.tool_result("ashen_preview", dict(settings, scene="start"), backend=studio)
+        self.assertFalse(call["isError"])
+        json_plan = json.loads(call["content"][0]["text"])["plan"]
+        with tempfile.TemporaryDirectory() as directory, patch.object(sys, "path", list(sys.path)):
+            script = Path(directory) / "shot.py"
+            source = "def build(s, t): pass\n"
+            script.write_text(source)
+            plan = agent.run("preview", settings, script=script, backend=studio)["plan"]
+            for key in ("quality", "subframes", "gi_samples", "aperture", "focus", "effective_msaa", "precision"):
+                self.assertEqual(plan[key], json_plan[key])
+            for hook in ("GLSL_MOVE", "POST"):
+                script.write_text(source + f'{hook} = "// custom hook"\n')
+                with self.assertRaisesRegex(ValueError, "OpenGL.*Metal"):
+                    agent.run("preview", settings, script=script, backend=studio)
+
     def test_studio_plan_and_capabilities(self):
         studio = WarpStudio(self.device)
         caps = agent.run("capabilities", {}, backend=studio)
