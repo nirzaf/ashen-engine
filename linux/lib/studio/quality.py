@@ -2,7 +2,7 @@
 import importlib.util
 from pathlib import Path
 
-from ashen_core.renderer import capabilities
+from ashen_core.renderer import SCALES, capabilities, render_size
 from encode import CODECS, available_codecs, encoding_plan
 from frame_rates import STUDIO_FPS
 from .schema import Problem, choice, number
@@ -17,15 +17,17 @@ PRESETS = {
     "draft": dict(lighting="raster", samples=1, shadow_size=512),
     "standard": dict(lighting="raster"),
     "film": dict(lighting="raster", **FILM),
+    "quick": dict(lighting="gi", gi_samples=2, scale="performance", samples=1),
     "high": dict(lighting="gi", gi_samples=4, **FILM),
     "cinema": dict(lighting="ray", gi_samples=8, bounces=1, ray_depth=2, subframes=4, shutter=0, bloom=.075, detail=.12),
     "master": dict(lighting="ray", gi_samples=24, bounces=2, ray_depth=3, subframes=8, shutter=0, bloom=.075, detail=.12),
 }
 OPTIONS = {key: value for key, value in _metal.OPTIONS.items() if key != "scale"}
 OPTIONS.update({
+    "scale": {**choice(*SCALES), "description": "Native size or GPU spatial upscaling from 75 percent (quality) or 50 percent (performance)"},
     "quality": {**choice(*PRESETS), "description":
                 "Draft reduces shadow resolution. Standard preserves raster shading. Film (default) adds linear "
-                "shutter sampling. High uses screen space. Cinema and Master trace world-space rays."},
+                "shutter sampling. Quick uses half-size screen GI. High uses native screen GI. Cinema and Master trace world-space rays."},
     "lighting": {**choice("raster", "reflections", "gi", "ray"), "description":
                  "Raster, screen reflections, screen GI or triangle BVH rays with indirect lighting."},
     "subframes": {**number(1,128,"integer"), "description":"Full scene samples per frame in linear light"},
@@ -42,13 +44,17 @@ EXPORT = {"encoder": choice("software","nvenc"), "crf": number(1,51,"integer"),
 
 
 def feature_report():
-    return {**capabilities(), "codecs": available_codecs(), "nvenc": available_codecs("nvenc"),
+    codecs = available_codecs()
+    return {**capabilities(), "codecs": codecs, "hdr_10bit": "hdr" in codecs,
+            "scales": list(SCALES), "cloth": True, "bring": True, "sculpt": True,
+            "smoke": True, "smoke_blending": "alpha", "living_shaders": True,
+            "contact_shadows": True, "max_lamps": 64, "gi_bounces": 2,
+            "optics": ["transmission", "brush", "thickness", "dispersion"], "nvenc": available_codecs("nvenc"),
             "presets": list(PRESETS), "preset_settings": PRESETS, "frame_rates": list(STUDIO_FPS),
             "suggested_render": {"quality": "high", "codec": "h264"},
             "suggested_4k": {"quality":"film","size":"4k","fps":60,"codec":"h264"},
             "lighting": OPTIONS["lighting"]["enum"], "lighting_method": "raster, screen space or GLSL BVH",
             "ray_tracing": "GLSL triangle traversal", "deferred_msaa": 1, "tone_maps": ["classic","aces"],
-            "cloth": True, "bring": True, "sculpt": True, "living_shaders": True,
             "precision": "FP16 scene and FP32 accumulation for Film, RGB16 SDR or floating-point HDR movies"}
 
 
@@ -108,12 +114,18 @@ def resolve(args, action, size, w, h, frames, fps):
     for key in ("tone_map","memory_mb","denoise"):
         if key in args:
             settings[key] = args[key]
+    scale = args.get("scale", preset.get("scale", "native"))
+    if scale != "native":
+        settings["scale"] = scale
     plan = dict(quality=quality, requested_quality=args.get("quality","auto"), effective_quality=quality,
                 backend="OpenGL", device=caps["device"], geometry=args.get("geometry", "auto"), **settings,
-                scale="native", output=[w,h], internal=[w,h], frames=frames, format="SDR preview",
+                output=[w,h], internal=list(render_size(w, h, scale)), frames=frames, format="SDR preview",
                 shadow_size=shadow, requested_samples=args.get("samples","auto"), effective_msaa=samples,
                 fallback_reasons=fallback, lighting_method="GLSL BVH" if ray else "raster" if lighting=="raster" else "screen space")
+    plan["scale"] = scale
     plan.setdefault("gi_samples",0)
+    if lighting == "gi":
+        plan["bounces"] = 2 if plan["gi_samples"] >= 8 else 1
     plan.update(subframes=subframes, scene_samples=frames*subframes, shutter=shutter,
                 shutter_seconds=shutter/(360*fps), sampling_fps=fps, focus=settings.get("focus") or "target")
     if codec:
@@ -126,7 +138,7 @@ def resolve(args, action, size, w, h, frames, fps):
         if codec == "hdr":
             plan["tone_map"] = "PQ"
     plan.update(color_space=plan["encoding"]["color_space"] if codec else "SDR display RGB",
-                precision="FP16 scene, FP32 accumulation" if film or lighting!="raster" or settings["exposure"] else
+                precision="FP16 scene, FP32 accumulation" if film or lighting!="raster" or scale!="native" or settings["exposure"] else
                           "FP16 display RGB" if codec else "RGB8",
                 output_precision="linear FP16" if codec=="hdr" else "RGB16" if codec else "RGB8")
     return plan, settings

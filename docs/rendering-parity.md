@@ -8,6 +8,7 @@ The original [Windows rc6 kits](../WINDOWS.md) define the Core and Bridge refere
 | --- | --- | --- | --- | --- |
 | Original Core scenes | I, reference | I, port | I, rc6 compatibility for plain Core | P, translated materials |
 | Figures textured from several photographs | — | I, Metal texture projection | —, rejected | —, rejected |
+| Single-picture figures and sculpting | — | I | P, native Linux deformation and shading | — |
 | Original Bridge flight | I, reference | I, port | I, unchanged original GL route | — |
 | Studio JSON, Python, MCP | — | I | I | P, single shots |
 | Metal and GLSL shot hooks | P, original GLSL | I, Metal | P, native GLSL and a Metal subset | —, rejected |
@@ -18,13 +19,14 @@ The original [Windows rc6 kits](../WINDOWS.md) define the Core and Bridge refere
 | Refraction and internal paths | — | H, traced | P, screen or traced | P, traced |
 | Soft key, lamps and emission | P, original key | I | I, maps and sampled rays | P, advanced kernel |
 | Shadows beyond the view | I, maps | I, maps and rays | I, maps and rays | I, caster BVH |
-| Indirect transport | — | H, sampled GI | P, screen GI or 1–4 world bounces | I, 1–4 diffuse bounces |
+| Indirect transport | — | H, sampled GI | P, 1–2 screen or 1–4 world bounces | I, 1–4 diffuse bounces |
 | Water and reflected detail | I, planar | I | I, planar and filtered ripples | P, one plane and ray response |
 | Fog, dusty beams, smoke, sky | P, kit effects | I | I, analytic and sampled | P, approximations |
 | Jitter, lens, focus tracks and cuts | P, Bridge jitter | I | I | I |
 | Film, Cinema and Master | — | H, ray presets need Metal support | I, GLSL traversal | H, device support or explicit CPU |
 | Draft and High | — | —, separate Quick preset | I | I |
 | Native resolution | I | I | I | I |
+| Quick preview | — | H, MetalFX | I, spatial upscaling | — |
 | MetalFX | — | H | — | — |
 | Linear accumulation | P, kit specific | I | I, FP16 surfaces and FP32 sum | I, FP32 |
 | Classic SDR and fitted ACES option | P, original output | P, native curve | I | I |

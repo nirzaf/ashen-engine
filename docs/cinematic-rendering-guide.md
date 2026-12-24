@@ -22,11 +22,12 @@ Review the board and the cut before committing to a longer shot. The commands ab
 | Draft | Raster, 512 px sun cascades, 1 sample | Direct, 1 primary sample | 1 pose | Layout |
 | Standard | Raster, usually 4× MSAA | Direct, usually 4 primary samples | 1 pose | Existing shots |
 | Film | Raster, linear accumulation | Reflections and transmission | 4 poses at 180° | Movement, fine edges and custom surfaces |
+| Quick | Screen GI at 50% per axis, spatial upscaling | Unavailable | 1 pose | Fast lighting previews |
 | High | Screen reflections, AO, 4 GI samples | World rays, 4 GI samples | 4 poses at 180° | Materials and contact shadows |
 | Cinema | Triangle rays, 8 GI samples, 1 bounce | Triangle rays, 8 GI samples, 1 bounce | 4 poses at 0° | Glass and objects outside the frame |
 | Master | Triangle rays, 24 GI samples, 2 bounces | Triangle rays, 24 GI samples, 2 bounces | 8 poses at 0° | Final lighting checks and delivery |
 
-All Linux modes draw at the requested dimensions. A preset supplies defaults. An explicit control changes that part of the preset. Inspect `plan.lighting`, `plan.samples`, `plan.effective_msaa`, `plan.subframes`, `plan.scene_samples` and `plan.encoding` together. A dry run resolves the device and encoder. Actual allocation, shader compilation and scene-specific costs are checked during rendering. The receipt adds elapsed time and device counters.
+Linux delivers the requested dimensions. On OpenGL, `--scale quality` or `--scale performance` draws internally at 75% or 50% on each axis and upscales before the final grade. Quick uses performance scaling by default. Other presets default to native size. Screen GI relights the scene for a second bounce at eight or more GI samples. A preset supplies defaults. An explicit control changes that part of the preset. Inspect `plan.lighting`, `plan.samples`, `plan.effective_msaa`, `plan.subframes`, `plan.scene_samples` and `plan.encoding` together. A dry run resolves the device and encoder. Actual allocation, shader compilation and scene-specific costs are checked during rendering. The receipt adds elapsed time and device counters.
 
 OpenGL accepts `--lighting raster|reflections|gi|ray`. The two screen modes use one visible depth and normal per pixel. They can miss a reflection behind a surface or outside the view. High smooths indirect light over nearby pixels with similar normals, depth and roughness. Deferred passes including Ray use one raster sample and jitter the view between subframes. Explicit `--samples 2` or `4` in these passes is an error. Increase subframes for smoother silhouettes.
 

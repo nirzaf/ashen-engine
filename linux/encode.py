@@ -203,8 +203,17 @@ def _command(destination, fps, width, height, plan, rgb8):
     return base + ["-movflags", "+faststart", "-f", "mp4", str(destination)]
 
 
-def command(destination, fps, width, height, codec="h264", *, rgb8=True, **options):
+def supports_hdr():
+    """Whether the software encoder accepts 10-bit PQ output."""
+    return "hdr" in available_codecs()
+
+
+def command(destination, fps, width, height, codec="h264", pix_fmt=None, *, rgb8=True, **options):
     """FFmpeg command for a raw RGB pipe. HDR takes pre-converted PQ RGB48 here."""
+    if pix_fmt is not None:
+        if pix_fmt not in ("rgb24", "rgb48le"):
+            raise ValueError("Expected rgb24 or rgb48le input")
+        rgb8 = pix_fmt == "rgb24"
     plan = encoding_plan(codec, width, height, fps, **options)
     if rgb8 and codec in ("hdr", "png16", "prores_hq"):
         raise ValueError(f"{codec} needs high precision input")
@@ -236,7 +245,11 @@ def pq_rgb(linear):
 
 
 def write(destination, frames, fps, width, height, codec="h264", *, encoding=None, **options):
-    """Consume top-down frames on the caller's GPU thread. Transfer one frame asynchronously."""
+    """Consume top-down frames on the caller's GPU thread.
+
+    With codec=hdr the renderer supplies linear float pixels. The original direct
+    write API also accepts already converted BT.2020 PQ uint16 without a plan.
+    """
     destination = Path(destination)
     if os.path.lexists(destination):
         raise FileExistsError(f"Keeping existing movie at {destination}.")
@@ -256,7 +269,8 @@ def write(destination, frames, fps, width, height, codec="h264", *, encoding=Non
         # Compatibility with direct callers and the older eight-bit film compositor.
         if codec == "hevc":
             plan = dict(plan, profile="main", pixel_format="yuv420p")
-    if codec == "hdr":
+    pq_input = codec == "hdr" and encoding is None and first.dtype == np.uint16
+    if codec == "hdr" and not pq_input:
         if first.dtype not in (np.float16, np.float32):
             raise ValueError("HDR requires linear Rec.709 float16 or float32 pixels")
     elif not rgb8 and first.dtype != np.uint16:
@@ -270,7 +284,7 @@ def write(destination, frames, fps, width, height, codec="h264", *, encoding=Non
         # Divert diagnostics to a file. A full stderr pipe would deadlock a long render.
         with tempfile.TemporaryFile() as errors, subprocess.Popen(args, stdin=subprocess.PIPE, stderr=errors) as process:
             def send(frame):
-                if codec == "hdr":
+                if codec == "hdr" and not pq_input:
                     frame = pq_rgb(frame)
                 elif not rgb8:
                     frame = frame.astype("<u2", copy=False)

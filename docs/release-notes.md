@@ -20,7 +20,7 @@ Linux Studio sends high-precision SDR or linear HDR frames to FFmpeg. Choose H.2
 ## Compatibility
 
 * Existing Studio scenes, hooks and commands keep their formats. An unsupported explicit request now produces a field error where possible. OpenGL deferred modes use one depth sample. Remove `--samples 4` for High or use `--samples 1` and increase `--subframes`. Warp reports primary rays separately from MSAA.
-* Film is the 4K Linux default. Warp keeps Standard for smaller jobs. Linux renders at native size. Select a smaller size for testing, or Draft to lower sampling cost.
+* Film is the 4K Linux default. Warp keeps Standard for smaller jobs. OpenGL Quick uses spatial upscaling from half size. Other modes default to native size. Select a smaller size for testing, or Draft to lower sampling cost.
 * Cinema and Master prefer HDR when available. Select an explicit SDR codec when delivery requires it. Existing SDR workflows can use the Classic response. The optional ACES-inspired curve affects SDR. The HDR path bypasses it.
 * Single-shot PNG sequences have no audio track. HDR compositing is limited to supported hard cuts. OpenGL retains partial Metal hook translation and accepts native GLSL. Warp rejects custom shader hooks. MetalFX and the Mac’s import tools remain platform-specific.
 

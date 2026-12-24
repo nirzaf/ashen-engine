@@ -1314,6 +1314,95 @@ void main() {
 #endif
 }
 
+//// smoke.frag
+// Smooth alpha-blended volumetric smoke pass (eliminates low-subframe stipple grain).
+in vec3 vWorldPoint;
+in vec3 vNormal;
+in vec3 vAlbedo;
+in vec3 vFinish;
+in float vEmission;
+out vec4 fragColor;
+#if ASHEN_SCREEN
+uniform sampler2D depthMap;
+#endif
+
+void main() {
+    vec3 p = vWorldPoint;
+    vec3 n = normalize(vNormal);
+    vec3 eyeVector = view.eyeAndPlane.xyz - p;
+    float dist = length(eyeVector);
+    vec3 v = eyeVector / max(dist, 1e-6);
+    float profile = saturate(abs(dot(n, v)));
+    float density = .85 + .3 * coreGrain(p * 3.5 + vFinish.z);
+    float alpha = clamp(.068 * profile * profile * density, 0.0, .35);
+#if ASHEN_SCREEN
+    vec2 uv = gl_FragCoord.xy / vec2(textureSize(depthMap, 0));
+    float sceneDepth = textureLod(depthMap, uv, 0.0).r;
+    if (sceneDepth < 1.0) {
+        float sceneDist = length(view.eyeAndPlane.xyz - coreWorldAt(uv, sceneDepth));
+        alpha *= smoothstep(0.0, .18, sceneDist - dist);
+    }
+#endif
+    if (alpha < .002) discard;
+    CoreEmitter emitter = coreEmitter(p);
+    float forward = pow(saturate(dot(-v, emitter.direction)), 4.0);
+    vec3 lit = vAlbedo * (.82 * view.sunlightAndAmbient.w + (.26 + .22 * forward) * emitter.energy + vEmission);
+    vec3 rgb = coreGamma(lit);
+    rgb = mix(view.horizonAndFog.xyz, rgb, exp(-view.horizonAndFog.w * dist));
+#if ASHEN_LINEAR
+    fragColor = vec4(coreLinear(rgb), alpha);
+#else
+    fragColor = vec4(rgb, alpha);
+#endif
+}
+
+//// upscale.frag
+// Edge-adaptive Lanczos-2 spatial upscaler with neighborhood anti-ringing clamp
+// and mild contrast-adaptive sharpening in linear HDR light.
+in vec2 ndc;
+out vec4 fragColor;
+uniform sampler2D coreImage;
+
+float lanczos2(float x) {
+    x = abs(x);
+    if (x < 1e-5) return 1.0;
+    if (x >= 2.0) return 0.0;
+    float px = 3.14159265 * x;
+    return (sin(px) * sin(px * .5)) / (px * px * .5);
+}
+
+void main() {
+    vec2 uv = ndc * .5 + .5;
+    vec2 size = vec2(textureSize(coreImage, 0));
+    ivec2 limit = ivec2(size) - 1;
+    vec2 pos = uv * size - .5;
+    ivec2 base = ivec2(floor(pos));
+    vec2 f = pos - vec2(base);
+    vec4 lo = vec4(1e9);
+    vec4 hi = vec4(-1e9);
+    vec4 sum = vec4(0.0);
+    float wsum = 0.0;
+    for (int j = -1; j <= 2; ++j) {
+        float wy = lanczos2(float(j) - f.y);
+        for (int i = -1; i <= 2; ++i) {
+            float w = lanczos2(float(i) - f.x) * wy;
+            ivec2 q = clamp(base + ivec2(i, j), ivec2(0), limit);
+            vec4 c = texelFetch(coreImage, q, 0);
+            sum += c * w;
+            wsum += w;
+            if (i >= 0 && i <= 1 && j >= 0 && j <= 1) {
+                lo = min(lo, c);
+                hi = max(hi, c);
+            }
+        }
+    }
+    vec4 sharp = clamp(sum / max(wsum, 1e-5), lo, hi);
+    // Mild contrast-adaptive sharpening without dark halos.
+    vec4 avg = .25 * (lo + hi + 2.0 * sharp);
+    vec4 detail = clamp(sharp - avg, -(sharp * .18), sharp * .18);
+    fragColor = vec4(max((sharp + detail * .18).rgb, vec3(0.0)), saturate(sharp.a));
+}
+
 //// thick.frag
 // How much glass lies on the straight way through a pixel. Every face adds its distance, those
 // that look at the eye with the opposite sign.
@@ -1376,18 +1465,70 @@ void main() {
         hidden += step(.012 * radius, gap) * (1.0 - smoothstep(radius * .5, radius * 1.6, gap));
     }
     float open = 1.0 - hidden / float(TAPS);
-    fragColor = vec4(vec3(pow(open, 1.8)), 1.0);
+    // Screen-space contact shadow ray march toward the key emitter.
+    float contact = 1.0;
+    if (view.viewportAndFlags.z > 0.0) {
+        CoreEmitter emitter = coreEmitter(p);
+        float nl = dot(n, emitter.direction);
+        if (nl > 0.02) {
+            float reach = clamp(.12 * distance, .06, .65);
+            float stride = reach / 12.0;
+            float jitter = coreShuffle(vec2(g), 57.0 + view.shutter.z * 5.0);
+            float blocked = 0.0;
+            float thick = max(stride * 2.5, .04 + .12 * reach);
+            for (int i = 0; i < 12; ++i) {
+                float along = stride * (float(i) + .5 + .5 * jitter);
+                vec3 q = p + n * (.004 * distance + .004) + emitter.direction * along;
+                vec4 clip = view.camera * vec4(q, 1.0);
+                if (clip.w <= 0.0) break;
+                vec2 suv = clip.xy / clip.w * .5 + .5;
+                if (any(lessThan(suv, vec2(0.0))) || any(greaterThan(suv, vec2(1.0)))) break;
+                float scene = textureLod(depthMap, suv, 0.0).r;
+                if (scene >= 1.0) continue;
+                float gap = length(view.eyeAndPlane.xyz - q) - length(view.eyeAndPlane.xyz - coreWorldAt(suv, scene));
+                if (gap > .0008 * distance + .002 && gap < thick) {
+                    blocked = 1.0 - along / reach;
+                    break;
+                }
+            }
+            contact = 1.0 - .85 * blocked * smoothstep(.02, .18, nl);
+        }
+    }
+    fragColor = vec4(pow(open, 1.8), contact, 1.0, 1.0);
 }
 
 //// light.frag
 // Direct plus sky light, with a mip chain so rough reflections and bounce light
 // can read a blurred copy instead of averaging noisy rays.
-out vec4 fragColor;
+layout(location = 0) out vec4 fragColor;
+#if !ASHEN_RAY
+layout(location = 1) out float opaqueDepth;
+#endif
 uniform sampler2D directMap;
 uniform sampler2D ambientMap;
+uniform sampler2D depthMap;
+uniform sampler2D materialMap;
+uniform sampler2D occlusionMap;
+uniform sampler2D bounceMap;
+uniform sampler2D reflectionMap;
+uniform int useIndirect;
 void main() {
     ivec2 g = ivec2(gl_FragCoord.xy);
+#if !ASHEN_RAY
+    // The subsequent glass pass writes its own surfaces into depthMap.
+    opaqueDepth = texelFetch(depthMap, g, 0).r;
+#endif
     vec3 c = texelFetch(directMap, g, 0).rgb + texelFetch(ambientMap, g, 0).rgb;
+    if (useIndirect == 1) {
+        float depth = texelFetch(depthMap, g, 0).r;
+        if (depth < 1.0) {
+            vec3 base = texelFetch(materialMap, g, 0).rgb;
+            float open = texelFetch(occlusionMap, g, 0).r;
+            vec3 bounce = texelFetch(bounceMap, g, 0).rgb;
+            vec4 refl = texelFetch(reflectionMap, g, 0);
+            c += base * bounce * open + refl.rgb * .35;
+        }
+    }
     // Keep single bright pixels from dominating the blurred levels.
     float peak = max(c.r, max(c.g, c.b));
     fragColor = vec4(c * min(1.0, 6.0 / max(peak, 1e-4)), 1.0);
@@ -1610,6 +1751,55 @@ void main() {
     fragColor = vec4(sum / float(rays), 1.0);
 }
 
+//// denoise.frag
+// Edge-stopping 2-pass a-trous wavelet filter using G-buffer eye distance and normals.
+// mode 0 = AO + contact shadow, mode 1 = SSR (roughness-adaptive), mode 2 = diffuse GI.
+out vec4 fragColor;
+uniform sampler2D sourceMap;
+uniform sampler2D depthMap;
+uniform sampler2D normalMap;
+uniform int stepSize;
+uniform int mode;
+
+void main() {
+    ivec2 g = ivec2(gl_FragCoord.xy);
+    ivec2 limit = textureSize(sourceMap, 0) - 1;
+    vec4 center = texelFetch(sourceMap, g, 0);
+    float depth = texelFetch(depthMap, g, 0).r;
+    vec4 normal = texelFetch(normalMap, g, 0);
+    if (depth >= 1.0 || normal.w < 0.0) { fragColor = center; return; }
+    // Keep mirror reflections razor sharp.
+    if (mode == 1 && normal.w < .05) { fragColor = center; return; }
+    vec3 n = normalize(normal.xyz);
+    vec2 size = vec2(limit+1);
+    float here = length(view.eyeAndPlane.xyz-coreWorldAt((vec2(g)+.5)/size,depth));
+    float distSigma = .02 * here + .02;
+    float normalPower = mode == 1 ? 16.0 : 12.0;
+    float spread = mode == 1 ? mix(.25, 1.0, smoothstep(.05, .45, normal.w)) : 1.0;
+    const float k[3] = float[3](.25, .5, .25);
+    vec4 sum = vec4(0.0);
+    float weight = 0.0;
+    for (int j = -1; j <= 1; ++j) {
+        for (int i = -1; i <= 1; ++i) {
+            ivec2 q = clamp(g + ivec2(i, j) * stepSize, ivec2(0), limit);
+            float d = texelFetch(depthMap, q, 0).r;
+            if (d >= 1.0) continue;
+            vec4 qn = texelFetch(normalMap, q, 0);
+            if (qn.w < 0.0) continue;
+            float there = length(view.eyeAndPlane.xyz-coreWorldAt((vec2(q)+.5)/size,d));
+            float w = k[i + 1] * k[j + 1]
+                    * pow(max(dot(normalize(qn.xyz), n), 0.0), normalPower)
+                    * exp(-abs(there - here) / distSigma);
+            if (mode == 1 && (i != 0 || j != 0)) w *= spread;
+            sum += texelFetch(sourceMap, q, 0) * w;
+            weight += w;
+        }
+    }
+    fragColor = weight > 0.0 ? sum / weight : center;
+    // Preserve contact occlusion in creases narrower than the filter footprint.
+    if (mode == 0) fragColor.r = min(fragColor.r, center.r);
+}
+
 //// compose.frag
 // Puts the screen-space light together, then fog and the planar water mirror.
 out vec4 fragColor;
@@ -1626,6 +1816,72 @@ uniform sampler2D hookMap;
 uniform sampler2D leanMap;
 uniform sampler2D behindMap; // the finished picture without the glass
 uniform int glass;
+
+#if !ASHEN_RAY
+uniform sampler2D opaqueDepthMap;
+vec3 traceScreenRefract(vec3 origin, vec3 dir, float rough, float reach) {
+    vec2 size = vec2(textureSize(opaqueDepthMap, 0));
+    float stride = reach / 24.0;
+    float lastAlong = 0.0;
+    float jitter = coreShuffle(gl_FragCoord.xy, 13.0 + view.shutter.z);
+    for (int i = 0; i < 24; ++i) {
+        float along = stride * (float(i) + .5 + .5 * jitter) * (1.0 + float(i) * .04);
+        vec3 q = origin + dir * along;
+        vec4 clip = view.camera * vec4(q, 1.0);
+        if (clip.w <= 0.0) break;
+        vec2 uv = clip.xy / clip.w * .5 + .5;
+        if (any(lessThan(uv, vec2(0.0))) || any(greaterThan(uv, vec2(1.0)))) break;
+        float depth = textureLod(opaqueDepthMap, uv, 0.0).r;
+        if (depth >= 1.0) {
+            lastAlong = along;
+            continue;
+        }
+        float qDist = length(view.eyeAndPlane.xyz - q);
+        float sDist = length(view.eyeAndPlane.xyz - coreWorldAt(uv, depth));
+        if (qDist > sDist) {
+            // Refine crossing briefly for crisp background distortion through glass.
+            float a = lastAlong, b = along;
+            vec2 huv = uv;
+            for (int k = 0; k < 4; ++k) {
+                float m = .5 * (a + b);
+                vec3 mq = origin + dir * m;
+                vec4 mc = view.camera * vec4(mq, 1.0);
+                vec2 muv = mc.xy / max(mc.w, 1e-6) * .5 + .5;
+                if (all(greaterThanEqual(muv, vec2(0.0))) && all(lessThanEqual(muv, vec2(1.0)))) {
+                    float md = textureLod(opaqueDepthMap, muv, 0.0).r;
+                    if (md < 1.0 && length(view.eyeAndPlane.xyz - mq) > length(view.eyeAndPlane.xyz - coreWorldAt(muv, md))) {
+                        b = m;
+                        huv = muv;
+                    } else {
+                        a = m;
+                    }
+                } else {
+                    break;
+                }
+            }
+            vec2 edge = min(huv, 1.0 - huv);
+            float fade = smoothstep(0.0, .05, min(edge.x, edge.y));
+            float lod = clamp(rough * 5.0, 0.0, 5.0);
+            vec3 sceneColor = textureLod(behindMap, huv, lod).rgb;
+            vec3 skyColor = coreSkyReflection(dir, rough * .25);
+            return mix(skyColor, sceneColor, fade);
+        }
+        lastAlong = along;
+    }
+    // Fall back to direct background projection behind the object before sky.
+    vec4 farClip = view.camera * vec4(origin + dir * max(reach * .5, 1.0), 1.0);
+    if (farClip.w > 0.0) {
+        vec2 uv = farClip.xy / farClip.w * .5 + .5;
+        if (all(greaterThanEqual(uv, vec2(.01))) && all(lessThanEqual(uv, vec2(.99)))) {
+            float lod = clamp(rough * 4.0, 0.0, 4.0);
+            vec2 edge = min(uv, 1.0 - uv);
+            float fade = smoothstep(.01, .08, min(edge.x, edge.y));
+            return mix(coreSkyReflection(dir, rough * .25), textureLod(behindMap, uv, lod).rgb, fade);
+        }
+    }
+    return coreSkyReflection(dir, rough * .25);
+}
+#endif
 
 #if ASHEN_FILTER
 uniform float denoiseStrength;
@@ -1694,7 +1950,11 @@ void main() {
     vec3 base = material.rgb;
     float metal = material.a, rough = normal.w;
     int mode = int(view.finish.w); // 1 reflections, 2 reflections and bounce light
-    float open = glass == 1 ? 1.0 : coreSmooth(occlusionMap, g, depth, n, 2).r;
+    vec2 occlusion = glass == 1 ? vec2(1.0) : coreSmooth(occlusionMap, g, depth, n, 2).rg;
+    float open = occlusion.r;
+#if !ASHEN_RAY
+    direct *= occlusion.g;
+#endif
     vec3 sky = mix(vec3(.50, .43, .39), vec3(.81, .94, 1.13), .5 + .5 * n.z);
     float rim = pow(1.0 - saturate(dot(n, v)), 3.0);
     vec3 sheen = metal * (.04 + .18 * rim) * sky * base;
@@ -1733,11 +1993,20 @@ void main() {
         mirror.a = 0.0;
         color += abs(hook.a)*through*(1.0-fresnel);
 #else
-        vec4 clip = view.camera * vec4(p + refract(-v, face, 1.0 / 1.5) * (hollow ? .02 : .12), 1.0);
-        vec4 plain = view.camera * vec4(p - v * (hollow ? .02 : .12), 1.0);
-        vec2 at = (vec2(g) + .5) / size + .5 * (clip.xy / clip.w - plain.xy / plain.w);
-        float lod = rough * log2(size.y) * .7, faces = hollow ? 4.0 : 2.0;
-        vec3 seen = textureLod(behindMap, clamp(at, vec2(0.0), vec2(1.0)), lod).rgb;
+        float wall = hollow ? .02 : .12, faces = hollow ? 4.0 : 2.0;
+        float reach = clamp(length(view.eyeAndPlane.xyz - p) * 1.5, .5, 8.0);
+        vec3 seen;
+        if (rough < .25) {
+            // Resolve dispersion only for smooth glass.
+            const vec3 iors = vec3(1.48, 1.50, 1.525);
+            for (int c = 0; c < 3; ++c) {
+                vec3 dir = refract(-v, face, 1.0 / iors[c]);
+                seen[c] = traceScreenRefract(p + dir * wall, dir, rough, reach)[c];
+            }
+        } else {
+            vec3 dir = refract(-v, face, 1.0 / 1.5);
+            seen = traceScreenRefract(p + dir * wall, dir, rough, reach);
+        }
         color += abs(hook.a) * mirror.rgb * seen * pow(.96 * (1.0 - pow(1.0 - cosine, 5.0)), faces);
 #endif
     }

@@ -619,7 +619,7 @@ def ruled(seen, box, tile):
     return a
 
 
-def matching(name, sculpture, tile=700):
+def matching(name, sculpture, tile=700, draw_fn=None):
     """Each picture with its marks, the sculpture seen the same way, and the same thing from the other side."""
     from .scene import Shot
     doc = sculpture.doc; home = places(doc, sculpture.made, human.settled({**human.MEASURES, **doc.get("measures", {})})); still = sculpture.still(); rows = []
@@ -632,7 +632,7 @@ def matching(name, sculpture, tile=700):
             body = whole_.shows(n, q) == "body" and sculpture.bones is not None; spots_ = {k_: np.asarray(sculpture.bones.limbs[sculpture.bones.named[v.split(".")[0]]].joints[int((v+".0").split(".")[1])], float)*100-[0, 0, sculpture.lift] for k_, v in match_.JOINTS.items() if v.split(".")[0] in sculpture.bones.named} if body else {k_: sculpture.push(v)[0] if sculpture.push else v for k_, v in home.items()}
             where = np.array(list(spots_.values())); mid = (where.min(0)+where.max(0))/2; wide = 1.3*float(np.ptp(where, axis=0).max()); sides = []; mid, wide = frame(sculpture, None) if body else (mid, wide)
             for look in (0, 50):
-                b = draw(Shot(scene(name, still, look, 0, [*mid, wide], fov=6.), {name: still}), tile, lit=False); d = ImageDraw.Draw(b); c, t = np.cos(np.radians(look)), np.sin(np.radians(look))
+                b = draw(Shot(scene(name, still, look, 0, [*mid, wide], fov=6.), {name: still}), tile, lit=False, draw_fn=draw_fn); d = ImageDraw.Draw(b); c, t = np.cos(np.radians(look)), np.sin(np.radians(look))
                 for i, (k_, v) in enumerate(spots_.items()):
                     x, y = tile/2+((v-mid) @ [c, t, 0])*tile/wide, tile/2-(v-mid)[2]*tile/wide
                     if body or (v-mid) @ [t, -c, 0] > -.1*wide: d.ellipse((x-3, y-3, x+3, y+3), fill="yellow", outline="black"); d.text((x+5, y-7), k_.replace("left ", "L ").replace("right ", "R "), font=font(11), fill="white", stroke_width=2, stroke_fill="black")
@@ -642,9 +642,9 @@ def matching(name, sculpture, tile=700):
         a = seen.transform((tile, tile), Image.AFFINE, (1/k, 0, mid[0]-span/2, 0, 1/k, mid[1]-span/2), Image.BICUBIC) if seen else Image.new("RGB", (tile, tile), "#222")
         R = view.turn; e = R.T @ [0, -1., 0]; look, up = float(np.degrees(np.arctan2(e[0], -e[1]))), float(np.degrees(np.arcsin(np.clip(e[2], -1, 1)))); size = np.exp(view.v[3]); shape = sculpture.shape
         now_ = {k_: np.array(v) for k_, v in sculpture.stood[n]["places"].items()} if body else {k_: shape(v)[0] for k_, v in home.items()}; w = np.array(list(now_.values())); c = (w.min(0)+w.max(0))/2; wide = 1.5*float(np.ptp(w, axis=0).max()); fov = float(2*np.degrees(np.arctan(wide/2/view.far))); la, lu = np.radians(look), np.radians(up); side = np.array([np.cos(la), np.sin(la), 0]); tall = np.cross(e, side); m = 2*tile
-        show = whole_.standing(sculpture, n) if body else sculpture.seen if q.get("paint") else sculpture.shaped; low = np.array([0, 0, sculpture.low if body and not doc.get("floats") else 0.]); b = draw(Shot(scene(name, show, look, up, [*(c+low), wide], fov=fov, bright=1.6 if q.get("paint") else 2.3, ambient=.6 if q.get("paint") else .25), {name: show}), m); far = view.far
+        show = whole_.standing(sculpture, n) if body else sculpture.seen if q.get("paint") else sculpture.shaped; low = np.array([0, 0, sculpture.low if body and not doc.get("floats") else 0.]); b = draw(Shot(scene(name, show, look, up, [*(c+low), wide], fov=fov, bright=1.6 if q.get("paint") else 2.3, ambient=.6 if q.get("paint") else .25), {name: show}), m, draw_fn=draw_fn); far = view.far
         there = lambda v: np.array([m/2+(v-c) @ side*m/wide, m/2-(v-c) @ tall*m/wide]); p3 = [c, c+side*wide*.3, c+tall*wide*.3]; A = np.array([[*there(v), 1] for v in p3]); B = np.array([[*at(view(v[None])[0]), 1] for v in p3]); T = np.linalg.solve(B, A)
-        b = b.transform((tile, tile), Image.AFFINE, (*T[:, 0], *T[:, 1]), Image.BICUBIC); other = draw(Shot(scene(name, show, look-70 if look > 0 else look+70, 0, [*(c+low), wide], fov=6., bright=1.6 if q.get("paint") else 2.3, ambient=.6 if q.get("paint") else .25), {name: show}), tile)
+        b = b.transform((tile, tile), Image.AFFINE, (*T[:, 0], *T[:, 1]), Image.BICUBIC); other = draw(Shot(scene(name, show, look-70 if look > 0 else look+70, 0, [*(c+low), wide], fov=6., bright=1.6 if q.get("paint") else 2.3, ambient=.6 if q.get("paint") else .25), {name: show}), tile, draw_fn=draw_fn)
         for im, now in ((a, False), (b, True)) if not q.get("paint") else ():
             d = ImageDraw.Draw(im)
             for l in lines: d.line([tuple(at(v)) for v in l], fill="yellow", width=1)
@@ -739,7 +739,7 @@ def advance(name, change=None, start=None, near=None, move=None, way="cli", draw
         try: mover.at(move, 0)
         except (ValueError, KeyError, TypeError) as e: raise Problem("move", str(e)) from None
     here.mkdir(parents=True, exist_ok=True); person = any(p.get("from") == "body" for p in doc["parts"].values())
-    asked = near in (doc.get("match") or {}) if isinstance(near, str) else any(n == "match" for n, _ in touched); beside = matching(name, done) if asked and not move else None
+    asked = near in (doc.get("match") or {}) if isinstance(near, str) else any(n == "match" for n, _ in touched); beside = matching(name, done, draw_fn=draw_fn) if asked and not move else None
     page = here/"sheet.png"; (moving(name, done, move, draw_fn=draw_fn) if move else beside or sheet(name, done, near, draw_fn=draw_fn)).save(page); file.write_text(json.dumps(doc, indent=1)); lo, hi = (done.box.astype(float).round(1)+0.).tolist()
     answer = dict(sculpture=name, look=str(page), size_cm=dict(low=lo, high=hi), parts={n: list(strokes(p)) for n, p in doc["parts"].items()}, can=can, move=say(move=lead) if lead else None, joints={l.name: len(l.joints) for l in done.bones.limbs} if mover else {}, file=str(file))
     if beside: return dict(**compared(doc, done, say, near if isinstance(near, str) else next((k for n, k in touched if n == "match"), None), ask("render", scene=film(name, done), quality="film")), words={k: WORDS[k] for k in ("match", "options", "shift", "push")}, **answer)

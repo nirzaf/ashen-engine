@@ -35,7 +35,7 @@ Use ./run.sh full --help for the available camera and output options.
 
 ASHEN_GL_BACKEND=x11 uses an X display instead of EGL. ASHEN_EGL_DEVICE=N picks
 an EGL device. ASHEN_FFMPEG=/path/to/ffmpeg replaces the bundled FFmpeg.
-Quality presets: draft, standard, film (default), high, cinema and master.
+Quality presets: draft, standard, film (default), quick, high, cinema and master.
 Movie and sequence codecs: h264, hevc, prores, prores_hq, hdr and png16.
 Each take gets its own folder. Paths start at the checkout root. See LINUX.md.
 HELP

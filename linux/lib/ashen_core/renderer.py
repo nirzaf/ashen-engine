@@ -13,7 +13,7 @@ second time and look for what they show in the picture without them.
 Film settings (subframes, shutter, lens, bloom, detail, exposure) work in linear
 light like the Metal renderer. lighting="reflections" and "gi" use screen-space
 passes in place of rays: ambient occlusion, reflections of what is on screen and,
-for "gi", one diffuse bounce. Cinema and Master use a triangle BVH for
+for "gi", one or two diffuse bounces. Cinema and Master use a triangle BVH for
 world-space secondary rays. Movies retain linear HDR or 16-bit display RGB.
 """
 from contextlib import ExitStack
@@ -40,7 +40,7 @@ _Sun, _SHADOW_WORK = _metal._Sun, _metal._SHADOW_WORK
 SOURCE = Path(__file__).resolve().parents[2] / "core.glsl"
 PROGRAMS = {"caster": ("caster.vert", "caster.frag"), "sky": ("screen.vert", "sky.frag"),
             "surface": ("surface.vert", "surface.frag"), "post": ("screen.vert", "post.frag")}
-EXTRA = {"air": ("screen.vert", "air.frag"), "thick": ("surface.vert", "thick.frag")}  # built when a scene has some
+EXTRA = {"smoke": ("surface.vert", "smoke.frag"), "air": ("screen.vert", "air.frag"), "thick": ("surface.vert", "thick.frag")}  # built when a scene has some
 FILM = {"integrate": ("screen.vert", "integrate.frag"), "highlights": ("screen.vert", "highlights.frag")}
 SCREEN = {"light": ("screen.vert", "light.frag"), "ao": ("screen.vert", "ao.frag"), "ssr": ("screen.vert", "ssr.frag"),
           "gi": ("screen.vert", "gi.frag"), "compose": ("screen.vert", "compose.frag")}
@@ -133,6 +133,15 @@ def _axes(way):
     return right, np.cross(way, right)
 
 
+SCALES = {"native": 1., "quality": .75, "performance": .5}
+
+
+def render_size(width, height, scale):
+    if scale not in SCALES:
+        raise ValueError("Choose native, quality or performance scaling")
+    return tuple(max(1, round(n * SCALES[scale])) for n in (width, height))
+
+
 def capabilities():
     """Query the same OpenGL context used for rendering without allocating targets."""
     context = create_standalone_context(require=410)
@@ -180,8 +189,9 @@ class Renderer:
         self._ray, self._ray_depth, self._bounces = ray, ray_depth, bounces
         self._output_type = "f2" if hdr else "u2" if bit_depth == 16 else "f1"
         self._budget = None if memory_mb is None else memory_mb * 2**20
-        if scale != "native":
-            raise ValueError("MetalFX scaling needs Metal. Use scale=native on Linux")
+        self._output_size = width, height
+        width, height = render_size(width, height, scale)
+        self._upscale = (width, height) != self._output_size
         if type(gi_samples) != int or not 1 <= gi_samples <= 64 or not -6 <= exposure <= 6:
             raise ValueError("Use 1 to 64 diffuse samples and exposure from -6 to 6")
         if type(subframes) != int or not 1 <= subframes <= 128 or not 0 <= aperture <= 150:
@@ -199,6 +209,7 @@ class Renderer:
         self._denoise = denoise
         self._samples = 1 if self._screen else samples
         self._rays = gi_samples if self._screen >= 2 else 0
+        self._gi_bounces = bounces if ray else (1 + int(gi_samples >= 8) if lighting == "gi" else 0)
         self._exposure = 2.0 ** exposure
         self._subframes, self._aperture, self._focus = subframes, aperture, focus
         rank = np.arange(subframes)
@@ -206,12 +217,15 @@ class Renderer:
         self._offsets = (np.column_stack((order(.754877666), order(.569840291))) + .5) / subframes - .5
         self._bloom, self._detail = bloom or 0, detail
         self._film = subframes > 1 or bloom is not None or detail > 0 or hdr or tone_map == "aces"
-        self._linear = self._film or exposure != 0 or bool(self._screen)
+        self._linear = self._film or exposure != 0 or bool(self._screen) or self._upscale
         # Bound base render targets and per-pose uploads separately from the driver cache.
         pixel = 8 if self._linear or bit_depth == 16 else 4
         output = 8 if hdr or bit_depth == 16 else 4
         draw = 124 if self._screen else (pixel+4)*self._samples + (pixel if samples > 1 else 0)
-        targets = width*height*(draw+output+20*self._linear) + 32*shadow_size**2
+        targets = width*height*(draw+16*self._linear) + 32*shadow_size**2
+        targets += self.width*self.height*(output+4*self._linear+8*self._upscale)
+        if self._screen and not ray:
+            targets += width*height*12  # wavelet texture and pre-glass depth
         if self._budget is not None:
             self._budget -= targets
             if self._budget < 0:
@@ -226,6 +240,8 @@ class Renderer:
         self._turns = (None,)                            # how many lamps, and which of them share the maps
         self._paints = {}
         self._plain = not self._linear and source is None
+        self._cache_sky = source is None
+        self._sky_key = None
         if source is None:
             source = SOURCE.read_bytes()
         self.shader_sha256 = sha256(source.encode() if isinstance(source, str) else source).hexdigest()
@@ -237,13 +253,17 @@ class Renderer:
             programs.update(FILM)
         if self._screen:
             programs.update(SCREEN)
+            if not ray:
+                programs["wavelet"] = ("screen.vert", "denoise.frag")
+        if self._upscale:
+            programs["upscale"] = ("screen.vert", "upscale.frag")
         kind = (("film",) if self._linear else ()) + (("screen",) if self._screen else ())
         scene_dtype = "f2" if pixel == 8 else "f1"
         try:
             self.ctx = create_standalone_context(require=410)
             ctx = self.ctx
             limit = ctx.info["GL_MAX_TEXTURE_SIZE"]
-            if max(width, height, 2 * shadow_size) > limit:
+            if max(self.width, self.height, 2 * shadow_size) > limit:
                 raise ValueError(f"This OpenGL device allows targets up to {limit} pixels")
             if self._samples > 1 and self._samples > ctx.max_samples:
                 raise ValueError(f"This OpenGL device allows at most {ctx.max_samples} samples")
@@ -259,7 +279,7 @@ class Renderer:
             self.vaos = {name: self._keep(ctx.vertex_array(self.programs[name], []))
                          for name in self.programs if name not in ("caster", "surface", "sky")}
             self.post_vao = self.vaos["post"]
-            for name in ("post", "integrate", "highlights"):
+            for name in ("post", "integrate", "highlights", "upscale"):
                 if name in self.programs:
                     _set(self.programs[name], "coreImage", 3)
             _set(self.programs["post"], "glowMap", 4)
@@ -291,11 +311,14 @@ class Renderer:
                 self.mean = self._keep(ctx.texture((width, height), 4, dtype="f4"))
                 self.mean.filter = gl.NEAREST, gl.NEAREST
                 self.mean_target = self._keep(ctx.framebuffer([self.mean]))
-                half = (max(1, width // 2), max(1, height // 2))
+                if self._upscale:
+                    self.upscaled = self._keep(ctx.texture(self._output_size, 4, dtype="f2"))
+                    self.upscaled_target = self._keep(ctx.framebuffer([self.upscaled]))
+                half = (max(1, self.width // 2), max(1, self.height // 2))
                 self.glow = self._keep(ctx.texture(half, 4, dtype="f2"))
                 self.glow.repeat_x = self.glow.repeat_y = False
                 self.glow_target = self._keep(ctx.framebuffer([self.glow]))
-            self.output = self._keep(ctx.framebuffer([self._keep(ctx.renderbuffer((width, height), 4, dtype=self._output_type))]))
+            self.output = self._keep(ctx.framebuffer([self._keep(ctx.renderbuffer(self._output_size, 4, dtype=self._output_type))]))
             self.dummy = self._keep(ctx.texture((1, 1), 4, bytes(4)))
             self.dummy.filter = gl.NEAREST, gl.NEAREST
         except BaseException:
@@ -303,7 +326,11 @@ class Renderer:
             raise
         info = ctx.info
         self._device = dict(backend="OpenGL", name=info["GL_RENDERER"], samples=self._samples,
-                            internal_size=list(self._size), output_size=list(self._size),
+                            internal_size=list(self._size), output_size=list(self._output_size),
+                            scaler="Edge-adaptive spatial" if self._upscale else "none",
+                            pixel_format="RGB16Float" if hdr else f"RGB{bit_depth}",
+                            cloth=True, living_shaders=True, smoke_blending="alpha", geometry_packs=0,
+                            gi_bounces=self._gi_bounces, scale=scale,
                             scene_format="RGBA16Float" if pixel == 8 else "RGBA8",
                             output_format="RGB16Float" if hdr else f"RGB{bit_depth}", tone_map="linear HDR" if hdr else tone_map,
                             shadow_size=shadow_size, geometry_uploads=0, geometry_reuses=0,
@@ -336,7 +363,7 @@ class Renderer:
         self.resolved = None
         self.occlusion, self.reflections, self.bounce = texture(4, "f1"), texture(), texture()
         self.lit, self.behind = texture(), texture()
-        self.sky_panorama = self._keep(ctx.texture((512, 256), 4, dtype="f2"))
+        self.sky_panorama = self._keep(ctx.texture((1024, 512), 4, dtype="f2"))
         self.sky_panorama.repeat_x, self.sky_panorama.repeat_y = True, False
         self.sky_panorama.build_mipmaps()
         self.sky_panorama.filter = gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR
@@ -345,11 +372,21 @@ class Renderer:
             t.build_mipmaps()
             t.filter = gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR
         self.behind_target = self._keep(ctx.framebuffer([self.behind]))
-        self.screen_targets = {name: self._keep(ctx.framebuffer([t])) for name, t in
+        light_targets = [self.lit]
+        if not self._ray:
+            self.opaque_depth = texture(1, "f4")
+            light_targets.append(self.opaque_depth)
+        self.screen_targets = {name: self._keep(ctx.framebuffer(light_targets if name == "light" else [t])) for name, t in
                                (("light", self.lit), ("ao", self.occlusion), ("ssr", self.reflections), ("gi", self.bounce),
                                 ("compose", self.color))}
         units = dict(depthMap=5, directMap=6, ambientMap=7, normalMap=8, materialMap=9, mirrorMap=10,
-                     occlusionMap=11, reflectionMap=12, bounceMap=13, litMap=14, skyMap=15, hookMap=4, leanMap=3, behindMap=2)
+                     occlusionMap=11, reflectionMap=12, bounceMap=13, litMap=14, skyMap=15, hookMap=4, leanMap=3, behindMap=2,
+                     opaqueDepthMap=23)
+        if not self._ray:
+            self.wavelet = texture()
+            self.wavelet_target = self._keep(ctx.framebuffer([self.wavelet]))
+            for uniform, unit_ in (("sourceMap", 22), ("depthMap", 5), ("normalMap", 8)):
+                _set(self.programs["wavelet"], uniform, unit_)
         _set(self.programs["compose"], "denoiseStrength", self._denoise)
         for name in SCREEN:
             for uniform, unit_ in units.items():
@@ -394,11 +431,11 @@ class Renderer:
 
     @property
     def width(self):
-        return self._size[0]
+        return self._output_size[0]
 
     @property
     def height(self):
-        return self._size[1]
+        return self._output_size[1]
 
     @property
     def device(self):
@@ -485,9 +522,11 @@ class Renderer:
         key = stamp, shadows
         if stamp is not None and self._geometry_key == key:
             return self._packed
+        self._device["geometry_packs"] += 1
         vertices = flatten(scene, False, self._local, optics=True)[0]
         items = [(item, getattr(item, "count", 1)) for item in scene.objects]
-        each = [len(getattr(item.mesh, "corners", None) if getattr(item.mesh, "corners", None) is not None else getattr(item.mesh, "rest", item.mesh).positions) for item, _ in items]
+        bases = [getattr(item.mesh, "rest", item.mesh) for item, _ in items]
+        each = [len(mesh.corners if getattr(mesh, "corners", None) is not None else mesh.positions) for mesh in bases]
         # A part is one object, or one copy in a swarm.
         sizes = np.repeat(each, [n for _, n in items]).astype(int)
         owner = np.repeat(np.arange(len(items)), [n for _, n in items])[sizes > 0]
@@ -495,16 +534,17 @@ class Renderer:
         starts = np.cumsum(sizes) - sizes
         first = vertices[starts]
         clear = (np.where(first[:, 15] < 0, -1 - first[:, 15], first[:, 15]).astype(np.uint32) % 256) / 255
-        paints, extra = [getattr(item.mesh, "paint", None) for item, _ in items], None
+        paints, extra = [getattr(mesh, "paint", None) for mesh in bases], None
         if any(paints):
             extra = np.zeros((len(vertices), 3), "f4")
             for start, size, k in zip(starts, sizes, owner):
                 if paints[k]:
-                    mesh = items[k][0].mesh
+                    mesh = bases[k]
                     extra[start:start+size] = mesh.wrap[mesh.corners] if mesh.corners is not None else mesh.wrap
         painted = np.array([bool(paints[k]) for k in owner], bool)
-        glass = (clear > 0) & ~painted
-        shiny = (first[:, 11] >= 0) & ((first[:, 10] > 0) | (first[:, 12] > 0) | self._anywhere) & ~glass & ~painted
+        smoke = first[:, 11] > 1.5
+        glass = (clear > 0) & ~painted & ~smoke
+        shiny = (first[:, 11] >= 0) & ((first[:, 10] > 0) | (first[:, 12] > 0) | self._anywhere) & ~glass & ~painted & ~smoke
         shiny |= np.array([bool(paints[k]) and paints[k].numbers[5] > 0 for k in owner], bool)
         # The later passes of the screen-space modes light what is behind glass, so it casts no shadow there.
         casts = (first[:, 15] >= 0) & shadows & ~(glass & (self._screen in (1, 2)))
@@ -513,7 +553,7 @@ class Renderer:
             low, high = (f.reduceat(vertices[:, :3], starts) for f in (np.minimum, np.maximum))
             spheres = np.column_stack(((low + high) / 2, np.linalg.norm(high - low, axis=1) / 2)).astype(float)
             sun = _Sun(low[casts].min(axis=0), high[casts].max(axis=0), spheres * casts[:, None], sizes / 3 * casts)
-        geometry = SimpleNamespace(vertices=vertices, extra=extra, starts=starts, sizes=sizes, casts=casts, glass=glass, shiny=shiny,
+        geometry = SimpleNamespace(vertices=vertices, extra=extra, starts=starts, sizes=sizes, casts=casts, glass=glass, shiny=shiny, smoke=smoke,
                                    paint=np.where(painted, owner, -1), paints=paints, spheres=spheres, sun=sun,
                                    shades=casts & (clear < .5))
         self._geometry_key, self._packed = key, geometry if stamp is not None else None
@@ -597,7 +637,7 @@ class Renderer:
             values[12:22] = [
                 (*position, plane), (*direction, scene.sun.power), (*color, scene.ambient),
                 (*horizon, scene.fog), (*zenith, scene.surface_time),
-                (self.width, self.height, geometry.sun is not None, mirror_mode),
+                (*self._size, geometry.sun is not None, mirror_mode),
                 (getattr(scene, "clouds", 0), getattr(scene, "stars", 0), self._rays, self._exposure),
                 (*jitter, i, total),
                 (self._bloom, self._detail, frame_time, self._screen),
@@ -656,10 +696,12 @@ class Renderer:
             if geometry.glass.any():
                 self._vaos["thick"] = own(ctx.vertex_array(self._program("thick"), [(buffer, layout, *names)], skip_errors=True))
             inputs = {"caster": [(buffer, "3f 64x" if self._local else "3f 52x", "point")], "surface": [(buffer, layout, *names)]}
+            if geometry.smoke.any():
+                inputs["smoke"] = inputs["surface"]
             wrap = [(own(ctx.buffer(geometry.extra)), "2f 4f1", "wrap", "ink")] if geometry.extra is not None else None
             for name, content in inputs.items():
                 self._vaos[name] = own(ctx.vertex_array(self._program(name), content, skip_errors=True))
-                if wrap:
+                if wrap and name != "smoke":
                     self._vaos[name+" paint"] = own(ctx.vertex_array(self._program(name+" paint"), content+wrap, skip_errors=True))
         self._loaded = geometry
 
@@ -812,7 +854,7 @@ class Renderer:
         self.slopes.use(1)
         if hasattr(self, "lamp_maps"):
             self.lamp_maps.use(UNITS["lampMap"])
-        behind = ~geometry.glass
+        behind = ~(geometry.glass | geometry.smoke)
 
         def draw_view(target, size, values, mirror, chosen, *, seen=0, fresh=True):
             target.use()
@@ -834,8 +876,12 @@ class Renderer:
             texture, target = self._mirror_target()
             draw_view(target, texture.size, reflected, self.dummy, np.ones(len(behind), bool))
             mirrored = texture
-        if self._screen:
-            # The sky all around the eye, for reflections that miss the screen.
+        # Built-in cloudless panoramas depend on the sun, sky colours, stars and sample count.
+        # Clouds and custom hooks can also depend on the camera, time or sample index.
+        sky_key = None
+        if self._screen and self._cache_sky and main[18, 0] == 0:
+            sky_key = (main[13:16].tobytes(), main[16, :3].tobytes(), main[18, 1], main[19, 3])
+        if self._screen and (sky_key is None or self._sky_key != sky_key):
             self.sky_target.use()
             _set(programs["sky"], "targetSize", self.sky_panorama.size)
             _set(programs["sky"], "panorama", 1)
@@ -844,6 +890,7 @@ class Renderer:
             self.empty.render(vertices=3)
             _set(programs["sky"], "panorama", 0)
             self.sky_panorama.build_mipmaps()
+            self._sky_key = sky_key
         draw_view(self.camera_target, self._size, main, mirrored, behind)
         looking = geometry.glass | geometry.shiny
         if geometry.glass.any():
@@ -868,6 +915,8 @@ class Renderer:
             ctx.depth_func = "<="
             draw_view(self.camera_target, self._size, main, mirrored, looking, seen=1, fresh=False)
             ctx.depth_func = "<"
+        if not self._screen and geometry.smoke.any():
+            self._draw_smoke(geometry)
         if self.resolved is not None:
             ctx.copy_framebuffer(self.resolved, self.camera_target)
         ctx.disable(gl.DEPTH_TEST)
@@ -878,8 +927,12 @@ class Renderer:
                 self.behind.build_mipmaps()
                 draw_view(self.camera_target, self._size, main, mirrored, geometry.glass, fresh=False)
                 ctx.disable(gl.DEPTH_TEST)
+                if not self._ray:
+                    self.opaque_depth.use(23)
                 self.behind.use(2)
                 self._screen_passes(["ssr", "compose"], glass=1)
+            if geometry.smoke.any():
+                self._draw_smoke(geometry)
             if len(geometry.vertices) and i + 1 == total:
                 # Studio reads this to warn when lighting passes had no geometry.
                 self._device["ray_pass_frames"] += 1
@@ -905,9 +958,16 @@ class Renderer:
             image = self.mean
         if i + 1 < total:
             return None
+        if self._upscale:
+            self.upscaled_target.use()
+            image.use(3)
+            self.vaos["upscale"].render(vertices=3)
+            image = self.upscaled
+            main[17, :2] = self._output_size
+            self.view_buffer.write(main.tobytes())
         if self._linear:
             self.glow_target.use()
-            self.mean.use(3)
+            image.use(3)
             self.vaos["highlights"].render(vertices=3)
             self.glow.build_mipmaps()
             self.glow.filter = gl.LINEAR_MIPMAP_LINEAR, gl.LINEAR
@@ -920,20 +980,59 @@ class Renderer:
         image = np.frombuffer(raw, dtype).reshape(self.height, self.width, 3)[::-1]
         return image.copy()
 
+    def _draw_smoke(self, geometry):
+        # Blend after opaque lighting so puffs never occlude geometry in the G-buffer.
+        ctx = self.ctx
+        if self._screen:
+            self.screen_targets["compose"].use()
+            self.depth.use(UNITS["depthMap"])
+            ctx.enable_only(gl.BLEND)
+        else:
+            self.camera_target.use()
+            self.camera_target.depth_mask = False
+            ctx.enable_only(gl.DEPTH_TEST | gl.BLEND)
+        ctx.blend_func = gl.SRC_ALPHA, gl.ONE_MINUS_SRC_ALPHA, gl.ZERO, gl.ONE
+        try:
+            self._render("smoke", geometry, geometry.smoke)
+        finally:
+            self.camera_target.depth_mask = True
+            ctx.disable(gl.BLEND)
+
+    def _filter_pass(self, name):
+        program = self.programs["wavelet"]
+        mode = ("ao", "ssr", "gi").index(name)
+        _set(program, "mode", mode)
+        source = (self.occlusion, self.reflections, self.bounce)[mode]
+        for step, image, target in ((1, source, self.wavelet_target), (2, self.wavelet, self.screen_targets[name])):
+            _set(program, "stepSize", step)
+            image.use(22)
+            target.use()
+            self.vaos["wavelet"].render(vertices=3)
+
     def _screen_passes(self, steps, glass=0):
         ctx = self.ctx
         for unit_, t in ((5, self.depth), (6, self.direct), (7, self.ambient), (8, self.normals),
                          (9, self.material), (10, self.mirror_term), (4, self.hook), (3, self.lean)):
             t.use(unit_)
         self.sky_panorama.use(15)
-        for name in steps:
+        if self._gi_bounces == 2 and not self._ray and not glass:
+            steps = steps[:-1] + ["relight", "ssr", "gi", "compose"]
+        for step in steps:
+            name = "light" if step == "relight" else step
+            if name == "light":
+                _set(self.programs[name], "useIndirect", int(step == "relight"))
             _set(self.programs[name], "glass", glass)
             if name == "ao":
                 self.lit.build_mipmaps()
                 self.lit.use(14)
-            if name == "compose":
+            if step in ("compose", "relight"):
                 for unit_, t in ((11, self.occlusion), (12, self.reflections), (13, self.bounce)):
                     t.use(unit_)
             target = self.screen_targets[name]
             target.use()
             self.vaos[name].render(vertices=3)
+            if step == "relight":
+                self.lit.build_mipmaps()
+                self.lit.use(14)
+            if not self._ray and not glass and name in ("ao", "ssr", "gi"):
+                self._filter_pass(name)

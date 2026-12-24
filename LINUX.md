@@ -6,11 +6,11 @@ Linux renders headless through OpenGL and EGL. No display, desktop session or GP
 
 ## Set up
 
-You need x86_64 or aarch64 Linux with glibc 2.28 or newer, [uv](https://docs.astral.sh/uv/), internet access for the first launch and the Mesa EGL libraries:
+You need x86_64 or aarch64 Linux with glibc 2.28 or newer, [uv](https://docs.astral.sh/uv/), a C++17 compiler, internet access for the first launch and the Mesa EGL libraries.
 
 ```sh
-sudo apt install libegl1 libgl1-mesa-dri          # Debian, Ubuntu
-sudo dnf install mesa-libEGL mesa-dri-drivers      # Fedora
+sudo apt install libegl1 libgl1-mesa-dri g++          # Debian, Ubuntu
+sudo dnf install mesa-libEGL mesa-dri-drivers gcc-c++      # Fedora
 ```
 
 The cinematic presets and precision controls below require this checkout. The upstream [Studio Figures Linux archive](https://github.com/embwl0x/ashen-engine/releases/download/studio-figures/Ashen-Linux-Engine.tar.gz) predates these features. From the repository root, run
@@ -69,13 +69,14 @@ Titles use the fonts in `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/
 
 ## Quality
 
-OpenGL defaults to Film, including 4K. All six presets use native resolution. Use a small size for drafts and increase the size after reviewing a moving section. The [cinematic guide](docs/cinematic-rendering-guide.md) covers sampling, focus, materials and memory. See the [matched benchmark](docs/render-benchmarks.md) for measurements.
+OpenGL defaults to Film, including 4K. All presets except Quick default to native resolution. Use a small size for drafts and increase the size after reviewing a moving section. The [cinematic guide](docs/cinematic-rendering-guide.md) covers sampling, focus, materials and memory. See the [matched benchmark](docs/render-benchmarks.md) for measurements.
 
 | Preset | Lighting | Default sampling |
 | --- | --- | --- |
 | `draft` | Raster with 512 px sun cascades | One pose and one sample |
 | `standard` | Raster | One pose, usually 4× MSAA |
 | `film` | Raster with linear accumulation, bloom and local detail | Four poses, 180° shutter |
+| `quick` | Screen-space GI, edge-adaptive upscaling from 50% | One pose, one sample and two GI samples |
 | `high` | Screen-space reflections, contact occlusion and GI | Four poses, 180° shutter, four GI samples |
 | `cinema` | World-space rays via a triangle BVH | Four poses, 0° shutter, eight GI samples |
 | `master` | World-space rays with two diffuse bounces | Eight poses, 0° shutter, 24 GI samples |
@@ -87,6 +88,8 @@ OpenGL defaults to Film, including 4K. All six presets use native resolution. Us
 ./run.sh agent render daybreak --size 4k --fps 60 --dry-run
 ./run.sh agent render daybreak --size 4k --fps 60 --quality film --codec h264 --resume
 ```
+
+Use `--scale native` for full-size rendering or `--scale quality` and `--scale performance` for GPU Lanczos-2 upscaling from 75% or 50% per axis. The plan reports both resolutions. Screen GI uses a second lighting pass when `--gi-samples` reaches eight. Reflections, occlusion and indirect light use a two-pass edge-aware filter. The `--denoise` option adds filtering along grazing surfaces.
 
 Use `--lighting reflections` or `gi` for screen-space passes and `--lighting ray` for traced reflections and indirect light. All three use a single depth and normal per pixel. Anti-aliasing comes from jittered subframes. An explicit MSAA value above one in these modes is an error. Check the plan for effective sampling. Use `--shutter 180` to add motion blur to Cinema and Master. A positive `--aperture` enables lens sampling. Leave `--focus` unset to follow animated scene focus.
 
@@ -113,8 +116,8 @@ Bridge setup (terrain, visibility and shadow maps) takes about 12 seconds per ta
 - OpenGL traces the direct key in Ray mode. Primary local lamp shadows use maps. A spotlight takes one map and other lamps take six. The atlas holds 48. In a crowded scene the lights take turns across subframes. Use `--subframes 24` or higher and check weaker lamps for missing shadows.
 - Letters that stand in the scene, `s.text` and the shape `text`, need the Mac. Use `s.title`, or a picture of the words with `s.picture`.
 - `./run.sh agent film` and `watch` work as on the Mac. The [NVIDIA backend](gpu/README.md) draws single shots only.
-- `linux/run.sh` builds `.build/libashen_linux.so` from `mac/metal/Cloth.cpp`, `mac/metal/Clay.cpp` and `linux/native/bend.cpp` (requiring `g++` or `clang++`). This enables `studio.cloth` (including [Standard](examples/standard.py)), [bringing in pictures](PICTURES.md) and [3D models](MODELS.md), [sculpting](SCULPTING.md), multi-threaded skeletal bone deformation and `living` skin/eye/hair/cloth shaders on Linux.
-- Swarms become ordinary triangles, up to 8 million in a scene.
+- Linux OpenGL supports [picture figures](PICTURES.md), [3D models](MODELS.md) and [sculptures](SCULPTING.md). Multi-view meshes with projected textures still require Metal. Wardrobe, skin, hair, lips and eyes have specialized materials. Smoke uses alpha blending with depth fading in deferred modes.
+- The launcher compiles cloth, sculpting and skeletal deformation into `.build/libashen_linux.so` with g++ or clang++. Preview [Standard](examples/standard.py) with `./run.sh shot examples/standard.py preview --at 2.5 --size draft`. Swarms become ordinary triangles with a limit of 8 million per scene.
 - The MCP server identifies itself as `ashen-opengl`. Use `./run.sh agent capabilities` to check the device, codec probes and presets. MetalFX remains specific to Metal.
 - Plan a movie without rendering frames with `./run.sh agent render start --size 4k --fps 60 --dry-run`.
 - For Core scenes and shots on an NVIDIA CUDA worker there is also the separate Warp backend in [gpu/README.md](gpu/README.md). It does not render Bridge.
