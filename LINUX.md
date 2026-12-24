@@ -112,7 +112,7 @@ Bridge setup (terrain, visibility and shadow maps) takes about 12 seconds per ta
 
 - Bridge uses the original OpenGL renderer, not the Mac's Metal port, so lighting and effects follow the original rc6 release.
 - Export uses FFmpeg. Cinema and Master prefer PQ when the software or selected hardware encoder supports it. Use an explicit codec for a fixed format. Preview images are SDR.
-- High sees only visible pixels. Cinema and Master include off-camera triangles. Their secondary rays see base mesh geometry and materials. Textures, shader deformation, alpha cutouts, nested glass and scattering in smoke have limitations.
+- High sees only visible pixels. Cinema and Master include off-camera triangles. Their secondary rays see base mesh geometry and materials. Their shadow and bounce rays pass through binary paint cutouts using bilinear alpha at the original texture resolution. Fine masks may shimmer at a distance. The BVH adds 48 bytes per masked triangle and about 4 bytes per shared mask pixel before row padding. Soft gauze, texture color, shader deformation, nested glass and scattering in smoke have limitations.
 - OpenGL traces the direct key in Ray mode. Primary local lamp shadows use maps. A spotlight takes one map and other lamps take six. The atlas holds 48. In a crowded scene the lights take turns across subframes. Use `--subframes 24` or higher and check weaker lamps for missing shadows.
 - Letters that stand in the scene, `s.text` and the shape `text`, need the Mac. Use `s.title`, or a picture of the words with `s.picture`.
 - `./run.sh agent film` and `watch` work as on the Mac. The [NVIDIA backend](gpu/README.md) draws single shots only.

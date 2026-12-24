@@ -2249,6 +2249,26 @@ vec4 tree(int i) {
     return texelFetch(treeMap, ivec2(i % width, i / width), 0);
 }
 
+// Binary paint masks share the BVH texture. Match the primary repeat sampler
+// with bilinear filtering at level zero (secondary rays have no UV derivatives).
+float maskAlpha(int base, int pixel) {
+    return tree(base + pixel / 4)[pixel % 4];
+}
+
+bool cutoutHole(int id, int corners, vec2 bary) {
+    vec3 wrap = tree(corners).xyz * (1.0-bary.x-bary.y)
+              + tree(corners+1).xyz * bary.x + tree(corners+2).xyz * bary.y;
+    ivec2 size = ivec2(tree(id+2).w, tree(id+3).w);
+    int base = int(tree(id+4).w) + 65536 * int(tree(id+5).w);
+    vec2 xy = fract(wrap.xy) * vec2(size) - .5;
+    ivec2 a = (ivec2(floor(xy)) + size) % size;
+    ivec2 b = (a + 1) % size;
+    vec2 f = fract(xy);
+    float lo = mix(maskAlpha(base, a.y*size.x+a.x), maskAlpha(base, a.y*size.x+b.x), f.x);
+    float hi = mix(maskAlpha(base, b.y*size.x+a.x), maskAlpha(base, b.y*size.x+b.x), f.x);
+    return mix(lo, hi, f.y) * wrap.z < .5;
+}
+
 int intersectScene(vec3 p, vec3 d, inout float limit, out vec2 bary, bool shadow) {
     vec3 inv = mix(vec3(1e20), 1.0 / d, greaterThan(abs(d), vec3(1e-20)));
     int found = -1;
@@ -2265,7 +2285,8 @@ int intersectScene(vec3 p, vec3 d, inout float limit, out vec2 bary, bool shadow
         }
         for (int i = 0; i < int(hi.w); ++i) {
             int id = nodeCount*2 + (int(lo.w)-1+i)*8;
-            vec3 o = tree(id).xyz, e = tree(id+1).xyz-o, f = tree(id+2).xyz-o;
+            vec4 v0 = tree(id), v1 = tree(id+1);
+            vec3 o = v0.xyz, e = v1.xyz-o, f = tree(id+2).xyz-o;
             vec3 c = cross(d,f);
             float det = dot(e,c);
             if (abs(det) < 1e-12) continue;
@@ -2273,6 +2294,8 @@ int intersectScene(vec3 p, vec3 d, inout float limit, out vec2 bary, bool shadow
             float u = dot(q,c)/det, v = dot(d,r)/det, t = dot(f,r)/det;
             if (u < 0.0 || v < 0.0 || u+v > 1.0 || t <= .00008 || t >= limit) continue;
             if (shadow && tree(id+7).z < 0.0) continue;
+            int corners = int(v0.w) + 65536 * int(v1.w);
+            if (corners != 0 && cutoutHole(id, corners, vec2(u,v))) continue;
             found = id;
             bary = vec2(u,v);
             limit = t;

@@ -675,7 +675,7 @@ class Renderer:
                 raise ValueError("Geometry exceeds memory_mb")
         if self._ray:
             from .bvh import pack
-            tree, self._nodes = pack(geometry.vertices, ctx.info["GL_MAX_TEXTURE_SIZE"], remaining)
+            tree, self._nodes = pack(geometry, ctx.info["GL_MAX_TEXTURE_SIZE"], remaining)
             self._tree = own(ctx.texture(tree.shape[1::-1], 4, tree, dtype="f4"))
             self._tree.filter = gl.NEAREST, gl.NEAREST
             self._device["bvh_builds"] += 1
