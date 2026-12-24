@@ -29,6 +29,8 @@ def verify(movie, output, reference=None):
         raise ValueError("Expected 60 consecutive frames starting at zero and exactly one second")
     if (stream["width"],stream["height"],Fraction(stream["avg_frame_rate"])) != (3840,2160,60):
         raise ValueError("Expected native 3840 x 2160 at 60 fps")
+    if (stream["codec_name"],stream["profile"],stream["pix_fmt"],stream["color_range"]) != ("h264","High","yuv420p","tv"):
+        raise ValueError("Expected H.264 High with limited-range YUV 4:2:0")
     if any(stream.get(field) != "bt709" for field in ("color_space","color_primaries","color_transfer")):
         raise ValueError("This check expects a BT.709 SDR movie")
     output.mkdir(parents=True,exist_ok=True)
@@ -38,7 +40,7 @@ def verify(movie, output, reference=None):
                "-vf", "scale=in_color_matrix=bt709:out_range=pc,format=rgb24", "-filter_threads","1",
                "-an", "-fps_mode", "passthrough", "-f", "rawvideo", "-"]
     review = Image.new("RGB",(1280,720))
-    differences, metrics = [], {}
+    differences, metrics, cut = [], {}, []
     with subprocess.Popen(command,stdout=subprocess.PIPE) as proc:
         try:
             previous = None
@@ -49,6 +51,7 @@ def verify(movie, output, reference=None):
                     differences.append(float(np.abs(small-previous).mean()))
                 previous = small
                 if 28 <= i <= 31:
+                    cut.append(small)
                     still = Image.fromarray(rgb)
                     review.paste(still.resize((640,360), Image.Resampling.LANCZOS),
                                  (640*(i%2),360*((i-28)//2)))
@@ -72,7 +75,16 @@ def verify(movie, output, reference=None):
     ratio = differences[29]/max(1.e-6,max(differences[:29]+differences[30:]))
     if ratio < 4:
         raise ValueError("Expected a single dominant cut between frames 29 and 30")
-    report = dict(stream=stream, frames=len(pts), step="1/60", duration_seconds=1, bytes=movie.stat().st_size,
+    # A large adjacent change can still hide a short dissolve. Project each
+    # boundary frame onto the difference between its two neighboring shots.
+    # This bound is specific to Daybreak's slowly moving cameras at 60 fps.
+    a, b, c, d = cut
+    delta = d-a
+    energy = max(1.e-6, float((delta*delta).sum(dtype=np.float64)))
+    leakage = [float((residual*delta).sum(dtype=np.float64))/energy for residual in (b-a, d-c)]
+    if max(map(abs,leakage)) > .02:
+        raise ValueError(f"Suspected cross-shot blending at the cut, projections {leakage}")
+    report = dict(cut_projection=leakage,stream=stream, frames=len(pts), step="1/60", duration_seconds=1, bytes=movie.stat().st_size,
                   before_and_after=metrics, adjacent_rgb_mae=differences, cut_ratio=ratio)
     (output/"daybreak-verification.json").write_text(json.dumps(report,indent=2)+"\n")
     return report

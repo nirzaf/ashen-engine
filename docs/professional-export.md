@@ -22,7 +22,7 @@ Use `agent render` for one JSON scene and `shot FILE.py render` for a trusted Py
 
 The single-shot writer accepts 16-bit display RGB for SDR and floating-point linear Rec.709 for HDR. OpenGL and Warp produce those frames before handing them to the writer. The software writer uses `libx264`, `libx265`, `prores_ks` or `png`. It reads frames in presentation order and overlaps drawing with one background transfer at a time.
 
-The existing Bridge PNG workflow and Linux multi-shot film compositor use RGB8 inputs. The latter retains its SDR H.264, 8-bit HEVC and ProRes delivery. Choose a single-shot render when grading from high-precision sources. Sequences have no embedded clock or audio. Use the frame rate from the receipt when importing a sequence.
+The original Bridge PNG workflow retains RGB8. Linux multi-shot films use RGB16 for SDR draws, fades and title compositing. Imported source movies retain the limits of their source precision. HDR films accept hard cuts between rendered scenes. Titles, fades and imported movie layers require SDR. PNG sequences are available for single-shot exports. Sequences have no embedded clock or audio. Use the frame rate from the receipt when importing a sequence.
 
 ## Quality and acceleration
 
