@@ -51,9 +51,11 @@ The original [Windows rc6 kits](../WINDOWS.md) define the Core and Bridge refere
 | Environment | Evidence | Scope |
 | --- | --- | --- |
 | Original rc6 OpenGL on Linux | [Meridian test](../linux/tests/test_linux.py) launches the untouched Core in a separate interpreter at 2.5 s and 320 × 180 | Mean absolute error under 0.5 of 255. This is a same-driver comparison, independent of Windows-specific behavior. |
-| Mesa software GL on Linux | [x86-64](https://github.com/nirzaf/ashen-engine/actions/runs/51660609517/job/159688641918) and [ARM64](https://github.com/nirzaf/ashen-engine/actions/runs/51660609517/job/159688642284) | Unit checks cover hidden emitters, focus, deterministic frames, accumulation, titles, encoding and rejection of unsupported requests. |
-| NVIDIA EGL | [Matched fixtures](render-benchmarks.md) | Inspect the still and movement separately. SSIM to an older build measures change. |
-| Warp on CPU | [23 tests and two Studio renders](https://github.com/nirzaf/ashen-engine/actions/runs/51660609517/job/159688642336) | Same kernel source as CUDA. CPU timings do not predict CUDA performance. |
+| Mesa software GL on Linux | [x86-64](https://github.com/nirzaf/ashen-engine/actions/runs/51663139365/job/159697041909) and [ARM64](https://github.com/nirzaf/ashen-engine/actions/runs/51663139365/job/159697041866) | Unit checks cover hidden emitters, focus, deterministic frames, accumulation, titles, encoding and rejection of unsupported requests. |
+| Mesa software GL delivery | [Decoded 4K60 check](https://github.com/nirzaf/ashen-engine/actions/runs/51661917331/job/159693005081) | One second of H.264 High Daybreak, small PNG16 and PQ exports and Cinema and Master stills. |
+| NVIDIA EGL | [Matched fixtures](render-benchmarks.md) | Decoded the [one-second 4K60 Film take](professional-export.md#daybreak-cut-and-timing) and inspected its cut. SSIM to an older build measures change. |
+| NVIDIA Warp on CUDA | [MX330 validation](../gpu/README.md#validation-scope) with Warp 1.20.1+cu12 | CUDA doctor, 23 tests and a High Glass preview. Cloud cards, CUDA 13 kernels on newer devices and sustained production loads remain unmeasured. |
+| Warp on CPU | [23 tests and two Studio renders](https://github.com/nirzaf/ashen-engine/actions/runs/51663139365/job/159697041800) | Same kernel source as CUDA. CPU timings do not predict CUDA performance. |
 | Software FFmpeg | [Gradient, color and timing results](professional-export.md) | Includes silence through the muxer. No NVENC measurement here. |
 
 Use [QUALITY.md](../QUALITY.md) for the current evidence and remaining checks. The [rendering guide](cinematic-rendering-guide.md) shows how to reproduce a shot.

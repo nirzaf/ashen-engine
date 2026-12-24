@@ -265,6 +265,22 @@ class ScreenLighting(unittest.TestCase):
         self.assertGreater(np.median(ao), .99)  # open floor and wall stay unshaded
         self.assertLess(ao.min(), .9)           # the box's footing is occluded
 
+    def test_extra_filter_preserves_silhouettes_and_flat_light(self):
+        from studio.opengl import OpenGLStudio
+        from studio import agent
+        settings = dict(lighting="gi",gi_samples=1,subframes=2)
+        raw, _, _ = self.render(**settings)
+        filtered, device, _ = self.render(**settings, denoise=1)
+        self.assertEqual(device["denoise"],1)
+        self.assertGreater(np.abs(filtered-raw).max(),0)
+        self.assertLess(abs(filtered.mean()-raw.mean()),2)
+        # The orange box should stay distinct from the floor.
+        self.assertGreater(filtered[48:72,84:108,0].mean(),filtered[76:96,20:44,0].mean())
+        args = dict(scene="halo",quality="film",denoise=.4,dry_run=True)
+        self.assertTrue(agent.tool_result("ashen_preview",args,backend=OpenGLStudio())["isError"])
+        args.update(quality="high")
+        self.assertEqual(agent.run("preview",args,backend=OpenGLStudio())["plan"]["denoise"],.4)
+
     def test_glossy_floor_reflects_the_box(self):
         film, _, _ = self.render(subframes=2)
         high, _, _ = self.render(lighting="reflections", subframes=2)

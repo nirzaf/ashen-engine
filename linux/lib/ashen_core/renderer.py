@@ -159,7 +159,7 @@ class Renderer:
     def __init__(self, width=1280, height=720, shadow_size=1536, samples=None, *, source=None,
                  lighting="raster", gi_samples=8, scale="native", hdr=False, exposure=0,
                  subframes=1, aperture=0, focus=None, bloom=None, detail=0, bit_depth=8,
-                 tone_map="classic", ray_depth=2, bounces=1, memory_mb=None):
+                 tone_map="classic", ray_depth=2, bounces=1, memory_mb=None, denoise=0):
         if not all(isinstance(n, int) and 0 < n <= 16384 for n in (width, height, shadow_size)):
             raise ValueError("Dimensions and shadow size must be integers from 1 to 16384")
         ray = lighting == "ray"
@@ -194,6 +194,9 @@ class Renderer:
         self._screen = {"raster": 0, "reflections": 1, "gi": 2, "ray": 3}[lighting]
         # Screen-space passes read one depth and normal per pixel. The subframe
         # jitter does the antialiasing there, as on Metal with ray tracing.
+        if not 0 <= denoise <= 1 or (denoise and not self._screen):
+            raise ValueError("Use denoise from 0 to 1 with deferred lighting")
+        self._denoise = denoise
         self._samples = 1 if self._screen else samples
         self._rays = gi_samples if self._screen >= 2 else 0
         self._exposure = 2.0 ** exposure
@@ -227,7 +230,7 @@ class Renderer:
             source = SOURCE.read_bytes()
         self.shader_sha256 = sha256(source.encode() if isinstance(source, str) else source).hexdigest()
         defines = dict(ASHEN_LINEAR=self._linear, ASHEN_FILM=self._film, ASHEN_SCREEN=bool(self._screen),
-                       ASHEN_RAY=ray, ASHEN_HDR=hdr, ASHEN_ACES=tone_map=="aces",
+                       ASHEN_FILTER=denoise > 0, ASHEN_RAY=ray, ASHEN_HDR=hdr, ASHEN_ACES=tone_map=="aces",
                        ASHEN_LEVELS=2**bit_depth-1)
         programs = dict(PROGRAMS)
         if self._linear:
@@ -312,7 +315,7 @@ class Renderer:
                                 secondary_materials="base mesh without shader deformation or textures")
         if self._linear:
             self._device.update(lighting=lighting, lighting_method="GLSL BVH" if ray else "screen space" if self._screen else "raster",
-                                diffuse_rays=self._rays, exposure=exposure, scene_format="RGBA16Float",
+                                diffuse_rays=self._rays, denoise=self._denoise, exposure=exposure, scene_format="RGBA16Float",
                                 subframes=subframes, aperture_mm=aperture, focus_m=focus or "target",
                                 bloom=self._bloom, detail=detail, ray_pass_frames=0)
 
@@ -347,6 +350,7 @@ class Renderer:
                                 ("compose", self.color))}
         units = dict(depthMap=5, directMap=6, ambientMap=7, normalMap=8, materialMap=9, mirrorMap=10,
                      occlusionMap=11, reflectionMap=12, bounceMap=13, litMap=14, skyMap=15, hookMap=4, leanMap=3, behindMap=2)
+        _set(self.programs["compose"], "denoiseStrength", self._denoise)
         for name in SCREEN:
             for uniform, unit_ in units.items():
                 _set(self.programs[name], uniform, unit_)

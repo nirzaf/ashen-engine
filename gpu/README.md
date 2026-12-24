@@ -67,6 +67,16 @@ The Warp backend does not render Bridge, textured geometry, Metal or GLSL shot h
 
 ## Validation scope
 
+Linux CUDA checks at `965619e` used a 2 GiB GeForce MX330 (sm_61), CPython 3.14.11 and Warp 1.20.1+cu12. Core doctor passed with 2,024 changed shadow pixels. All 23 tests passed on `cuda:0` in 1.501 s with compiled kernels.
+
+```sh
+python -I -B gpu --device cuda:0 agent preview glass --at 0.8 --quality high --size 320x180
+python -I -B gpu --device cuda:0 core doctor
+python -I -B gpu/test_backend.py --device cuda:0
+```
+
+The High preview took 36.501 s including first compilation. Its receipt recorded 34,140 triangles, four subframes, three BVH refits, four GI samples per primary ray, depth four and no fallback. In the earlier CPU Standard preview at the same camera, time and size, the bottle was opaque. The CUDA preview shows the window bars through tinted glass and a floor reflection. Fine grain remains visible on the cap and floor. The changed preset and device make this a visual comparison only. CUDA 4K throughput, NVENC and sustained thermals remain unverified.
+
 On Ubuntu 24.04, [the CPU job for b36052e](https://github.com/nirzaf/ashen-engine/actions/runs/51660609517/job/159688642336) passed 23 tests with the pinned environment. The tests cover per-pose focus, refits, glass absorption, lamps, GI, FP32 highlights, RGB16 output, memory rejection, dependency failures, movie colour and matched Python and MCP plans. The job also rendered a person preview and a 29-frame Keyfall movie.
 
 Earlier Standard-only checks covered the RTX 4090 (sm_89, driver 570) on Daytona Spot hardware, including doctor, renderer tests, 4K preview and movie export. Older kernels compiled for the RTX 5090 (sm_120), A100 (sm_80) and H100 (sm_90). Those checks do not establish support or performance for the new film kernel.

@@ -35,6 +35,7 @@ OPTIONS.update({
     "shadow_size": {**number(64,8192,"integer"), "description":"Pixels per side of each sun shadow cascade"},
     "memory_mb": {**number(1,1048576,"integer"), "description":"Budget for base targets, vertex buffers and BVH in MiB"},
     "tone_map": choice("classic", "aces"),
+    "denoise": {**number(0,1), "description":"Additional filtering of deferred lighting along the local surface"},
 })
 EXPORT = {"encoder": choice("software","nvenc"), "crf": number(1,51,"integer"),
           "bitrate": number(100000,1000000000,"integer")}
@@ -61,6 +62,8 @@ def resolve(args, action, size, w, h, frames, fps):
     for key in ("bounces", "ray_depth"):
         if key in args and not ray:
             raise Problem(key, "Choose lighting=ray to trace secondary rays")
+    if "denoise" in args and lighting == "raster":
+        raise Problem("denoise", "Choose reflections, GI or Ray to filter indirect lighting")
     fallback = []
     codec = None
     if action == "render":
@@ -101,7 +104,7 @@ def resolve(args, action, size, w, h, frames, fps):
     if film:
         settings.update(subframes=subframes, aperture=aperture, focus=args.get("focus"),
                         bloom=args.get("bloom", preset.get("bloom", .06)), detail=args.get("detail", preset.get("detail", .1)))
-    for key in ("tone_map","memory_mb"):
+    for key in ("tone_map","memory_mb","denoise"):
         if key in args:
             settings[key] = args[key]
     plan = dict(quality=quality, requested_quality=args.get("quality","auto"), effective_quality=quality,

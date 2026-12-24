@@ -24,6 +24,8 @@ W, H = SIZE
 FONT = ImageFont.load_default(size=19)
 SMALL = ImageFont.load_default(size=15)
 BUILDS = ("before", "after")
+PLAN_KEYS = ("quality", "geometry", "aperture", "focus", "lighting", "gi_samples", "shutter",
+             "sampling_fps", "internal", "output", "exposure", "bloom", "detail")
 
 
 def image(folder, name, i):
@@ -232,8 +234,12 @@ def report(folder, common):
         ref = folder / "reference"
         if (ref / name / "metrics.json").is_file():
             data = metadata(ref, name)
-            if data["source_sha256"] != record["source_sha256"] or data["times"] != [record["center"]]:
+            if (data["source_sha256"] != record["source_sha256"] or data["times"] != [record["center"]]
+                    or data["shader"] != record["shader"] or data["plan"]["subframes"] != 32):
                 raise ValueError(f"Unmatched {name} reference")
+            for key in PLAN_KEYS:
+                if data["plan"][key] != record["plan"][key]:
+                    raise ValueError(f"Unmatched {name} reference setting {key}")
             point["convergence"] = score(source[len(source)//2], np.asarray(image(ref, name, 0)))
         per_shot[name] = point
     mse = np.mean([item["mse"] for item in comparisons])
@@ -256,12 +262,18 @@ def compare(root):
         for key in ("samples", "shadow_size", "GL_VERSION", "GL_RENDERER"):
             if a["device"][key] != b["device"][key]:
                 raise ValueError(f"Unmatched {name} device {key}")
-        for key in ("quality", "geometry", "aperture", "focus", "subframes", "lighting", "gi_samples",
-                    "sampling_fps", "shutter", "internal", "output", "exposure", "bloom", "detail"):
+        for key in (*PLAN_KEYS, "subframes"):
             if a["plan"][key] != b["plan"][key]:
                 raise ValueError(f"Unmatched {name} plan {key}")
         similarity[name] = score(*(np.asarray(image(root / label, name, count // 2)) for label in BUILDS))
-    results = dict(comparison=similarity)
+    results = dict(comparison=similarity, brand_patches={})
+    # Sample each color inside the Studytomy mark, clear of the silhouette.
+    brand = [np.asarray(image(root / label, "Studytomy-brand", 1), float) for label in BUILDS]
+    for color, x, y in (("red", 270, 82), ("orange", 327, 91), ("navy", 322, 125)):
+        before, after = (frame[y-4:y+5, x-4:x+5] for frame in brand)
+        results["brand_patches"][color] = dict(
+            center=[x, y], before=before.mean(axis=(0, 1)).tolist(),
+            after=after.mean(axis=(0, 1)).tolist(), mae=float(np.abs(before - after).mean()))
     common = {name: masks(root, name) for name in SHOTS}
     for label in BUILDS:
         results[label] = report(root / label, common)

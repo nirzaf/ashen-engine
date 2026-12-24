@@ -1427,24 +1427,46 @@ uniform sampler2D leanMap;
 uniform sampler2D behindMap; // the finished picture without the glass
 uniform int glass;
 
+#if ASHEN_FILTER
+uniform float denoiseStrength;
+#endif
 // A small depth- and normal-aware blur keeps the noisy terms on their own surfaces.
 vec4 coreSmooth(sampler2D map, ivec2 g, float depth, vec3 n, int radius) {
     ivec2 limit = textureSize(map, 0) - 1;
     vec4 sum = vec4(0.0);
     float weight = 0.0;
-    float here = length(view.eyeAndPlane.xyz - coreWorldAt((vec2(g) + .5) / vec2(limit + 1), depth));
-    for (int j = -2; j <= 2; ++j) {
-        for (int i = -2; i <= 2; ++i) {
-            if (max(abs(i), abs(j)) > radius) continue;
+    vec3 center = coreWorldAt((vec2(g) + .5) / vec2(limit + 1), depth);
+    float here = length(view.eyeAndPlane.xyz - center);
+#if ASHEN_FILTER
+    const int taps = 3;
+    const int extra = 1;
+#else
+    const int taps = 2;
+    const int extra = 0;
+#endif
+    for (int j = -taps; j <= taps; ++j) {
+        for (int i = -taps; i <= taps; ++i) {
+            int ring = max(abs(i),abs(j));
+            if (ring > radius + extra) continue;
             ivec2 q = clamp(g + ivec2(i, j), ivec2(0), limit);
             float d = texelFetch(depthMap, q, 0).r;
             if (d >= 1.0) continue;
             vec4 other = texelFetch(normalMap, q, 0);
             if (other.w < 0.0) continue;
             vec3 m = normalize(other.xyz);
-            float there = length(view.eyeAndPlane.xyz - coreWorldAt((vec2(q) + .5) / vec2(limit + 1), d));
-            float w = pow(saturate(dot(m, n)), 16.0) * exp(-abs(there - here) / (.012 * here + .012));
-            w *= exp(-.18*float(i*i+j*j)-6.0*abs(other.w-texelFetch(normalMap,g,0).w));
+            vec3 point = coreWorldAt((vec2(q) + .5) / vec2(limit + 1), d);
+            float there = length(view.eyeAndPlane.xyz - point);
+            float cosine = pow(saturate(dot(m,n)),16.0);
+            float roughDelta = abs(other.w-texelFetch(normalMap,g,0).w);
+            float w = cosine * exp(-abs(there - here) / (.012 * here + .012));
+            w *= exp(-.18*float(i*i+j*j)-6.0*roughDelta);
+#if ASHEN_FILTER
+            // At grazing angles a floor spans several depths in one pixel.
+            // Distance to its tangent plane stays small along the surface.
+            float separation = abs(dot(n,point-center));
+            float aligned = cosine * exp(-separation/(.0015*here+.001)-.09*float(i*i+j*j)-6.0*roughDelta);
+            w = mix(ring > radius ? 0.0 : w, aligned, denoiseStrength);
+#endif
             sum += texelFetch(map, q, 0) * w;
             weight += w;
         }

@@ -30,6 +30,8 @@ All Linux modes draw at the requested dimensions. A preset supplies defaults. An
 
 OpenGL accepts `--lighting raster|reflections|gi|ray`. The two screen modes use one visible depth and normal per pixel. They can miss a reflection behind a surface or outside the view. High smooths indirect light over nearby pixels with similar normals, depth and roughness. Deferred passes including Ray use one raster sample and jitter the view between subframes. Explicit `--samples 2` or `4` in these passes is an error. Increase subframes for smoother silhouettes.
 
+For grain on a receding floor try `--denoise 0.5` with High, Cinema or Master. OpenGL gives extra weight to nearby lighting samples along the same surface and less to depth breaks, changes in roughness and different normals. A strength of 1 can soften a reflection. Zero keeps the original edge-aware resolve. Raster lighting does not have a deferred light buffer to filter.
+
 Ray keeps raster visibility and traces secondary rays through a triangle hierarchy stored in a floating-point texture. This needs OpenGL 4.1 and can be expensive on a software rasterizer. Rays can see off-camera geometry, sample the key and encounter emissive surfaces. Indirect sampling can miss small emitters. Add a finite lamp to light a room predictably. Reflections of a custom surface read the base mesh material. Keep deformation and detailed texture work on the visible surface in mind when reviewing a mirror. See the [backend comparison](rendering-parity.md) for limitations.
 
 ```sh
