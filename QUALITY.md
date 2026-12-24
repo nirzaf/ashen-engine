@@ -2,6 +2,20 @@
 
 For an engine improvement pass, choose the first open item in scope or a documented limit the user wants to improve. Use the shot beside it to expose the problem. Inspect the actual render and record what changed, how it was checked and what still needs work. Keep reusable source scenes. Delete temporary media and review revisions created for the check. A checkmark covers only the behavior described beside it.
 
+## Linux cinematic rendering
+
+Use the [rendering guide](docs/cinematic-rendering-guide.md), [matched comparisons](docs/render-benchmarks.md), [export tests](docs/professional-export.md) and [platform matrix](docs/rendering-parity.md). These checks cover individual behaviors. Full visual parity across platforms remains unverified.
+
+- [x] **Original Core reference.** Rendered Meridian at 2.5 seconds, 320 × 180, with the original rc6 package and the compatibility path on Mesa 26.2.4 llvmpipe. Mean absolute RGB difference was 0.135 on a 0–255 scale. The test requires less than 0.5. Keep the same driver for both renders.
+- [x] **Focus and timing.** A 360° shutter with four subframes produced four separate distances along an animated track. A cut switched all four to 4 m. An override fixed all four at 1.5 m. The target fallback measured 5 m. High reports one MSAA sample and rejects an explicit four.
+- [x] **Reflection visibility.** Changed a panel behind the eye from red to blue. World-space rays changed the mirror’s dominant channel. The screen-space image was identical for both panels. The static pose reused its first triangle upload and hierarchy.
+- [x] **Frame precision and encoding.** Tested values above diffuse white in floating point, more than 256 distinct values in RGB16, SDR fade and title compositing, and an exact 65,536-code PNG ramp. FFmpeg 7.0.2 and 8.1.2 passed the codec tests. The audio check uses digital silence and measures timestamps and packet endpoints.
+- [x] **Software rendering.** [x86-64](https://github.com/nirzaf/ashen-engine/actions/runs/51660609517/job/159688641918) and [ARM64](https://github.com/nirzaf/ashen-engine/actions/runs/51660609517/job/159688642284) each passed 38 Linux tests in the checkout and the extracted package. Both drew built-in scenes, trusted shots, movies and the Bridge still. [Warp CPU](https://github.com/nirzaf/ashen-engine/actions/runs/51660609517/job/159688642336) passed 23 tests, a character preview and a movie.
+- [x] **Local 4K60 delivery.** Decoded all 60 frames of a 3840 × 2160 Film take on NVIDIA EGL. The one-second H.264 High stream was BT.709 with exactly 1/60 s between presentation timestamps. Inspected frames 28–31 around the clean 29→30 cut. The [delivery measurements](docs/professional-export.md#daybreak-cut-and-timing) include raw versus decoded PSNR, a restart and the limits of the timing measurement.
+- [x] **Live film layers.** Reproduced a black frame in a two-renderer fade after a device probe on Mesa. Retested the same red and blue shots with their own GL contexts and checked a 50% RGB16 blend within two counts of (32768, 0, 32768).
+- [ ] **Additional hardware.** Compare matched Metal and Windows reference frames on their original platforms. Check NVENC, an HDR display, AMD and Intel EGL, and sustained high-resolution rendering on cloud CUDA workers.
+- [ ] **Optics.** Check nested glass, ray-visible shader displacement, alpha-cutout shadow casters and fine emissive sources. A base mesh can differ from the hook-modified surface. Review sample noise and off-screen transitions before approving an animated shot.
+
 ## Verified in the Mac engine
 
 - [x] **120 fps delivery.** Decoded a one-second 3840 × 2160 Film export with 120 distinct H.264 frames, evenly spaced timestamps and one second of stereo audio. The M5 Max took 13.7 seconds for the moving lake camera with four subframes. Checked Bridge frames 0, 572 and 959 at 120 fps.
