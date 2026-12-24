@@ -56,7 +56,7 @@ class CoreRenderer(unittest.TestCase):
         self.assertEqual(main(["doctor"]), 0)
 
     def test_matches_original_renderer(self):
-        """The Metal port and the original rc6 GLSL renderer agree on Meridian House."""
+        """Meridian House looks as it did in rc6, but for what the Mac has since gained: softer shadow edges and metal that mirrors."""
         from ashen_core import Renderer
         from ashen_core.examples import SCENES
         with Renderer(320, 180) as linux:
@@ -64,7 +64,7 @@ class CoreRenderer(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             theirs = original_render(Path(folder) / "rc6.npy").astype(float)
         self.assertEqual(ours.shape, (180, 320, 3))
-        self.assertLess(np.abs(ours - theirs).mean(), .5)
+        self.assertLess(np.abs(ours - theirs).mean(), 3)
 
     def test_reflection_and_samples(self):
         from ashen_core import Renderer
@@ -131,6 +131,45 @@ class Shots(unittest.TestCase):
         self.assertGreater(np.abs(high-low).mean(), 1)
         self.assertLess(np.abs(moved-high).mean(), .05)
 
+    def test_material_hook_lamps_and_mark(self):
+        """MATERIAL runs before the light, lamps reach a dark room and POST reads the mask."""
+        from ashen_core import Renderer
+        from studio.direct import Stage, shader
+        def draw(hooks=None, power=0, **options):
+            s = Stage(0, 1)
+            s.camera((0, -5, 1), (0, 0, 1), 40)
+            s.light(power=0, ambient=0, fog=0, horizon=(0, 0, 0), zenith=(0, 0, 0))
+            s.add("box", "#ffffff", (0, 1, 0), (4, .1, 3), tag=1)
+            if power:
+                s.lamp((0, -1, 1), "#ff8000", power)
+            with Renderer(96, 54, 256, 1, source=shader(hooks) if hooks else None, **options) as r:
+                return r.render(s.scene, s.view).astype(float)[27, 48]
+        self.assertLess(draw().max(), 8)
+        lit = draw(power=2)
+        self.assertGreater(lit[0], lit[2]+40)
+        for options in ({}, dict(subframes=2, bloom=0), dict(subframes=2, lighting="gi", gi_samples=1)):
+            glow = draw({"MATERIAL": "if (tag == 1.f) { unlit = true; base = onScreen(float3(.2f, .5f, .1f), view); }"}, **options)
+            self.assertLess(np.abs(glow-255*np.array([.2, .5, .1])**(1/2.2)).max(), 4)
+            mask = draw({"SURFACE": "mark = 1.f;", "POST": "color = float3(mark, 1.f-image.read(xy).a, 0);"}, **options)
+            self.assertLess(np.abs(mask-(255, 255, 0)).max(), 2)
+
+    def test_focus_and_area_light_follow_the_scene(self):
+        from ashen_core import Renderer
+        from studio.direct import Stage
+        def draw(focus=None, radius=0, **options):
+            s = Stage(0, 1)
+            s.camera((0, -4, 1), (0, 0, 1), 40, focus=focus)
+            s.light(area_position=(2, -2, 3), area_radius=radius, power=2)
+            for k in range(9):
+                s.add("box", "#ffffff" if k % 2 else "#202020", (.25*k-1, 0, 0), (.125, .1, 2))
+            with Renderer(160, 90, 256, 1, **options) as r:
+                return r.render(s.scene, s.view).astype(float)
+        lens = dict(subframes=8, aperture=80)
+        pinhole = draw(subframes=8)
+        blur = lambda focus: np.abs(draw(focus, **lens)-pinhole).mean()
+        self.assertLess(3*blur(3.9), blur(1.2))
+        self.assertGreater(np.abs(draw()-draw(radius=.5)).mean(), 5)
+
     def test_hook_errors_point_at_the_line(self):
         from ashen_core import Renderer
         from studio.direct import shader
@@ -177,7 +216,7 @@ class Studio(unittest.TestCase):
         self.assertEqual(caps["backend"], "OpenGL")
         self.assertEqual(caps["presets"], ["standard", "film", "high"])
         options = agent.inputs("render", backend=backend)["properties"]
-        self.assertEqual(options["codec"]["enum"], ["h264", "prores"])
+        self.assertEqual(options["codec"]["enum"], ["h264", "hevc", "prores"])
         self.assertNotIn("scale", options)
         for option in ({"quality": "cinema"}, {"codec": "hdr"}, {"scale": "performance"}):
             args = {"scene": "start", "dry_run": True, **option}
@@ -228,11 +267,32 @@ class ScreenLighting(unittest.TestCase):
         below = (slice(80, 96), slice(80, 112))  # floor in front of the bright box
         self.assertGreater(high[below].mean(), film[below].mean() + 4)
 
-    def test_hooks_keep_their_colour(self):
+    def test_hooks_work_on_the_finished_colour(self):
+        """A replaced colour stays exact, a tint keeps the reflections and a glow adds to them."""
         from studio.direct import shader
-        source = shader({"SURFACE": "if (in.tag == 0.0) rgb = float3(1, 0, 0);"})
-        hooked, _, _ = self.render(lighting="gi", gi_samples=1, subframes=2, source=source)
-        self.assertGreater(hooked[..., 0].mean() - hooked[..., 1].mean(), 60)
+        def draw(body, **options):
+            return self.render(source=shader({"SURFACE": body}), **options)[0]
+        flat = "rgb = float3(.7, .4, .2);"
+        high = dict(lighting="gi", gi_samples=2)
+        self.assertLessEqual(np.abs(draw(flat, **high)-draw(flat, exposure=1e-9)).max(), 1)
+        plain, half = draw("", **high), draw("rgb *= .5;", **high)
+        floor = (slice(80, 96), slice(80, 112))
+        self.assertGreater(half[floor].std(), .3*plain[floor].std())
+        self.assertLess(half[floor].mean(), .7*plain[floor].mean())
+
+    def test_glass_shows_what_is_behind_it(self):
+        from ashen_core import Renderer
+        from studio.direct import Stage
+        def draw(wall):
+            stage = Stage(0, 1)
+            stage.camera((0, -4, 1), (0, 0, 1), 40)
+            stage.add("box", wall, (0, 2, -2), (6, .1, 6), emission=1, shadow=False)
+            stage.add("sphere", "#ffffff", (0, 0, 1), .6, roughness=.05, transmission=1)
+            with Renderer(96, 54, 256, 1, lighting="gi", gi_samples=1, subframes=2) as r:
+                return r.render(stage.scene, stage.view).astype(float)[27, 48]
+        red, blue = draw("#ff2000"), draw("#0020ff")
+        self.assertGreater(red[0]-red[2], 40)
+        self.assertGreater(blue[2]-blue[0], 40)
 
     def test_ray_traced_names_need_no_metal(self):
         from ashen_core import Renderer
@@ -250,19 +310,22 @@ class ScreenLighting(unittest.TestCase):
         self.assertEqual(plan["lighting_method"], "screen space")
         plan, settings = backend.resolve({"quality": "film"}, "preview", "draft", 640, 360, 1, 60)
         self.assertEqual((settings["lighting"], settings["subframes"]), ("raster", 4))
-        plan, settings = backend.resolve({}, "preview", "draft", 640, 360, 1, 60)
+        self.assertEqual(plan["quality"], backend.resolve({}, "preview", "draft", 640, 360, 1, 60)[0]["quality"])
+        plan, settings = backend.resolve({"quality": "standard"}, "preview", "draft", 640, 360, 1, 60)
         self.assertEqual(settings, {"lighting": "raster", "exposure": 0, "samples": 1})
         with self.assertRaises(Problem):
             backend.resolve({"gi_samples": 4}, "preview", "draft", 640, 360, 1, 60)
 
 
 class Export(unittest.TestCase):
-    def test_h264(self):
+    def test_h264_and_hevc(self):
         import encode
         with tempfile.TemporaryDirectory() as folder:
-            frames = (np.full((36, 64, 3), i * 40, np.uint8) for i in range(6))
-            path = encode.write(Path(folder) / "film.mp4", frames, 30, 64, 36)
-            self.assertGreater(path.stat().st_size, 0)
+            for codec in ("h264", "hevc"):
+                frames = (np.full((36, 64, 3), i * 40, np.uint8) for i in range(6))
+                path = encode.write(Path(folder) / f"{codec}.mp4", frames, 30, 64, 36, codec)
+                self.assertGreater(path.stat().st_size, 0)
+
 
 class NvidiaEgl(unittest.TestCase):
     """An NVIDIA GPU whose EGL driver is not registered should get a clear hint, nothing else."""

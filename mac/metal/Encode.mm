@@ -65,7 +65,7 @@ bool drawPNG(const char *path, CVPixelBufferRef pixel) {
 }
 
 NSString *encode(AVAssetWriter *writer, const char *const *paths, int count, int fps,
-                 int width, int height, bool proRes, bool hdr, RenderFrame render) {
+                 int width, int height, bool proRes, bool hdr, bool hevc, RenderFrame render) {
     // About 26 Mbps at 1080p30 and 52 Mbps at 1080p60. Preserve fine, fast-moving detail.
     const auto rate = std::clamp(14LL * width * height * fps / 33, 2000000LL, 150000000LL);
     NSDictionary *settings = @{
@@ -94,6 +94,16 @@ NSString *encode(AVAssetWriter *writer, const char *const *paths, int count, int
             AVVideoColorPropertiesKey: settings[AVVideoColorPropertiesKey],
             AVVideoEncoderSpecificationKey: settings[AVVideoEncoderSpecificationKey]
         };
+    }
+    if (hevc) {
+        // The same picture as H.264 in about 60% of the space.
+        NSMutableDictionary *smaller = [settings[AVVideoCompressionPropertiesKey] mutableCopy];
+        smaller[AVVideoProfileLevelKey] = (__bridge NSString *)kVTProfileLevel_HEVC_Main_AutoLevel;
+        smaller[AVVideoAverageBitRateKey] = @(rate * 3 / 5);
+        NSMutableDictionary *changed = [settings mutableCopy];
+        changed[AVVideoCodecKey] = AVVideoCodecTypeHEVC;
+        changed[AVVideoCompressionPropertiesKey] = smaller;
+        settings = changed;
     }
     if (hdr) {
         settings = @{
@@ -229,7 +239,7 @@ NSString *encode(AVAssetWriter *writer, const char *const *paths, int count, int
 } // namespace
 
 static int writeMovie(const char *output, const char *const *paths, int count, int fps,
-                                 int width, int height, char *error, size_t capacity, RenderFrame render, bool hdr) {
+                                 int width, int height, char *error, size_t capacity, RenderFrame render, bool hdr, bool hevc = false) {
     @autoreleasepool {
         const bool proRes = [fileURL(output).pathExtension isEqualToString:@"mov"];
         AVAssetWriter *writer = nil;
@@ -237,7 +247,7 @@ static int writeMovie(const char *output, const char *const *paths, int count, i
         @try {
             NSError *err = nil;
             writer = [[AVAssetWriter alloc] initWithURL:fileURL(output) fileType:(proRes ? AVFileTypeQuickTimeMovie : AVFileTypeMPEG4) error:&err];
-            failure = writer ? encode(writer, paths, count, fps, width, height, proRes, hdr, render)
+            failure = writer ? encode(writer, paths, count, fps, width, height, proRes, hdr, hevc, render)
                              : (err.description ?: @"Cannot create the movie file.");
         } @catch (NSException *e) {
             failure = e.description;
@@ -252,6 +262,11 @@ static int writeMovie(const char *output, const char *const *paths, int count, i
 extern "C" int ashen_video_hdr(const char *output, const char *const *paths, int count, int fps,
                                int width, int height, char *error, size_t capacity, RenderFrame render) {
     return writeMovie(output, paths, count, fps, width, height, error, capacity, render, true);
+}
+
+extern "C" int ashen_video_hevc(const char *output, const char *const *paths, int count, int fps,
+                                int width, int height, char *error, size_t capacity, RenderFrame render) {
+    return writeMovie(output, paths, count, fps, width, height, error, capacity, render, false, true);
 }
 
 extern "C" int ashen_video_stream(const char *output, const char *const *paths, int count, int fps,

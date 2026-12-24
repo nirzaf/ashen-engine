@@ -10,9 +10,9 @@ fi
 git diff --exit-code HEAD -- docs/engine/README.md
 git archive --format=zip --prefix=ashen-engine/ --add-file=docs/engine/README.md \
     --output="$output" HEAD -- \
-    run.sh mac-arm64.lock mac examples AGENTS.md ONBOARDING.md FEATURES.md \
+    run.sh mac-arm64.lock mac linux/lib/media.py examples AGENTS.md ONBOARDING.md FEATURES.md \
     STUDIO.md SOUND.md ASTRA.md CHARACTERS.md QUALITY.md MAC.md llms.txt \
-    PICTURES.md SCULPTING.md MOVEMENT.md PERFORMANCE.md DYNAMICS.md OPTICS.md DIRECTING.md \
+    FILMS.md PICTURES.md MODELS.md SCULPTING.md MOVEMENT.md PERFORMANCE.md DYNAMICS.md OPTICS.md DIRECTING.md \
     "Ashen Core"/{API.md,SOURCE.sha256,WHAT_CAN_I_DO.md,shot.py,scene.py,gallery.py,watch.py} \
     "Ashen Core/src/ashen_core"/{scene.py,geometry.py,output.py,examples} \
     "Ashen Core"/{LICENSE.txt,NOTICE,NOTICES.md,CC-BY-4.0.txt} \

@@ -15,10 +15,10 @@ import traceback
 from PIL import Image
 from frame_rates import STUDIO_FPS
 from .audio import soundtrack
-from . import sound
+from . import film as films, sound
 from .direct import Script
 from .quality import PRESETS, CODECS, OPTIONS, feature_report
-from .render import ROOT, TAKES, SIZES, dimensions, render
+from .render import ROOT, TAKES, SIZE, dimensions, render
 from .scene import Shot, framing, reframe
 from .schema import SCENE, OBJECT, PERSON, ANIMATED, PERFORMANCE, Problem, array, choice, number, record, validate
 
@@ -30,11 +30,12 @@ SECTIONS = {"person":PERSON, "scene":SCENE,
             "camera":SCENE["properties"]["camera"], "light":SCENE["properties"]["light"],
             "lamp":SCENE["properties"]["lamps"]["additionalProperties"],
             "material":SCENE["properties"]["materials"]["additionalProperties"],
-            "object":SCENE["properties"]["objects"]["additionalProperties"]}
+            "object":SCENE["properties"]["objects"]["additionalProperties"],
+            "filmed":films.FILM, "shot":films.SHOT}
 SOURCE = {"scene": {"anyOf": [{"type":"string"}, {"type":"object"}], "description": "Scene object, saved revision or "+", ".join(BUILTINS)},
           "patch": {"type": "object", "description": "Optional recursive edit. null deletes a field."}}
 TIME = {"at": number(0, 3600)}
-QUALITY = {"size": choice(*SIZES), **OPTIONS}
+QUALITY = {"size": SIZE, **OPTIONS}
 FPS = {"fps": {"type":"integer", "enum":list(STUDIO_FPS), "default":60,
                "description":"Output frames per second. Sets shutter timing on boards and previews. 120 samples motion twice as often as 60 at the same duration."}}
 ACTIONS = {
@@ -47,22 +48,34 @@ ACTIONS = {
     "inspect": ("Project bounds without rendering. People include world-space joints, foot contacts and active grasps with reach error.", TIME),
     "frame": ("Save a static camera. Use an object ID, hero.head, hero.chest, hero.left_hand or hero.right_hand. Replaces camera tracks in the new revision.",
               {**TIME, "subject": {"type": "string"}, "fill": number(.05, 1)}),
-    "preview": ("Render one still. Default 640x360. FPS sets shutter timing.", {**TIME, **QUALITY, **FPS}),
+    "preview": ("Render one still. Default 1280x720. FPS sets shutter timing.", {**TIME, **QUALITY, **FPS}),
     "board": ("Render a six-frame contact sheet in time order.", {**FPS, **OPTIONS}),
     "render": ("Export a movie. Add soundtrack=auto for music and cut detection. Defaults to silent full HD 60.",
                {**QUALITY, **FPS, **sound.OPTIONS, "codec": choice(*CODECS),
                 "impacts":{"type":"boolean","description":"Score landings and bounces of dropped props."},
                 "reuse":{"type":"boolean","default":True,"description":"Reuse static geometry and shadows across camera samples."},
                 "footsteps":{"type":"boolean","description":"Add sound at each character's foot contacts. Optional with music."}}),
-    "bring": ("Turn a picture into a figure that moves. Pass the picture, then run the `next` it answers with until ready is true. Every answer has the same fields.",
-              {"picture":{"type":"string","description":"Path of a PNG, JPEG or WebP, or the name of a figure already brought in."},
-               "set":{"type":"object","description":"Parts to correct, such as {\"right_arm\": [[x,y],[x,y],[x,y]]} in pixels of the picture. null removes a part."},
-               "kind":choice("person","animal","thing"), "height":number(.01,100)}),
+    "bring": ("Bring in a 3D model (.glb, .gltf, .fbx, .obj, .stl or .ply) with its pictures, bones and clips, or turn a picture into a place a camera flies through with everyone in it alive, or a picture of one figure on a plain backdrop into a figure that walks and waves. Pass the file, then run the `next` it answers with until ready is true. Every answer has the same fields.",
+              {"picture":{"type":"string","description":"Path of a PNG, JPEG or WebP, or the name of a figure or place already brought in."},
+               "model":{"type":"string","description":"Path of a .glb, .gltf, .fbx, .obj, .stl or .ply file, or the name of a model already brought in."},
+               "set":{"type":"object","description":"For a picture: parts to correct, such as {\"right_arm\": [[x,y],[x,y],[x,y]]} in pixels, null removes a part. For a model: {\"turn\": [90,0,0]}, {\"materials\": {\"Body\": {\"base\": \"skin.png\", \"roughness\": 0.4}}} or {\"keep_origin\": true}."},
+               "kind":choice("person","animal","thing","place"), "height":number(.01,100),
+               "near":{"anyOf":[{"type":"string"},array(number(-1e5,1e5),3,4)],"description":"A closer look at a place, with a fine ruler: one of its things by name, or [x, y, width] in pixels of the picture."}}),
     "sculpt": ("Sculpt anything, from a shoe to a dragon to a person. Pass a name, then follow `do` and `next` until ready is true. Every answer has the same fields.",
                {"sculpture":{"type":"string","description":"A name for it, such as dragon. The same name takes it further."},
                 "set":{"type":"object","description":"Parts to add or change, each an object of settings and named strokes, such as {\"body\": {\"color\": \"#7a8f5a\", \"tail\": {\"add\": \"limb\", \"path\": [[0,8,12,4],[0,30,8,1]]}}}. Centimetres. null removes."},
-                "start":choice("person","blank"), "near":{"anyOf":[{"type":"string"},array(number(-1e5,1e5),4,4)],"description":"Look closer: a part, face, or [x, y, z, width] in centimetres."},
+                "start":{"type":"string","description":"person, blank, or a finished sculpture to copy, such as traveler, a dressed person."}, "near":{"anyOf":[{"type":"string"},array(number(-1e5,1e5),4,4)],"description":"Look closer: a part, face, or [x, y, z, width] in centimetres."},
                 "move":{**OBJECT["do"],"description":"See it do a move, such as walk or wave. `can` in the answer lists what it can do."}}),
+    "film": ("Make a whole film from a list of shots. Pass a name, then follow `do` and `next` until ready is true. It draws a small version, watches it, says what a person would notice, and draws the full size when asked. Only what changed is drawn again.",
+             {"film":{"type":"string","description":"A name for it, such as harbor. The same name takes it further. It lives in takes/films/NAME. A folder with a film.json works too."},
+              "set":{"type":"object","description":"What to change in film.json, such as {\"shots\": [{\"name\": \"open\", \"scene\": \"halo\", \"seconds\": 3}], \"sound\": {\"soundtrack\": \"cinematic\"}}. A list replaces the list, null removes. `agent describe filmed` lists all."},
+              "final":{"type":"boolean","description":"Draw the full size, add the sound and make a smaller copy for a phone."},
+              "near":{"anyOf":[{"type":"string"},number(0,36000)],"description":"Look closer: a shot by name, or a second of the film."},
+              "wait":{**number(0,3600),"description":"Seconds to wait for it before answering. It goes on drawing either way."},
+              "stop":{"type":"boolean","description":"Stop drawing. Finished pieces are kept."}}),
+    "watch": ("Watch any movie from start to end. Answers with one picture of the whole film and a list of what a person would notice: jumps, black or still stretches, sound that clips or misses its mark.",
+              {"movie":{"type":"string","description":"A take ID, a film by name, or on the command line the path of a movie."},
+               "near":{"anyOf":[{"type":"string"},number(0,36000)],"description":"A second to look at closely, nine frames in a row."}}),
     "score": ("Score a previous movie by take ID without redrawing. Existing sound is mixed unless replace_audio=true.",
               {"take":sound.TAKE, **sound.OPTIONS, "replace_audio":{"type":"boolean"}, "dry_run":OPTIONS["dry_run"]}),
     "sound": ("Create a stereo WAV. Pass seconds and a soundtrack, musical parts or timed effects.",
@@ -71,13 +84,14 @@ ACTIONS = {
 GUIDE = {
     "examples":list(BUILTINS),
     "discover":"Use agent describe camera focus, material transmission, light area_radius, object drop or person speech. MCP ashen_schema includes all sections.",
-    "direct":"Try reverse for cuts and a focus pull, windwalk for terrain, dialogue for speech, keyfall with impacts=true, shallows for wind and water, glass with lighting=reflections.",
+    "direct":"Try reverse for cuts and a focus pull, windwalk for terrain, dialogue for speech, keyfall with impacts=true, shallows for wind and water, glass for clear glass and metal.",
     "connect": "No plugin required. Run ./run.sh agent describe for actions, describe preview for its schema. Pipe one JSON object to ./run.sh agent call, e.g. {\"action\":\"preview\",\"scene\":\"start\"}.",
     "loop": "capabilities, preview, patch by revision, board, render. Pass quality on each call. File paths are local. read returns editable JSON.",
     "units": "Metres, Z up. XYZ rotation in degrees. Vertical FOV. Seconds. Linear RGB light, hex materials.",
-    "shapes": "Unit radius sphere/ring, unit box/cylinder based at Z=0, terrain, city, sparks, person, mug, carrier, key, bottle, pool, spray, reeds, smoke, dust.",
-    "picture": "To bring a drawing or photo to life use bring with its path, look at the sheet, then follow next until ready is true. Try bring fox. In a scene use shape figure with do. See PICTURES.md.",
-    "sculpture": "To make a person, a creature or any object from scratch use sculpt with a name, and start person for a human. Look at the sheet, send set until it looks right. Try sculpt dragon. In a scene use shape sculpture. See SCULPTING.md.",
+    "shapes": "Unit radius sphere/ring, unit box/cylinder based at Z=0, terrain, city, sparks, person, mug, carrier, key, bottle, pool, spray, reeds, smoke, dust. Shape model draws a model file brought in with bring. Shape place draws a picture turned into a place. Shape text stands solid letters in any font, shape picture shows a PNG or JPEG as a print or a screen. Use agent describe object text and object picture.",
+    "model": "To use a model made elsewhere run bring with its .glb, .gltf, .fbx, .obj, .stl or .ply file. It finds the pictures and answers with the clips it can play. In a scene use shape model with model and clip. See MODELS.md.",
+    "picture": "To bring a drawing or photo to life use bring with its path, look at the sheet, then follow next until ready is true. A whole scene becomes a place to fly through, try bring citadel. One figure on a plain backdrop becomes a figure that walks, try bring fox. In a scene use shape place, or shape figure with do. See PICTURES.md.",
+    "sculpture": "To make a person, a creature or any object from scratch use sculpt with a name, and start person for a human, or start traveler for one in a jacket and boots. Look at the sheet, send set until it looks right. To make it look like a picture send set {\"match\": {\"face\": {\"picture\": \"face.jpg\"}}}, or body with a picture of the whole figure, and follow do. Try sculpt dragon. In a scene use shape sculpture. See SCULPTING.md.",
     "grasp": "Try pickup. Animate the prop and set person.grasp with prop, start, end and left or right handle coordinates. Inspect framing.hero.grasps during the hold for held and error_m.",
     "person": "Try arrival for a walk, turn, sit and stand. Validate routes for duration and end pose. Render with footsteps=true for contact sounds. Inspect person for gait, soles and fingertips. Try left_fingers and left_palm, frame hero.left_hand. Use agent describe person for ranges. See CHARACTERS.md.",
     "example": {"tool":"ashen_preview","arguments":{"scene":"halo","quality":"cinema","at":1.5}},
@@ -87,7 +101,10 @@ GUIDE = {
     "quality": "Sizes draft, hd, full or 4k. Default film at 4k, standard otherwise. Use film on boards to match. Quick for MetalFX ray drafts, cinema for native GI + HDR (4 subframes), master for 8. Set dry_run=true to plan.",
     "geometry": "Automatic smooth curves and bevels on Studio primitives. Choose geometry=original for facets. Check receipt.geometry for refinement and budget limits.",
     "sound": "Use soundtrack=auto on render or ashen_score with the returned take. Use ashen_sound for WAV. Try cues=[{\"at\":1.2,\"kind\":\"reveal\"}] or parts=[{\"voice\":\"strings\",\"notes\":\"D3+A3:2 - Bb3\"}]. Discover names with capabilities. See SOUND.md.",
-    "film": "Four jittered subframes and 180 degree shutter. For product shots try aperture=4 mm, focus defaults to the camera target. Use shutter=0 for frozen motion. See STUDIO.md.",
+    "movie": "For more than one shot use film with a name. Try film lightkeeper for a finished example. List the shots with set, look at the sheet, follow next until ready is true, then run it with final. It draws, scores, joins, watches and shrinks by itself. See FILMS.md.",
+    "motion": "Four jittered subframes and 180 degree shutter. For product shots try aperture=4 mm, focus defaults to the camera target. Use shutter=0 for frozen motion. See STUDIO.md.",
+    "titles": "Words on the picture: titles in a film or s.title in a Python shot. Letters that stand in the scene: shape text. See FILMS.md.",
+    "light": "lamps beside light, up to 64, each a bulb, a tube with to, or a spotlight with aim and spread. show adds the bulb. light.air is dust that shows the beams. See STUDIO.md.",
     "custom": "For original Python geometry and Metal use ./run.sh shot FILE.py locally. See AGENTS.md.",
 }
 
@@ -151,6 +168,15 @@ def save(data):
     return rev
 
 
+def own_pictures(data, old, path="$"):
+    """Data from the wire does not choose which files of this Mac are read. A scene saved here, `old`, already has."""
+    known = [o.get("picture") for o in old["objects"].values()] if old else []
+    things = data.get("objects") if isinstance(data, dict) else None
+    for name, item in (things if isinstance(things, dict) else {}).items():
+        if isinstance(item, dict) and item.get("picture", None) not in (None, *known):
+            raise Problem(f"{path}.objects.{name}.picture", "Add pictures on the command line with ./run.sh agent edit, then use the revision it returns")
+
+
 def merge(data, patch):
     if not isinstance(patch, dict):
         return patch
@@ -166,7 +192,7 @@ def merge(data, patch):
 def inputs(action, script=False, local=False, *, backend=None):
     if action in ("guide", "schema", "capabilities"):
         return record({})
-    standalone = action in ("score","sound","bring","sculpt")
+    standalone = action in ("score","sound","bring","sculpt","film","watch")
     fields = {**({} if script or standalone else SOURCE), **ACTIONS[action][1]}
     if script:
         fields.pop("footsteps",None)
@@ -182,10 +208,8 @@ def inputs(action, script=False, local=False, *, backend=None):
     required = [] if script or standalone else ["scene"]
     if action=="sound":
         required = ["seconds"]
-    elif action=="bring":
-        required = ["picture"]
-    elif action=="sculpt":
-        required = ["sculpture"]
+    elif action in ("sculpt","film","watch"):
+        required = [{"sculpt":"sculpture","film":"film","watch":"movie"}[action]]
     elif action=="score" and not local:
         required = ["take"]
     if action == "frame":
@@ -223,13 +247,26 @@ def run(action, params, script=None, *, local=False, film=None, backend=None, wa
             raise Problem("film","Pass a movie path or the take ID returned by render")
         return sound.create(TAKES,action,params,film=film)
     if action == "bring":
-        if backend: raise Problem("action", "Bring pictures in on a Mac. This backend does not draw figures yet")
+        if backend: raise Problem("action", "Bring pictures and models in on a Mac. This backend does not draw them yet")
+        what = params.get("model") or params.get("picture")
+        if not what: raise Problem("picture", "Pass a picture, a model file such as robot.glb, or the name of one that is here")
+        from . import models
+        if (kind := re.search(r"\.(usd[acz]?|blend|dae|abc|3ds|3mf|step|stp|max|m[ab]|c4d)$", what, re.I)):
+            raise Problem("model", f"Ashen reads {', '.join(models.KINDS[:-1])} and {models.KINDS[-1]} models. Open this {kind[0].lower()} file where it was made, or in Blender, export it as .glb with its pictures and bring that")
+        if "model" in params or what.lower().endswith(models.KINDS) or what in models.names():
+            if params.get("kind"): raise Problem("kind", "Only pictures need a kind")
+            return models.advance(what, params.get("set"), params.get("height"), way)
         from .figures import advance
-        return advance(params["picture"], params.get("set"), params.get("kind"), params.get("height"), way)
+        return advance(params["picture"], params.get("set"), params.get("kind"), params.get("height"), way, params.get("near"))
     if action == "sculpt":
         if backend: raise Problem("action", "Sculpt on a Mac. This backend does not draw sculptures yet")
         from .sculpture import advance
         return advance(params["sculpture"], params.get("set"), params.get("start"), params.get("near"), params.get("move"), way)
+    if action == "film":
+        if backend and not backend.films: raise Problem("action", "Make films on a Mac or with the Linux OpenGL launcher. This backend draws single shots")
+        return films.advance(params["film"], params.get("set"), params.get("final", False), params.get("near"), params.get("wait"), params.get("stop", False), way)
+    if action == "watch":
+        return films.look(params["movie"], params.get("near"), way)
     if action == "capabilities":
         caps = backend.capabilities() if backend else feature_report()
         return dict(caps, sound=sound.capabilities())
@@ -250,7 +287,11 @@ def run(action, params, script=None, *, local=False, film=None, backend=None, wa
             w, h = dimensions(shot.data, "draft")
             return {"triangles": shot.triangles, "framing": framing(shot, scene, camera, w/h)}
     else:
-        data = merge(load(args.pop("scene")), args.pop("patch", {}))
+        source = args.pop("scene")
+        old = load(source)
+        data = merge(old, args.pop("patch", {}))
+        if not local:
+            own_pictures(data, None if isinstance(source, dict) else old)
         # Canonical draw order must survive saving and loading a revision.
         if isinstance(data, dict) and isinstance(data.get("objects"), dict):
             data["objects"] = dict(sorted(data["objects"].items()))
@@ -299,9 +340,10 @@ def tool_result(name, args, *, backend=None):
         action = name[6:]
         result = run(action, args, backend=backend, way="mcp")
         content = [{"type": "text", "text": json.dumps(result, separators=(",", ":"))}]
-        if action in ("preview", "board", "bring", "sculpt"):
-            with Image.open(result["look" if action in ("bring", "sculpt") else "file"]) as im:
-                im.thumbnail((960, 720))
+        shown = result.get("file" if action in ("preview", "board") else "look") if action in ("preview", "board", "bring", "sculpt", "film", "watch") else None
+        if shown:
+            with Image.open(shown) as im:
+                im.thumbnail((1200, 1600) if action in ("film", "watch") else (1280, 960))
                 buf = BytesIO()
                 im.save(buf, format="JPEG", quality=88)
                 content.append({"type": "image", "mimeType": "image/jpeg",
@@ -407,18 +449,22 @@ def main(argv, script=False, *, backend=None, launcher="./run.sh"):
         parser.add_argument("scene", nargs="?", help="Scene or revision. For score use a movie path or take ID. For sound use seconds.")
         parser.add_argument("--replace-audio",action="store_true",default=None,help="Replace existing audio instead of mixing it")
         parser.add_argument("--patch", help="Inline JSON merge patch or @FILE")
-        parser.add_argument("--set", help="bring and sculpt: parts to change as JSON, or @FILE")
-        parser.add_argument("--start", choices=["person","blank"], help="sculpt: what a new sculpture begins as")
-        parser.add_argument("--near", help="sculpt: look closer at a part, face, or [x, y, z, width] in centimetres")
+        parser.add_argument("--set", help="film, bring and sculpt: what to change as JSON, or @FILE")
+        parser.add_argument("--final", action="store_true", default=None, help="film: draw the full size, with sound and a copy for a phone")
+        parser.add_argument("--wait", type=float, help="film: seconds to wait before answering. It goes on drawing either way")
+        parser.add_argument("--stop", action="store_true", default=None, help="film: stop drawing and keep what is finished")
+        parser.add_argument("--start", help="sculpt: person, blank or a finished sculpture to copy, such as traveler")
+        parser.add_argument("--near", help="film: look closer at a shot or a second. sculpt: at a part, face, or [x, y, z, width] in centimetres. bring: at a thing in a place, or [x, y, width] in pixels")
         parser.add_argument("--move", help="sculpt: see it move, such as walk, or a JSON list of moves with from and to in seconds")
-        parser.add_argument("--kind", choices=["person","animal","thing"], help="bring: what the picture shows")
+        parser.add_argument("--kind", choices=["person","animal","thing","place"], help="bring: what the picture shows")
         parser.add_argument("--height", type=float, help="bring: how tall it stands, in metres")
+        parser.add_argument("--model", help="bring: a model file or a model by name, the same as giving it first")
         parser.add_argument("--subject")
         parser.add_argument("--fill", type=float)
         parser.add_argument("--footsteps",action="store_true",default=None,help="Render JSON people with foot contact sounds")
         parser.add_argument("--impacts",action="store_true",default=None,help="Score contact times of dropped props")
         parser.add_argument("--no-reuse",dest="reuse",action="store_false",default=None,help="Rebuild static geometry on each pose")
-    parser.add_argument("--size", choices=list(SIZES))
+    parser.add_argument("--size", help=SIZE["description"])
     parser.add_argument("--samples", type=int)
     parser.add_argument("--fps", type=int, choices=STUDIO_FPS, help="Output frame rate and shutter timing (default 60)")
     parser.add_argument("--codec", choices=list(backend.codecs if backend else CODECS))
@@ -488,15 +534,17 @@ def main(argv, script=False, *, backend=None, launcher="./run.sh"):
             value = args["scene"]
             if value == "-":
                 args["scene"] = decode(sys.stdin.buffer.read(LIMIT+1))
-            elif value.endswith(".json"):
+            elif value.endswith(".json") and action not in ("film","watch"):
                 args["scene"] = decode(Path(value).read_bytes())
         if not script and action=="bring" and "scene" in args:
             args["picture"] = args.pop("scene")
             if "set" in args:
                 args["set"] = decode(Path(args["set"][1:]).read_bytes() if args["set"].startswith("@") else args["set"])
-        if not script and action=="sculpt":
+            if args.get("near","").startswith("["):
+                args["near"] = decode(args["near"])
+        if not script and action in ("sculpt","film","watch"):
             if "scene" in args:
-                args["sculpture"] = args.pop("scene")
+                args[{"sculpt":"sculpture","film":"film","watch":"movie"}[action]] = args.pop("scene")
             if "set" in args:
                 args["set"] = decode(Path(args["set"][1:]).read_bytes() if args["set"].startswith("@") else args["set"])
             for key in ("near","move"):

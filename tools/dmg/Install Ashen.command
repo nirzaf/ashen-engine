@@ -60,9 +60,6 @@ if not image.is_file() or receipt["device"]["backend"] != "Metal":
 print(image.resolve())
 ')
 printf '\nReady. Give your agent this folder and your idea.\n%s\n' "$PWD"
-if ! command -v ffmpeg >/dev/null; then
-    echo 'For movies with audio, install FFmpeg. See ONBOARDING.md.'
-fi
 if [[ $show == 1 ]]; then
     open "$image" || printf 'Open %s to see your preview.\n' "$image"
 fi

@@ -16,6 +16,7 @@ LINES = [
 voice = sys.argv[1] if len(sys.argv) > 1 else "bf_emma"
 speed = float(sys.argv[2]) if len(sys.argv) > 2 else 0.92
 k = Kokoro(str(HERE / "models/kokoro-v1.0.onnx"), str(HERE / "models/voices-v1.0.bin"))
+(HERE / "vo").mkdir(exist_ok=True)
 out = []
 for name, at, text in LINES:
     audio, rate = k.create(text, voice=voice, speed=speed if name != "brand" else speed * .88, lang="en-gb")

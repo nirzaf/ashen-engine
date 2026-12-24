@@ -12,7 +12,7 @@ All examples use built-in geometry in metres. Start at the engine root after [Ma
 ./run.sh agent render examples/keyfall.json --size draft --fps 60 --impacts
 ```
 
-The parameter `impacts` is a boolean on JSON movie requests. The cue times follow the drop automatically. Combine with music or omit the flag for silent video. Movies with sound need FFmpeg. Check `framing.key.drop` for the current phase, position, velocity, time of rest and each contact's time and normal impulse. `plan.sound.cues` in the render receipt lists the synthesized click and thump at each audible contact.
+The parameter `impacts` is a boolean on JSON movie requests. The cue times follow the drop automatically. Combine with music or omit the flag for silent video. Check `framing.key.drop` for the current phase, position, velocity, time of rest and each contact's time and normal impulse. `plan.sound.cues` in the render receipt lists the synthesized click and thump at each audible contact.
 
 Set `drop` on an object in the scene. This fragment assumes a material named `brass` and an object named `desk`.
 

@@ -55,6 +55,18 @@ class Swarm:
         self.low, self.high = ((p-reach).min(axis=0), (p+reach).max(axis=0)) if n else (np.zeros(3),)*2
         self.position, self.transform = np.zeros(3), np.eye(3)
 
+    def placed(self, turn, own):
+        """The same swarm, with each copy turned by its matrix and `own` telling where the mesh is in a copy."""
+        place, normal = self.records[:, :12].reshape(-1, 3, 4), self.records[:, 12:24].reshape(-1, 3, 4)
+        whole = turn @ own[:3, :3]
+        place[:, :, 3] += (turn @ own[:3, 3]).astype("f4")
+        place[:, :, :3], normal[:, :, :3] = whole, np.linalg.inv(whole).transpose(0, 2, 1)
+        reach = np.linalg.norm(self.mesh.positions, axis=1).max()*np.linalg.norm(whole, axis=(1, 2))
+        self.reach = reach.astype("f4")
+        if self.count:
+            self.low, self.high = (place[:, :, 3]-reach[:, None]).min(0), (place[:, :, 3]+reach[:, None]).max(0)
+        return self
+
     def subset(self, keep):
         """The same swarm with only the chosen copies."""
         part = copy(self)

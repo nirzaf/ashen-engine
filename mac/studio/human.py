@@ -1,47 +1,56 @@
 """A human in strokes. Real measures of a grown body, in centimetres, that a few plain numbers move."""
 import numpy as np
 
-from .strands import cut, fall, follow, norm, ribbons, scatter, shades, slope
+from .clay import smooth_line
+from .strands import cKDTree, cut, fall, follow, norm, ribbons, scatter, shades, slope
 
 
 def head(m):
     """The head in its own frame: z 0 at the pupils, y 0 at the ear canals, looking down -y."""
     jaw, cheek, lips, nose = m["jaw"], m["cheeks"], m["lips"], m["nose"]
     eye = [3.12, -7.0, 0]; low = min(1., m["male"])                         # a square chin that runs straight into the jaw
+    full = m["full"]; hush = 1-.85*min(full, 1.); glad = m["smile"]; apart = parted(m); by = lambda a, b: (np.asarray(a, float)*(1-glad)+np.asarray(b, float)*glad).tolist()      # from a mouth at rest to a wide smile
     s = [
         # the face, the bite and the line of the jaw
         {"alone": True, "soft": 1.8, "strokes": [{"add": "loft", "square": 2.05, "round": 3, "rows": [[-11.2-.35*low, 2.2+.75*low, -9.0-.1*low, -1], [-10.3-.2*low, 2.75+.8*low, -9.35-.2*low, -.9], [-9.2, (3.5+.6*low)*jaw, -9.45-.2*low, -.8], [-8, (4.3+.32*low)*jaw, -9.5-.1*low, -.7], [-6.5, (4.75+.18*low)*jaw, -9.5, -.6],
-                                 [-5, 5.0, -9.35, 0], [-3.5, 5.15, -9.15, 1], [-2, 5.25, -8.95, 2], [0, 5.3, -8.75, 3], [2, 5.35, -8.9, 4], [4, 5.3, -8.5, 4], [7, 4.8, -7, 4]]},
-        {"add": "ball", "at": [4.2*jaw, -2.5, -5.5-.3*low], "size": [.72+.1*low, 1.6+.3*low, 2.2+.2*low], "turn": [-16, 0, 0], "soft": 2, "mirror": True},
-        {"keep": "plane", "at": [0, -9.0, -10.4], "away": [0, .50, -.866], "soft": 1.5}]},
+                                 [-5, 5.0, -9.35, 0], [-3.5, 5.15, -9.15, 1], [-2, 5.25, -8.95, 2], [0, 5.15, -8.75, 3], [2, 4.8, -8.9, 4], [4, 4.45, -8.5, 4], [7, 4.0, -7, 4]]},
+        {"add": "ball", "at": [4.2*jaw, -1.8, -5.6-.3*low], "size": [.7+.1*low, 1.7+.3*low, 2.1+.2*low], "turn": [-16, 0, 0], "soft": 1.8, "mirror": True},
+        {"add": "limb", "path": [[4.25*jaw, -.9, -6.0-.3*low, .55], [3.85*jaw, -2.7, -7.6-.3*low, .55], [2.75*jaw, -5.9, -8.95-.2*low, .55], [1.45*jaw, -8.1, -9.85-.2*low, .55]], "soft": 1.3, "mirror": True},
+        {"keep": "plane", "at": [0, -9.0, -10.4], "away": [0, .31, -.951], "soft": 1.3}]},
         # the skull
-        {"add": "ball", "at": [0, -.1, 3.55], "size": [7.25, 9.2, 7.65], "soft": 2.4},
+        {"add": "ball", "at": [0, -.1, 3.55], "size": [7.1, 9.2, 7.65], "soft": 2.0},
         {"add": "ball", "at": [0, 3.2, 1.0], "size": [6.2, 5.8, 5.2], "soft": 3},
-        {"add": "ball", "at": [1.8, -6.2, 4.3], "size": [2.7, 2.8, 2.6], "soft": 3, "mirror": True},
-        {"add": "limb", "path": [[1.0, -8.9, 1.35, .3], [2.6, -8.7, 1.85, .36], [4.2, -7.7, 1.8, .34], [5.1, -6.4, .9, .26]], "soft": 1.6, "mirror": True},
+        {"add": "ball", "at": [1.5, -6.2, 4.2], "size": [2.4, 2.8, 2.5], "soft": 2.6, "mirror": True},
+        {"add": "limb", "path": [[1.0, -8.9, 1.35, .3], [2.6, -8.7, 1.85, .36], [4.1, -7.75, 1.8, .33], [4.7, -6.7, 1.0, .2]], "soft": 1.6, "mirror": True},
         {"cut": "ball", "at": [3.0, -10.0, -.1], "size": [1.95, 2.1, 1.25], "turn": [0, 6, 14], "soft": 1.5, "mirror": True},
         *([{"add": "limb", "path": [[1.1, -9.25, 1.25, .42], [2.6, -9.0, 1.6, .5], [4.2, -7.95, 1.5, .44], [5.2, -6.5, .8, .3]], "soft": 1.3, "mirror": True},] if m["male"] > .5 else []),
-        # cheekbones and cheeks
+        # temples, cheekbones and cheeks
+        {"add": "ball", "at": [4.75, -4.1, 1.1], "size": [1.0, 2.1, 1.9], "turn": [0, 0, 24], "soft": 2.2, "mirror": True},
         {"add": "limb", "path": [[3.8, -6.75, -2.5, .6], [4.6, -5.75, -2.2, .70*cheek], [5.15, -4.0, -1.7, .5*cheek], [5.5, -1.6, -1.0, .28]], "soft": 3, "mirror": True},
-        {"add": "ball", "at": [2.7, -6.7, -4.0], "size": [1.7, 1.6, 2.0], "soft": 2.6, "mirror": True},
+        {"add": "ball", "at": by([2.7, -6.7, -4.0], [3.05, -7.05, -3.55]), "size": by([1.7, 1.6, 2.0], [1.75, 1.7, 1.75]), "soft": 2.6, "mirror": True},
+        *([{"add": "ball", "at": [3.5, -5.9, -5.6], "size": [2.1*full, 2.2*full, 2.9*full], "turn": [0, 14, 24], "soft": 2.6, "mirror": True}] if full > .05 else []),              # young flesh between the cheekbone and the jaw
         {"add": "ball", "at": [0, -8.15, -6.2], "size": [2.5, 2.45, 2.1], "soft": 2},
         {"add": "ball", "at": [0, -8.85, -9.15], "size": [1.2*jaw, 1.05, .95], "soft": 1.9},
-        # nose
-        {"add": "limb", "path": [[0, -8.85, 1.1, .5], [0, -9.1, .1, .42], [0, -9.9, -1.2, .42], [0, -10.95, -2.6, .48]], "soft": 1.0},
-        {"add": "ball", "at": [0, -9.25, -2.4], "size": [1.0, 1.4, 2.1], "turn": [-24, 0, 0], "soft": 1.2},
+        # nose, straight from between the brows to the tip
+        {"add": "ball", "at": [0, -8.35, 2.8], "size": [1.15, 1.7, 1.4], "soft": 1.8},
+        {"add": "limb", "path": [[0, -9.0, 1.3, .5], [0, -9.15, .1, .42], [0, -9.6, -1.2, .42], [0, -10.6, -2.6, .48]], "soft": 1.0},
+        {"add": "ball", "at": [0, -9.05, -2.4], "size": [1.0, 1.4, 2.1], "turn": [-24, 0, 0], "soft": 1.2},
         {"add": "ball", "at": [0, -11.2, -3.3], "size": [.70*nose, .70, .64], "soft": .8},
         {"add": "ball", "at": [1.02*nose, -10.05, -3.62], "size": [.48, .95, .60], "turn": [0, 0, 16], "soft": .6, "mirror": True},
         {"add": "limb", "path": [[0, -11.2, -3.78, .3], [0, -10.65, -4.05, .30], [0, -9.8, -4.3, .4]], "soft": .4},
         {"cut": "ball", "at": [.54*nose, -10.35, -4.12], "size": [.25, .52, .34], "turn": [-10, 0, 18], "soft": .2, "mirror": True},
         {"crease": .08, "on": "front", "path": [[1.05, -2.8], [1.46, -3.15], [1.58, -3.7], [1.32, -4.15]], "width": .35, "mirror": True},
         # lips
-        {"add": "limb", "path": [[2.45, -8.55, -6.42, .22], [1.5, -9.75, -6.28, .42*lips], [.55, -10.32, -6.08, .52*lips], [0, -10.38, -6.14, .53*lips], [-.55, -10.32, -6.08, .52*lips], [-1.5, -9.75, -6.28, .42*lips], [-2.45, -8.55, -6.42, .22]], "soft": .7},
-        {"add": "limb", "path": [[2.2, -8.65, -6.62, .22], [1.25, -9.72, -7.04, .50*lips], [.45, -10.05, -7.2, .60*lips], [-.45, -10.05, -7.2, .60*lips], [-1.25, -9.72, -7.04, .50*lips], [-2.2, -8.65, -6.62, .22]], "soft": .65},
-        {"crease": .32, "on": "front", "path": [[-2.46, -6.42], [-1.6, -6.56], [-.6, -6.62], [0, -6.72], [.6, -6.62], [1.6, -6.56], [2.46, -6.42]], "width": .46},
+        {"add": "limb", "path": both(by([[2.45, -8.55, -6.42, .22], [1.5, -9.75, -6.28, .42*lips], [.55, -10.32, -6.08, .52*lips], [0, -10.38, -6.14, .53*lips]], [[3.15, -8.0, -5.72, .24], [1.95, -9.5, -5.98, .38*lips], [.65, -10.2, -5.98, .45*lips], [0, -10.28, -6.04, .45*lips]])), "soft": .7},
+        {"add": "limb", "path": both(by([[2.2, -8.65, -6.62, .22], [1.25, -9.72, -7.04, .50*lips], [.45, -10.05, -7.2, .60*lips]], [[2.9, -8.15, -6.0, .24], [1.7, -9.45, -7.08, .46*lips], [.6, -9.95, -7.52, .56*lips]])), "soft": .65},
+        *([{"crease": .32, "on": "front", "path": both(by([[2.46, -6.42], [1.6, -6.56], [.6, -6.62], [0, -6.72]], [[3.1, -5.74], [2.1, -6.3], [.7, -6.7], [0, -6.76]])), "width": .46}] if not apart else [
+            {"cut": "plate", "at": [0, -10.2, 0], "turn": [[1, 0, 0], [0, 0, -1], [0, 1, 0]], "outline": gap(glad, m["open"]), "thick": 4.4, "round": .15, "soft": .14, "fine": 1.4}]),
+        *([] if glad < .25 else [{"crease": .16*(.4+.6*hush), "on": "front", "path": by([[2.3, -6.42], [2.5, -6.42], [2.6, -6.42]], [[2.75, -6.02], [3.05, -5.78], [3.3, -5.5]]), "width": .3, "mirror": True},
+            {"swell": -.05*glad*hush, "on": "front", "path": [[1.9, -4.1], [2.9, -4.8], [3.7, -5.6], [3.85, -6.3]], "width": .8, "mirror": True}]),
         {"swell": -.05, "on": "front", "path": [[0, -4.5], [0, -5.7]], "width": .5},
         {"swell": .02, "on": "front", "path": [[.42, -4.7], [.5, -5.5]], "width": .3, "mirror": True},
         {"swell": -.14, "on": "front", "path": [[-1.3, -8.4], [0, -8.25], [1.3, -8.4]], "width": .9},
-        {"swell": -.08, "on": "front", "at": [2.85, -6.42], "width": .7, "mirror": True},
+        {"swell": -.08*hush, "on": "front", "at": by([2.85, -6.42], [3.55, -5.6]), "width": .7, "mirror": True},
         # eyes: lids over the ball, then the opening
         {"add": "ball", "at": eye, "size": 1.40, "soft": .7, "mirror": True},
         {"add": "ball", "at": [3.3, -7.35, 1.05], "size": [1.75, 1.0, .55], "turn": [0, 4, 16], "soft": .9, "mirror": True},
@@ -51,15 +60,65 @@ def head(m):
         *({"paint": c, "shape": "ball", "at": at, "size": size, "width": w, "strength": k, "mirror": True} for c, at, size, w, k in (
             ("#c8715f", [4.4, -7.6, -3.0], [1.2, 1.4, 1.0], 2.2, .30), ("#c4705e", [.5, -11.0, -3.3], [.6, .8, .6], .8, .26), ("#c06c5c", [6.6, .5, -1.0], [.9, 2.6, 3.0], .8, .34),      # cheeks, nose and ears run warmer
             ("#a8705f", [3.1, -8.1, .75], [1.5, 1.0, .35], .6, .34), ("#b07a6e", [2.9, -7.9, -1.15], [1.3, 1.0, .3], .7, .26), ("#c98a78", [0, -9.0, -9.3], [1.0, 1.0, .8], 1.6, .18))),   # lids, under the eyes and the chin
+        {"paint": "#2e1914", "on": "front", "path": EYE[1:7], "width": .10, "strength": .8, "mirror": True}, {"paint": "#7a4a3d", "on": "front", "path": EYE[7:11], "width": .08, "strength": .45, "mirror": True},      # where the lashes grow
         {"paint": "#5d2c22", "shape": "ball", "at": [.54*nose, -10.3, -3.95], "size": [.24, .42, .26], "width": .14, "mirror": True},
-        {"paint": "#b8685d", "look": "lip", "on": "front", "outline": LIPS, "width": .30, "strength": .72-.24*low},
+        *([{"paint": "#4a1d1c", "look": "lip", "shape": "ball", "at": [0, -8.4, -6.6], "size": [2.6, 1.35, 1.2], "width": .25, "strength": .9}] if apart else []),
+        {"paint": "#b8685d", "look": "lip", "on": "front", "outline": by(LIPS, GLAD), "width": .30, "strength": .72-.24*low},
     ]
-    return s+ear(m)
+    return receded(s)+ear(m)
+
+
+def seated(p):
+    """The lower face steps back below the nose, lips then chin, and the chin reaches a little lower. For points in the head's own frame."""
+    p = np.asarray(p, float); y, z = p[..., 1], p[..., 2]; q = p.copy(); q[..., 1] = y+np.interp(z, [-10.6, -7.7, -6.4, -5.8, -4.5, -3.5], [1.55, 1.0, .95, .55, .1, 0])*np.clip((-y-3)/4, 0, 1); q[..., 2] = lowered(z); return q
+
+
+def lowered(z): return z+np.interp(z, [-10.6, -8.8, -7.67, -6.8, -6.42, -5.84, -4.6], [-.36, -.15, .04, .03, .15, -.22, 0])
+
+
+def receded(strokes):
+    out = []
+    for s in strokes:
+        s = dict(s); view = s.get("on")
+        if s.get("alone"): s["strokes"] = receded(s["strokes"])
+        elif "rows" in s: s["rows"] = [[float(lowered(z)), w, float(seated([0, f, z])[1]), b] for z, w, f, b in s["rows"]]
+        elif view: s.update({k: [[q[0], float(lowered(q[1])), *q[2:]] for q in s[k]] for k in ("path", "outline") if k in s}); s.update({"at": [s["at"][0], float(lowered(s["at"][1])), *s["at"][2:]]} if "at" in s else {})
+        elif "path" in s: s["path"] = [[*seated(q[:3]).tolist(), *q[3:]] for q in s["path"]]
+        elif "at" in s: s["at"] = seated(s["at"]).tolist()
+        out.append(s)
+    return out
 
 
 # Seen from the front: the opening of the eye on the right of the picture, and the red of the lips.
-EYE = [[1.70, -.20], [1.94, .08], [2.36, .33], [2.95, .46], [3.58, .43], [4.16, .28], [4.56, .10], [4.24, -.22], [3.76, -.45], [3.15, -.54], [2.56, -.47], [2.06, -.35]]
+EYE = [[1.68, -.24], [1.93, .04], [2.36, .24], [2.97, .36], [3.6, .39], [4.24, .35], [4.72, .26], [4.28, -.08], [3.78, -.36], [3.15, -.49], [2.56, -.46], [2.06, -.37]]
 LIPS = [[-2.36, -6.46], [-1.5, -6.05], [-.6, -5.70], [0, -5.84], [.6, -5.70], [1.5, -6.05], [2.36, -6.46], [1.6, -7.12], [.75, -7.58], [0, -7.67], [-.75, -7.58], [-1.6, -7.12]]
+
+
+GLAD = [[-3.0, -5.74], [-1.9, -5.72], [-.65, -5.56], [0, -5.68], [.65, -5.56], [1.9, -5.72], [3.0, -5.74], [2.1, -6.9], [1.0, -7.75], [0, -7.95], [-1.0, -7.75], [-2.1, -6.9]]
+
+
+def both(half):
+    """A line from the right to the middle, carried on to the left."""
+    return [*half, *([-q[0], *q[1:]] for q in half[::-1] if abs(q[0]) > 1e-6)]
+
+
+def parted(m):
+    """Whether a smile shows its teeth. A small one does not, nor does one with `open` at 0."""
+    return m["smile"] >= .25 and m["open"] > .05
+
+
+def gap(glad, much=1.):
+    """The opening between the lips of a smile, seen from the front."""
+    k = glad; w = k**.35; top = [[2.6*w+.1, -6.42+.52*k], [1.7*w, -6.52+.26*k], [.7*w, -6.55+.2*k], [0, -6.6+.18*k]]; low = [[.7*w, -6.62-.52*k], [1.7*w, -6.60-.14*k]]      # it is wide before it is high
+    top, low = ([[x, -6.6+.26*k*(x/2.7)**2+(z+6.6-.26*k*(x/2.7)**2)*much] for x, z in q] for q in (top, low))
+    return [*both(top), *([-x, z] for x, z in low[::-1]), *low]
+
+
+def teeth(m):
+    """The upper row behind a smile."""
+    k = m["smile"]; z = EYES-6.95-.1*k; arc = lambda x: -9.0+.165*x*x; edges = [0, .82, 1.44, 2.12, 2.72, 3.2]
+    return [{"add": "limb", "path": [[x, arc(x)+.34, z+1.02, .40] for x in np.linspace(-2.9, 2.9, 13)], "flat": [1, .8, 1.3], "soft": .2, "color": "#b06a62"},
+            *({"add": "block", "at": [(a+b)/2, arc((a+b)/2)+.02, z+.34+h], "size": [(b-a)/2+.012, .26, .58-h], "turn": [6, 0, float(np.degrees(np.arctan(.34*(a+b)/2)))], "round": .09, "soft": .03, "color": "#ebe5d9", "mirror": True} for a, b, h in zip(edges, edges[1:], (0, .08, 0, .06, .1)))]
 
 
 def ear(m):
@@ -79,8 +138,9 @@ def ear(m):
 
 def neck(m):
     return [
-        {"add": "loft", "square": 2, "rows": [[-20, 6.0, -2.4, 7.4], [-17, 5.1, -2.5, 6.4], [-14, 4.7, -2.9, 5.7], [-11, 4.65, -3.2, 5.4], [-8, 4.75, -2.9, 5.5], [-5, 4.9, -1.5, 5.9], [-2, 4.6, -.5, 6.2]], "soft": 2.4, "round": 1},
-        {"add": "limb", "path": [[5.2, 1.7, -4.4, .8], [4.3, .2, -9, .85], [2.6, -1.6, -15, .8], [1.0, -2.1, -19.5, .6]], "soft": 1.6, "mirror": True},
+        # It leans forward from the collarbones to the throat, which sits some five centimetres behind the chin.
+        {"add": "loft", "square": 2, "rows": [[-20, 6.0, -2.5, 7.4], [-17, 5.1, -2.8, 6.5], [-14, 4.5, -3.4, 5.6], [-11.8, 4.35, -4.3, 5.2], [-9.6, 4.25, -4.8, 5.2], [-7, 4.3, -3.6, 5.5], [-5, 4.6, -.5, 5.9], [-2, 4.6, -.5, 6.2]], "soft": 2.0, "round": 1},
+        {"add": "limb", "path": [[5.0, 2.3, -4.6, .8], [4.0, .9, -9, .8], [2.6, -1.4, -15, .8], [1.0, -2.1, -19.5, .6]], "soft": 1.6, "mirror": True},
     ]
 
 
@@ -204,7 +264,7 @@ def foot(m):
     return s
 
 
-MEASURES = dict(male=0., jaw=1., cheeks=1., lips=1., nose=1., build=1., waist=1., hips=1., shoulders=1., bust=1., muscle=0.)
+MEASURES = dict(male=0., jaw=1., cheeks=1., lips=1., nose=1., build=1., waist=1., hips=1., shoulders=1., bust=1., muscle=0., smile=0., open=1., full=0.)
 
 
 EYES = 156.8                                                              # how high the pupils are
@@ -326,7 +386,7 @@ def shoes(m):
 
 # ---- hair -----------------------------------------------------------------------------------
 # Where the hair begins, as a height above the pupils for every direction from the face (0) round to the nape (180).
-LINE = np.array([(0, 6.35), (14, 6.5), (28, 6.45), (40, 5.7), (50, 4.4), (58, 2.9), (64, 1.2), (69, -.8), (74, -1.7), (79, -.6), (84, 1.7), (94, 2.5), (106, 1.6), (116, -.4), (124, -2.8), (138, -5.0), (160, -5.9), (180, -6.1)])
+LINE = np.array([(0, 6.6), (14, 6.6), (28, 6.1), (40, 4.9), (50, 3.4), (58, 1.8), (64, .4), (69, -1.2), (74, -1.7), (79, -.6), (84, 1.7), (94, 2.5), (106, 1.6), (116, -.4), (124, -2.8), (138, -5.0), (160, -5.9), (180, -6.1)])
 
 
 def above_line(p):
@@ -360,9 +420,19 @@ def beard(clay, mesh, color, o=(0, 0, EYES), *, length=.12, count=None, seed=9):
     path = r[:, None]-n[:, None]*.01+long*(way[:, None]*(1-.55*out)*u+n[:, None]*(out*u-.45*out*u*u)); return dull(ribbons)(path, .0105*rng.uniform(.8, 1.25, len(r)), shades(np.asarray(color), len(r), rng))
 
 
-def hair(clay, mesh, color, o=(0, 0, EYES), *, length=36., part=-1.9, volume=1., wave=.8, count=95000, seed=3, sweep=.45, over=("skin",)):
-    """Parted hair that falls over the shoulders. `sweep` is how far it goes back off the face, 0 to 1. `o` is where the pupils' middle is."""
-    rng = np.random.default_rng(seed); o = np.asarray(o, float); p = mesh[0]; head = lambda q: (above_line(q-o) > 0) & (q[:, 2] > o[2]-7) & (np.abs(q[:, 0]) < 7.4)
+def hair(clay, mesh, color, o=(0, 0, EYES), *, length=36., part=-1.9, volume=1., wave=.8, count=95000, seed=3, sweep=.45, bun=None, loose=1., locks=(), sheets=(), streaks=0., over=("skin",)):
+    """Parted hair that falls over the shoulders, or goes up into a `bun`. `sweep` is how far it goes back off the face, 0 to 1,
+    `locks` are drawn by hand, each a line of [x, y, z, radius] from root to tip, and `sheets` are strands laid side by side
+    between drawn lines. `streaks` sets lighter and darker strands apart, as a drawing does. `o` is where the pupils' middle is."""
+    rng = np.random.default_rng(seed); o = np.asarray(o, float); p = mesh[0]; root = np.linspace(0, 1, 26)[None, :, None]
+    def drawn(path, wide, tone):                                         # with what was drawn by hand
+        for more in ((*locked(locks, rng), None) if locks else None, *((a, b, c*float(q.get("tone", 1))) for q in sheets for a, b, c in [sheet(q, rng)])):
+            if more: tone = np.concatenate((tone, np.ones(len(more[0])) if more[2] is None else (1+(more[2]-1)*max(streaks, .25)))); path, wide = np.concatenate((path, more[0])), np.concatenate((wide, more[1]))
+        return path, wide, tone
+    if bun or not length:
+        path, wide, tone = updo(clay, mesh, o, rng, bun, part=part, volume=volume, count=int(count*.7), sweep=sweep, loose=loose, streaks=streaks) if bun else (np.zeros((0, 26, 3)), np.zeros(0), np.zeros(0))
+        path, wide, tone = drawn(path, wide, tone); path = clear(clay, path, .04, over); return ribbons(path, wide*rng.uniform(.012, .017, len(path)), (shades(color, len(path), rng)*tone[:, None])[:, None]*(.78+.32*root))
+    head = lambda q: (above_line(q-o) > 0) & (q[:, 2] > o[2]-7) & (np.abs(q[:, 0]) < 7.4)
     g, out = scatter(mesh, 1100, rng, head); q = g-o
     split = part*np.clip((5-q[:, 1])/12, 0, 1); side = np.tanh((q[:, 0]-split)/.35); front = np.clip((-q[:, 1]-1)/7, 0, 1); back = np.clip((q[:, 1]+3)/9, 0, 1); top = np.clip((q[:, 2]-2)/8, 0, 1)
     away = np.stack((side*(1-.6*back), .15+(.75*sweep)*front+.6*back, .30*front-.35*back), 1); way = norm(away-(away*out).sum(1, keepdims=True)*out)
@@ -376,8 +446,79 @@ def hair(clay, mesh, color, o=(0, 0, EYES), *, length=36., part=-1.9, volume=1.,
     r, n = scatter(mesh, count, rng, head); edge = above_line(r-o); keep = rng.random(len(r)) < np.clip(.35+edge/.9, 0, 1); r = r[keep]; edge = edge[keep]
     path = follow(guides, r, rng, wave=wave, clump=.6, frizz=.14, middle=o[:2]); baby = edge < .35
     path = cut(path, np.where(baby & (rng.random(len(r)) < .5), rng.uniform(.06, .3, len(r)), rng.uniform(.86, 1, len(r))))
-    path = clear(clay, path, .04, over); c = shades(color, len(r), rng); root = np.linspace(0, 1, path.shape[1])[None, :, None]; c = c[:, None]*(.72+.42*root)
-    return ribbons(path, np.where(baby, .7, 1)*rng.uniform(.010, .015, len(r)), c)
+    wide = np.where(baby, .7, 1)
+    path, wide, tone = drawn(path, wide, np.ones(len(path)))
+    path = clear(clay, path, .04, over); c = (shades(color, len(path), rng)*tone[:, None])[:, None]*(.72+.42*root)
+    return ribbons(path, wide*rng.uniform(.010, .015, len(path)), c)
+
+
+def locked(lines, rng, *, count=2600, twist=.8, points=26):
+    """Strands along drawn locks. A lock is [[x, y, z, radius], ...] from root to tip, a little twisted and thin at its end."""
+    out, wide = [], []
+    for line in lines:
+        q = smooth_line(np.array([[*p, *([.5] if len(p) < 4 else [])] for p in line], float), 12); s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q[:, :3], axis=0), axis=1))]; u = np.linspace(0, 1, points)
+        r = np.interp(u, s/s[-1], q[:, 3]); n = max(12, int(count*min(1.6, (q[:, 3].max()/.6)**1.5))); long = rng.uniform(.86, 1.03, n); at = np.clip(u[None]*long[:, None], 0, 1); mid = np.stack([np.interp(at, s/s[-1], q[:, k]) for k in range(3)], -1)
+        d = np.gradient(np.stack([np.interp(u, s/s[-1], q[:, k]) for k in range(3)], -1), axis=0); d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9); a = np.empty_like(d); a[0] = np.cross(d[0], [.3, .5, .81]); a[0] /= np.linalg.norm(a[0])
+        for k in range(1, points): a[k] = a[k-1]-d[k]*(a[k-1] @ d[k]); a[k] /= np.linalg.norm(a[k])
+        b = np.cross(d, a); turn = rng.uniform(0, 6.283, (n, 1))+twist*6.283*u[None]*s[-1]/30; far = np.sqrt(rng.random((n, 1)))*(1+.22*np.sin(3*turn[:, :1]+1))*r[None]; stray = np.cumsum(rng.normal(0, .02, (n, points, 3)), 1)*np.clip(r.max(), .1, .6)*u[None, :, None]
+        out.append(mid+(far*np.cos(turn))[..., None]*a[None]+(far*np.sin(turn)*.62)[..., None]*b[None]+stray); wide.append(rng.uniform(.8, 1.25, n))
+    return np.concatenate(out), np.concatenate(wide)
+
+
+def streaked(x, seed=0.):
+    """Lighter and darker lines side by side, never quite the same: about 1, for a place `x` across the hair."""
+    line = lambda f, sharp, k: np.maximum(np.sin(x*f+k*seed+1.9*np.sin(x*f*.23+seed+k)), 0)**sharp
+    return 1+.20*np.sin(x*3+seed)+.07*np.sin(x*29+seed*5)+.75*line(7.3, 16, 2)+.45*line(13.1, 12, 5)-.38*line(5.7, 7, 3)
+
+
+def sheet(q, rng, *, points=26):
+    """Strands laid side by side between lines drawn from root to tip, one line alone being a wisp. `bulge` rounds the middle up off `out`."""
+    from scipy.interpolate import CubicSpline
+    u = np.linspace(0, 1, points); lines = []
+    for l in q["lines"]:
+        a = smooth_line(np.array(l, float), 12); s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(a, axis=0), axis=1))]; lines.append(np.stack([np.interp(u*s[-1], s, a[:, k]) for k in range(3)], -1))
+    lines = np.array(lines); seed = float(rng.uniform(0, 6.283)); length = np.linalg.norm(np.diff(lines[0], axis=0), axis=1).sum()
+    if len(lines) == 1:
+        r = float(q.get("wide", .14)); n = max(24, int(900*r)); a = rng.uniform(0, 6.283, (n, 1, 1)); far = np.sqrt(rng.random((n, 1, 1)))*r*np.interp(u, [0, .3, 1], [.8, 1, .12])[None, :, None]; t = np.gradient(lines[0], axis=0); x = np.cross(t, [.3, .5, .81]); x /= np.linalg.norm(x, axis=1, keepdims=True); y = np.cross(t, x); y /= np.linalg.norm(y, axis=1, keepdims=True)
+        return lines[0][None]+far*(np.cos(a)*x+np.sin(a)*y), rng.uniform(.8, 1.2, n), np.full(n, 1.35)
+    across = np.linalg.norm(np.diff(lines, axis=0), axis=2).sum(0).max(); n = int(q.get("count", 620*across)); v = np.sort(rng.uniform(-1, 1, n)); at = CubicSpline(np.linspace(-1, 1, len(lines)), lines, bc_type="natural")(v) if len(lines) > 2 else lines[0]+(lines[1]-lines[0])*(v[:, None, None]*.5+.5)
+    t = np.gradient(at, axis=1); wide = np.broadcast_to(lines[-1]-lines[0], at.shape); up = np.cross(t, wide); up /= np.maximum(np.linalg.norm(up, axis=2, keepdims=True), 1e-9); up *= np.sign((up*(at-np.asarray(q["middle"], float))).sum(2, keepdims=True)); full = np.sin(np.pi*np.clip(u*.9+.05, 0, 1))[None, :, None]
+    lift = float(q.get("bulge", .3))*(1-v**2)[:, None, None]*full+rng.uniform(-.12, .04, (n, 1, 1))*full; rows = .10*np.sin(v*across*2.1+seed)[:, None, None]*full
+    long = rng.uniform(.90, 1.02, n)[:, None]*u[None]; path = at+up*(lift+rows); path = path+(rng.normal(0, .05, (n, 1, 3))*u[None, :, None]); k = np.clip(long*(points-1), 0, points-1.001); i = k.astype(int); f = (k-i)[..., None]; row = np.arange(n)[:, None]
+    return path[row, i]*(1-f)+path[row, i+1]*f, rng.uniform(.8, 1.25, n), np.clip(streaked(v*across*.5, seed)+.60*np.abs(v)**14, .35, 2)
+
+
+def updo(clay, mesh, o, rng, bun, *, part=-1.9, volume=1., count=60000, sweep=.45, loose=1., points=26, streaks=0.):
+    """Hair combed over the skull from the hairline to a loose bun at [x, y, z, size], or to several, each strand to the nearest, with curls that got away."""
+    bun = [bun] if np.ndim(bun[0]) == 0 else bun
+    C = np.array([0, .2, 2.6]); balls = np.array([b[:3] for b in bun], float)-o; head = lambda q: (above_line(q-o) > 0) & (q[:, 2] > o[2]-7) & (np.abs(q[:, 0]) < 7.4); u = np.linspace(0, 1, points)
+    skull = mesh[0]-o; skull = skull[(skull[:, 2] > -9) & (np.linalg.norm(skull*[1, .8, .9], axis=1) < 13)]; d = norm(skull-C); tree = cKDTree(d); far_ = np.linalg.norm(skull-C, axis=1); out = lambda d: (lambda e, k: (far_[k]/(e+.01)).sum(-1)/(1/(e+.01)).sum(-1))(*tree.query(d, 4, workers=-1))
+    r, _ = scatter(mesh, count, rng, head); q = r-o; edge = above_line(q); keep = rng.random(len(q)) < np.clip(.4+edge/.8, 0, 1); q = q[keep]; e = norm(q-C); own = (e @ norm(balls-C).T).argmax(1); t = norm(balls-C)[own]; R = np.array([float(b[3]) for b in bun])[own][:, None]; side = np.tanh((q[:, 0]-part*np.clip((5-q[:, 1])/12, 0, 1))/.3); front = np.clip((-q[:, 1]-1.)/5, 0, 1); high = np.clip((q[:, 2]-3)/4, 0, 1)
+    w = np.arccos(np.clip((e*t).sum(1), -1, .9999))[:, None]; v = u[None]; way = np.sin((1-v)*w)[..., None]*e[:, None]+np.sin(v*w)[..., None]*t[:, None]; way = way/np.sin(w)[..., None]
+    bow = (front*(1-sweep*.6))[:, None]*np.sin(np.pi*v**.75); way = norm(way+bow[..., None]*np.stack((side*.80, -.14+0*side, -.62*high), 1)[:, None]+(np.sin(np.pi*v)*np.clip((-q[:, 2]-1)/4, 0, 1)[:, None]*.10)[..., None]*np.stack((0*side, 1+0*side, 0*side), 1)[:, None])      # off the forehead to each side, then back
+    around = np.arctan2((e*np.cross(t, [1, 0, 0])).sum(1), (e*norm(np.cross(np.cross(t, [1, 0, 0]), t))).sum(1)); ridge = .5+.5*np.sin(around*23+2.2*np.sin(around*5+1)); lift = volume*(.10+(.34+.42*ridge+.75*high+.35*front*high)[:, None]*np.sin(np.pi*np.clip(v, 0, 1)**.7)+.12*rng.random((len(q), 1)))
+    near = np.clip((v-.93)/.07, 0, 1); far = out(way.reshape(-1, 3)).reshape(way.shape[:2])+lift; combed = C+way*far[..., None]+t[:, None]*(near*R*.35)[..., None]; clump = .5*np.sin(around*61+3*np.sin(around*17)); combed += np.cross(way, t[:, None])*(clump[:, None]*.35*np.sin(np.pi*v))[..., None]
+    # the bun: thick locks wound round it every which way, and a few tips that stick out
+    coils = []; curls = []; N = 26
+    for ball, R, k in ((np.array(b[:3], float)-o, float(b[3]), k) for b in bun for k in range(N)):
+        z = 1-2*(k*7 % N+.5)/N; a = 2.399*k; ax = norm(np.array([np.sqrt(1-z*z)*np.cos(a), np.sqrt(1-z*z)*np.sin(a), z])+.25*rng.normal(size=3)); e1 = norm(np.cross(ax, [.31, .2, .93])); e2 = np.cross(ax, e1); size = R*rng.uniform(.55, .80); mid = ball+R*rng.normal(0, .20, 3)*[1.25, .8, .9]+ax*R*rng.uniform(-.25, .25); th = rng.uniform(0, 6.283)+np.linspace(0, rng.uniform(3.6, 6.2), 9); wide = R*rng.uniform(.17, .29)
+        line = mid+size*(np.cos(th)[:, None]*e1+np.sin(th)[:, None]*e2)*np.linspace(1, rng.uniform(.75, 1.15), 9)[:, None]; thick = wide*np.interp(np.linspace(0, 1, 9), [0, .2, .8, 1], [.5, 1, .9, .35]); coils.append(np.column_stack((line+o, thick)))
+    for ball, R, k in ((np.array(b[:3], float)-o, float(b[3]), k) for i, b in enumerate(bun) for k in range(20 if i else 20+int(14*loose))):                                                  # what got away: off the bun, the nape and the temples
+        if k < 20: d0 = norm(rng.normal(size=3)+[0, .35, .25]); a = ball+d0*R*rng.uniform(.75, .95); go = norm(d0+.9*rng.normal(size=3)); long = R*rng.uniform(.45, 1.35)
+        else: f = (-1)**k; a = np.array([f*rng.uniform(1, 5), 7.6, -5.2+rng.uniform(0, 1.5)]) if k % 7 < 4 else np.array([f*7.0, -2.2+rng.uniform(-1.2, 1), 1.+rng.uniform(-1, 1.5)]); a = C+norm(a-C)*(out(norm(a-C)[None])[0]+.1); go = norm([f*.4, .25 if k % 7 < 4 else -.25, -1.]); long = rng.uniform(3, 6.5)*loose**.4
+        bend = norm(np.cross(go, rng.normal(size=3))); turn = rng.uniform(1.2, 3.0); w = np.linspace(0, 1, 7)[:, None]; line = a+go*long*np.sin(w*turn*.8)/turn*1.3+bend*long*(1-np.cos(w*turn))/turn*.8; curls.append(np.column_stack((line+o, np.interp(w[:, 0], [0, .3, 1], [.13, .16, .03]))))
+    wound, thick = locked(coils, rng, count=1500, twist=1.2, points=points); fine, thin = locked(curls, rng, count=420, points=points)
+    if streaks:                                                          # drawn hair: each bun is a few smooth petals that rise from the tie and turn in at a dark heart
+        wound, thick, bright = [], [], []
+        for b in bun:
+            ball, R = np.array(b[:3], float)-o, float(b[3])*1.12; t_ = norm(ball-C-[0, 0, 1.5]); x = norm(np.cross(t_, [.2, .1, 1])); y = np.cross(t_, x); K = 7
+            for k in range(K):
+                n = int(2100*(R/4)**1.4); v = np.sort(rng.uniform(-1, 1, n))[:, None]; turn = rng.uniform(.5, 1.); a = 6.283*k/K+rng.uniform(-.25, .25); wide_ = rng.uniform(.62, .82); big = R*rng.uniform(.92, 1.10); w = np.linspace(0, 1, points)[None]; w = w*rng.uniform(.94, 1.0, (n, 1)); al = .55+w*rng.uniform(1.75, 2.15)
+                f = a+v*wide_*np.sin(np.clip(al, .3, 2.6))**.35+turn*w; rad = big*(1+.10*np.sin(np.pi*w)-.26*v*v-.42*np.clip((w-.72)/.28, 0, 1)**1.6+.03*np.sin(v*9+k)+rng.uniform(-.05, .012, (n, 1))); d = -np.cos(al)[..., None]*t_+np.sin(al)[..., None]*(np.cos(f)[..., None]*x+np.sin(f)[..., None]*y)
+                wound.append(ball+o+d*rad[..., None]*[1.08, 1, .96]); thick.append(rng.uniform(.9, 1.3, n)); bright.append(np.clip(streaked(v[:, 0]*R*.8, k*1.7)*(1-.35*(1-np.abs(v[:, 0]))**2)+.55*np.abs(v[:, 0])**12, .35, 2))
+        wound, thick, bright = (np.concatenate(z) for z in (wound, thick, bright))
+    else: bright = np.ones(len(wound))
+    tone = np.concatenate((1+.55*(streaked(around*4.2)-1), bright, np.full(len(fine), 1.5))); return np.concatenate((combed+o, wound, fine)), np.concatenate((np.where(edge[keep] < .3, .7, 1), thick, thin*.9)), 1+(tone-1)*streaks
 
 
 def clear(clay, path, gap, parts=("skin",)):
@@ -395,10 +536,10 @@ def dull(make):
     return own
 
 
-def brows(clay, color, o=(0, 0, EYES), seed=5, count=390, thick=1.):
+def brows(clay, color, o=(0, 0, EYES), seed=5, count=600, thick=1., volume=1.):
     rng = np.random.default_rng(seed); path, tone = [], []; o = np.asarray(o, float); K = 9; u = np.linspace(0, 1, K)
     for s in (-1, 1):
-        t = np.sort(rng.beta(1.05, 1.1, count)); mid = np.stack((np.interp(t, [0, .3, .62, 1], [1.25, 2.45, 3.75, 5.25]), np.interp(t, [0, .3, .62, 1], [1.52, 1.88, 2.18, 1.66])), 1); wide = thick*np.interp(t, [0, .12, .5, .8, 1], [.26, .36, .31, .21, .07]); mid[:, 1] -= .32*(thick-1)*2
+        t = np.sort(rng.beta(1.05, 1.1, count)); mid = np.stack((np.interp(t, [0, .3, .62, 1], [1.3, 2.5, 3.8, 5.3]), np.interp(t, [0, .3, .62, 1], [1.32, 1.68, 1.98, 1.2])), 1); wide = thick*np.interp(t, [0, .12, .5, .8, 1], [.24, .37, .30, .18, .06])*volume; mid[:, 1] -= .1*(thick-1)*2
         v = np.clip(rng.normal(0, .5, count), -1, 1); root = mid+np.stack((-.12*v, v*wide), 1); a = np.radians(np.interp(t, [0, .15, .5, 1], [78, 50, 20, -16])-22*v*np.interp(t, [0, .3, 1], [.3, 1, .6])+rng.normal(0, 7, count)); long = np.interp(t, [0, .3, .8, 1], [.62, .85, .75, .5])*rng.uniform(.7, 1.1, count)
         bend = np.radians(rng.normal(-24, 8, count))[:, None]*u; ang = a[:, None]+bend; step = np.stack((np.cos(ang), np.sin(ang)), -1)*(long/(K-1))[:, None, None]; q = root[:, None]+np.cumsum(step, 1)-step[:, :1]
         hit = clay.snap("skin", FRONT, np.column_stack((q[..., 0].ravel()*s+o[0], q[..., 1].ravel()+o[2]))); n, _ = slope(clay, "skin", hit); rise = (.012+.085*np.sin(np.pi*np.clip(u*.8, 0, 1))[None]*rng.uniform(.5, 1.3, (count, 1))).ravel(); path.append((hit+n*rise[:, None]).reshape(count, K, 3)); tone.append(shades(color, count, rng))
@@ -411,9 +552,23 @@ FRONT = tuple(np.array(v, float) for v in ((0, 1, 0), (1, 0, 0), (0, 0, 1)))
 def lashes(clay, color, o=(0, 0, EYES), seed=7, long=1.):
     rng = np.random.default_rng(seed); out = []; wide = []; scale = long; o = np.asarray(o, float); K = 10; u = np.linspace(0, 1, K)[None, :, None]; E = np.array(EYE)
     for s in (-1, 1):
-        for line, n, long, up, lift in ((E[1:7], 125, .80, 1, .045), (np.vstack((E[6:], E[:1]))[::-1], 62, .36, -1, -.035)):
+        for line, n, long, up, lift in ((E[1:7], 230, .78, 1, .035), (np.vstack((E[6:], E[:1]))[::-1], 90, .32, -1, -.03)):
             t = np.sort(rng.random(n)); x = np.interp(t, np.linspace(0, 1, len(line)), line[:, 0]); z = np.interp(t, np.linspace(0, 1, len(line)), line[:, 1])+lift+rng.uniform(0, .05, n)*up
             hit = clay.snap("skin", FRONT, np.column_stack((x*s+o[0], z+o[2]))); l = long*np.interp(t, [0, .25, .7, 1], [.45, .8, 1.1, .85])*rng.uniform(.72, 1.1, n)*scale
-            fan = (x-3.0)/1.4*.62+rng.normal(0, .10, n); fan += .55*(np.round(fan*9)/9-fan); d = norm(np.stack((s*fan, np.full(n, -1.), np.full(n, -.12 if up > 0 else -.35)), 1)); curve = np.stack((0*l, .18*l, up*np.where(up > 0, .78, .25)*l), 1)
+            fan = (x-3.0)/1.4*.62+rng.normal(0, .10, n); fan += .4*(np.round(fan*14)/14-fan); d = norm(np.stack((s*fan, np.full(n, -1.), np.full(n, -.12 if up > 0 else -.35)), 1)); curve = np.stack((0*l, .18*l, up*np.where(up > 0, .78, .25)*l), 1)
             q = hit[:, None]+d[:, None]*l[:, None, None]*u+curve[:, None]*u**2.2; out.append(q); wide.append(np.full(n, .0145 if up > 0 else .010))
-    q = np.concatenate(out); return dull(ribbons)(q, np.concatenate(wide), shades(np.asarray(color)*.35, len(q), rng), taper=(1, .95, .6, .08))
+    q = np.concatenate(out); return dull(ribbons)(q, np.concatenate(wide), shades(np.asarray(color)*.16, len(q), rng), taper=(1, .95, .6, .08))
+
+
+def spots(p, m, o=(0, 0, EYES)):
+    """Places on a face that anybody can point at in a picture, found on the finished skin `p`. Left and right are the person's own."""
+    q = np.asarray(p, float)-np.asarray(o, float); q = q[(q[:, 2] > -13) & (q[:, 2] < 9)]; g = m["smile"]; w = g**.35 if parted(m) else 0; mix = lambda a, b: (np.asarray(a, float)*(1-g)+np.asarray(b, float)*g)
+    def front(x, z, r=.22): k = q[(np.abs(q[:, 0]-x) < r) & (np.abs(q[:, 2]-z) < r) & (q[:, 1] < 0)]; return [x, k[:, 1].min(), z]
+    mid = q[np.abs(q[:, 0]) < .2]; most = lambda k, way: [0, *k[(k @ np.array(way, float)).argmax()][1:]]; zone = lambda a, b: mid[(mid[:, 2] > a) & (mid[:, 2] < b) & (mid[:, 1] < 0)]
+    ball = lambda x, z: [x, -7.0-np.sqrt(max(1.42**2-(x-3.12)**2-z*z, .05)), z]; big = m.get("ears", 1)
+    one = {"eye inner": ball(1.80, -.12), "eye outer": ball(4.52, .25), "eye top": ball(3.05, .37), "eye bottom": ball(3.15, -.49), "brow inner": front(1.3, 1.4), "brow peak": front(3.8, 1.92), "brow outer": front(5.25, 1.22), "nose side": front(1.5, -3.75),
+           "mouth corner": front(*mix([2.45, float(lowered(-6.42))], [3.05, float(lowered(-5.76))])), "ear top": [6.05+.37*big, .35+1.9*big, -1.75+3.03*big], "ear bottom": [6.05+.46*big, .35+.04*big, -1.75-2.93*big]}
+    out = {f"{s} {n}": [k*v[0], v[1], v[2]] for n, v in one.items() for s, k in (("left", 1), ("right", -1))}; nose = zone(-5, -2)
+    out |= {"forehead": front(0, 4.6), "nose top": most(zone(-.8, 1.6), [0, 1, 0]), "nose tip": most(nose, [0, -1, 0]), "nose base": front(0, -4.45), "lip top": front(0, float(lowered(mix(-5.84, -5.68)))), "lip bottom": front(0, float(lowered(mix(-7.67, -7.95)))), "chin": most((lambda k: k[k[:, 1] < -6.5])(zone(-13, -9)), [0, -.45, -.9])}
+    if w: out |= {"mouth top": front(0, -6.6+.18*g), "mouth bottom": front(0, -6.66-.56*g)}; out["mouth top"][1] = out["mouth bottom"][1] = min(out["lip top"][1], out["lip bottom"][1])+.35
+    return {n: np.array(v)+o for n, v in out.items()}

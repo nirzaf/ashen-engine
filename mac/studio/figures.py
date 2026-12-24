@@ -354,7 +354,7 @@ def write(file, reading):
     file.write_text("{\n"+head+" \"parts\": {\n"+rows+"\n }\n}\n")
 
 
-def advance(source, change=None, kind=None, height=None, way="cli"):
+def advance(source, change=None, kind=None, height=None, way="cli", near=None):
     """Take a picture or a figure one step further and say what comes next, as a line to run, a JSON request or an MCP call."""
     path = Path(source).expanduser(); fresh = path.is_file() or path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"); name = re.sub(r"[^a-z0-9_-]+", "-", path.stem.lower()).strip("-_")[:40] or "figure"; here = HOME/name
     if HOME.is_symlink() or HOME.parent.is_symlink() or here.is_symlink(): raise Problem("figure", "Use a local, unlinked takes/figures directory")
@@ -364,11 +364,19 @@ def advance(source, change=None, kind=None, height=None, way="cli"):
         first, *rest = q.items(); return f"./run.sh agent {action} {first[1]}"+"".join(f" --{k} {shlex.quote(v if isinstance(v, str) else json.dumps(v))}" for k, v in rest)
     say = lambda **q: ask("bring", picture=name, **q)
     if fresh and not path.is_file(): raise Problem("picture", f"No picture at {source}")
+    from . import places                                              # a whole scene becomes a place, one plain figure a figure
+    if fresh:
+        try: whole = ImageOps.exif_transpose(Image.open(path)).convert("RGBA")
+        except Exception: raise Problem("picture", f"{path.name} is not a picture Ashen can read. Use PNG, JPEG or WebP") from None
+    room, own = places.HOME/name/"reading.json", here/"reading.json"; known = [p.stat().st_mtime if p.is_file() else 0 for p in (room, own)]
+    if kind == "place" or not kind and (known[0] > known[1] if any(known) and not fresh else not any(known) and name in places.names() if not fresh else known[0] > known[1] or not any(known) and not places.plain(np.asarray(whole, float)/255)):
+        if not fresh and not (places.HOME/name/"picture.png").is_file() and name not in places.names() and (here/"picture.png").is_file(): fresh, whole = True, Image.open(here/"picture.png")
+        if height: raise Problem("height", "A place takes its scale from set eye, the metres from the floor to the camera")
+        return places.advance(name, change, way, ask, whole if fresh else None, near)
+    if near is not None: raise Problem("near", "Only a place and a sculpture have a closer look")
     if not fresh and not (here/"reading.json").is_file(): shipped = folder(name); here.mkdir(parents=True, exist_ok=True); [(here/k).write_bytes((shipped/k).read_bytes()) for k in ("picture.png", "reading.json")]
     if fresh:
-        try: im = ImageOps.exif_transpose(Image.open(path)).convert("RGBA")
-        except Exception: raise Problem("picture", f"{path.name} is not a picture Ashen can read. Use PNG, JPEG or WebP") from None
-        im.thumbnail((MOST, MOST), Image.LANCZOS); same = lambda p: np.asarray(Image.open(p).convert("RGBA")).tobytes() == np.asarray(im).tobytes(); base, n = name, 1
+        im = whole; im.thumbnail((MOST, MOST), Image.LANCZOS); same = lambda p: np.asarray(Image.open(p).convert("RGBA")).tobytes() == np.asarray(im).tobytes(); base, n = name, 1
         while (here/"picture.png").is_file() and not same(here/"picture.png"): n += 1; name = f"{base[:36]}-{n}"; here = HOME/name      # another picture keeps its own figure
         if not (here/"picture.png").is_file(): stands_out(np.asarray(im, float)/255); here.mkdir(parents=True, exist_ok=True); im.save(here/"picture.png")
     rgba, file = picture(here), here/"reading.json"; new = not file.is_file() or kind and json.loads(file.read_text()).get("kind") != kind
@@ -390,7 +398,7 @@ def advance(source, change=None, kind=None, height=None, way="cli"):
     if new:
         chart(rgba, mask, full["parts"], 1100).save(sheet); other = " or ".join(k for k in KINDS if k != reading["kind"])
         return dict(step="1 of 3: check the joints", do=f"Look at the sheet. Every numbered dot is a joint the engine placed on this {reading['kind']}, and the ruler gives pixels. For each part that sits wrong, send its points again with `change`, null to remove it. Rename any extra_ part to what it is. When the dots are right, run `next`.{soft}",
-                    change=say(set={example: points[example]}), other_kind=f"Not a {reading['kind']}? Run this again with {'--kind' if way == 'cli' else 'kind'} {other}", next=say(), ready=False, **answer)
+                    change=say(set={example: points[example]}), other_kind=f"Not a {reading['kind']}? Run this again with {'--kind' if way == 'cli' else 'kind'} {other}, or place for a whole scene a camera flies through", next=say(), ready=False, **answer)
     wrong = checks(reading, full, mask)
     if wrong:
         chart(rgba, mask, full["parts"], 1100).save(sheet); fix = {}; [fix.update(q["set"]) for q in wrong]

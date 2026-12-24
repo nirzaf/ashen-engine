@@ -36,11 +36,24 @@ jobs:
           for scene in start halo person arrival pickup windwalk dialogue keyfall shallows glass reverse daybreak; do
             ./run.sh agent preview "$scene" --at 0.8
           done
+      - name: Linux engine package
+        run: |
+          tools/package-linux.sh "$RUNNER_TEMP/Ashen-Linux-Engine.tar.gz"
+          mkdir "$RUNNER_TEMP/try" && tar xzf "$RUNNER_TEMP/Ashen-Linux-Engine.tar.gz" -C "$RUNNER_TEMP/try"
+          cd "$RUNNER_TEMP/try/ashen-engine"
+          ./run.sh setup
+          ./run.sh test
+          ./run.sh agent preview start --at 0.8 --quality film
+          ! ./run.sh photo
       - name: Film and high quality
         run: |
           ./run.sh agent preview halo --at 0.8 --quality film
           ./run.sh agent preview halo --at 0.8 --quality high
           ./run.sh agent preview person --at 1.2 --quality high
+          ./run.sh agent preview glass --at 0.8 --quality high
+          for quality in standard film high; do
+            ./run.sh agent preview halo --at 0.8 --quality $quality --size full
+          done
       - name: Python shots
         run: |
           ./run.sh shot examples/observatory.py --at 3

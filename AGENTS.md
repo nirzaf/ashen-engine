@@ -9,7 +9,7 @@ Work from the root of [embwl0x/ashen-engine](https://github.com/embwl0x/ashen-en
 - **A new idea** — reuse the checkout or complete setup first. Choose unspecified details creatively. Ask only when a missing decision blocks the shot.
 - **A revision** — start with the previous take’s `scene.json` or revision ID for JSON, or the working `shot.py` and its assets for Python. Recover quality and delivery settings from `receipt.json`. Save changes separately and keep the earlier take.
 
-Keep the original `Ashen Core/` and `Ashen Bridge/` kits intact. On Windows use [the Windows guide](https://github.com/embwl0x/ashen-engine/blob/main/WINDOWS.md). A hosted agent without Mac access can supply source and a launch command. Claim a render only when you have its output.
+Keep the original `Ashen Core/` and `Ashen Bridge/` kits intact. On Linux follow [the Linux guide](https://github.com/embwl0x/ashen-engine/blob/main/LINUX.md) and render with `--quality film` or `high`; the same commands and scenes work there, a hosted workspace without a GPU included. On Windows use [the Windows guide](https://github.com/embwl0x/ashen-engine/blob/main/WINDOWS.md). An agent that can run neither can supply source and a launch command. Claim a render only when you have its output.
 
 ## Connect from any local agent
 
@@ -25,15 +25,21 @@ Check `./run.sh agent capabilities` or MCP `ashen_capabilities` for GPU support.
 | People and movement | [Character guide](CHARACTERS.md) · [Editable person](examples/person.json). Use `./run.sh agent describe person` for proportions and gestures. Inspect `gait`, `contacts` and sole positions, then check the silhouette and foot contact in motion. |
 | High-quality motion and fine detail | [Film and focus](STUDIO.md#film-and-focus). Use `--quality film` across boards, previews and final export. Automatic at 4K. Check `plan.scene_samples` before a long movie. |
 | High frame rate | Check `./run.sh agent describe render fps` or `frame_rates` in capabilities. Use [120 fps](STUDIO.md#render-at-120-fps) when requested. Verify the movie's frame count, duration and rate. Report render time separately. |
-| Polished metal, hard surfaces and reflections | Choose `--quality cinema` for native ray lighting. [Automatic geometry](STUDIO.md#automatic-geometry) applies to all presets. Check `geometry.budget_limited` in the receipt. Use `--geometry original` for deliberate facets. |
-| A picture the user wants brought to life | Run `./run.sh agent bring PICTURE`, look at the sheet in `look`, do what `do` says, then run `next`. Repeat until `ready` is true. [Picture guide](PICTURES.md) |
-| A person, creature or thing made from scratch | Run `./run.sh agent sculpt NAME`, with `--start person` for a human. Look at the sheet in `look`, do what `do` says and send `change`. Repeat until it looks right, then run `move` to see it walk, wave or fly. [Sculpting guide](SCULPTING.md) |
-| Connected MCP client | Call `ashen_preview` with `{"scene":"start"}` or the user's scene. [All 15 tools](STUDIO.md#all-15-tools) accept data only. [Client setup](STUDIO.md#connecting-an-mcp-client) |
+| Polished metal, hard surfaces and reflections | Every preset shows real surroundings in metal and glass. Choose `--quality cinema` for bounced light too. [Automatic geometry](STUDIO.md#automatic-geometry) applies to all presets. Check `geometry.budget_limited` in the receipt. Use `--geometry original` for deliberate facets. |
+| A picture the user wants brought to life. A whole scene becomes a place the camera flies through, one figure on a plain backdrop becomes a figure that walks | Run `./run.sh agent bring PICTURE`, look at the sheet in `look`, do what `do` says, then run `next`. Repeat until `ready` is true. [Picture guide](PICTURES.md) |
+| A model the user already has as a `.glb`, `.gltf`, `.fbx`, `.obj`, `.stl` or `.ply` file | Run `./run.sh agent bring FILE.glb`, look at the sheet in `look`, do what `do` says until `ready` is true. `use` holds the line for a scene. [Model guide](MODELS.md) |
+| A person who looks like a picture, solid from every side | Run `./run.sh agent sculpt NAME --start person`, then `--set '{"match": {"body": {"picture": "standing.jpg"}}}'` for the whole figure and `"face"` with a close picture for the face. Do what `do` says until `ready` is true. [Guide](SCULPTING.md#make-it-look-like-a-picture) |
+| A person, creature or thing made from scratch | Run `./run.sh agent sculpt NAME`, with `--start person` for a human or `--start traveler` for one in a jacket and boots. Change a face with [`shift`](SCULPTING.md#change-a-face-by-its-places). Look at the sheet in `look`, do what `do` says and send `change`. Repeat until it looks right, then run `move` to see it walk, wave or fly. [Sculpting guide](SCULPTING.md) |
+| Connected MCP client | Call `ashen_preview` with `{"scene":"start"}` or the user's scene. [All 17 tools](STUDIO.md#all-17-tools) accept data only. [Client setup](STUDIO.md#connecting-an-mcp-client) |
 | Music, sound effects or recordings | Add `--soundtrack auto` to a render or use `./run.sh agent score MOVIE` on a finished film. MCP uses `ashen_score` with the returned `take`. [Sound guide](SOUND.md) · [Original music](examples/ashen_theme.json) |
 | Original meshes, shaders or sample synthesis | Write a trusted Python file in a fresh folder. Review before executing, even for dry runs. [Short example](STUDIO.md#python-shots) · [Complete film](examples/observatory.py) |
+| Words on the picture | [`titles`](FILMS.md#titles) in a film, `s.title` in Python |
+| A sign, logo, poster or a screen that plays a movie | Use [`s.text` and `s.picture`](STUDIO.md#letters-and-pictures) in Python or the shapes `text` and `picture` in JSON. Any font on the Mac works by its name. Set `glow` to 1 for a screen. Start from [Titles](examples/titles.py). |
 | Fields, crowds, waves or wind | Place copies with [`s.swarm`](STUDIO.md#swarms-and-cloth) and bend them on the GPU with the [`MOVE` hook](STUDIO.md#custom-metal). Give each kind of surface a whole-number `tag` so its shader stays small. Start from [Meadow](examples/meadow.py). |
-| A room lit by bulbs or tubes, a hologram or a ghost | Add [`lamps`](STUDIO.md#lamps) to the scene and draw with `--lighting gi`. See-through and glowing surfaces use the [`MATERIAL` hook](STUDIO.md#custom-metal) in Python with `--subframes 24`. |
-| Multiple shots with music and titles | [Astra 6.3](ASTRA.md) shows the five shots, render flags and edit points. Use the local CLI for Python. Preview at 4.95 seconds to check the mechanism. |
+| A room lit by bulbs, tubes or spotlights, beams in the dust, a hologram or a ghost | Add [`lamps`](STUDIO.md#lamps) to the scene and `air` to its light. Their shadows need no flag. `--lighting gi` adds bounced light. See-through and glowing surfaces use the [`MATERIAL` hook](STUDIO.md#custom-metal) in Python with `--subframes 24`. |
+| A film of several shots, with music and titles | Run `./run.sh agent film NAME`, list the shots in its `film.json`, look at the sheet in `look`, do what `do` says, then run `next`. Repeat until `ready` is true and draw it with `--final`. It joins, scores, titles and watches the film for you and draws only what changed. Try `./run.sh agent film lightkeeper`. [Film guide](FILMS.md) |
+| To see a finished movie | Run `./run.sh agent watch MOVIE`. One picture shows all of it, and `found` lists jumps, stalls, black frames and sound off its mark. `--near SECOND` looks closer. |
+| One Python timeline with several shots | [Astra 6.3](ASTRA.md) shows the five shots, render flags and edit points. Use the local CLI for Python. Preview at 4.95 seconds to check the mechanism. |
 | Original Bridge flight | `./run.sh photo` for the arch and `./run.sh full --fps 60` for the movie. [Bridge guide](MAC.md#bridge) |
 
 Replace `SCENE` with a `.json` path, a saved revision or a name from `./run.sh agent describe`. For Python replace `FILE.py` with the trusted script path. The examples below ship in Studio Director. If a requested example is missing, [upgrade alongside the existing installation](ONBOARDING.md#2-get-the-engine). Keep the original takes and use their scene files for revisions.
@@ -44,7 +50,7 @@ Replace `SCENE` with a `.json` path, a saved revision or a name from `./run.sh a
 | [windwalk](MOVEMENT.md) | `agent describe person ground` | Check sole positions, balance, pack and coat clearance. |
 | [dialogue](PERFORMANCE.md) | `agent describe person speech` | Add `--mix @examples/dialogue.mix.json` and compare voice timing with the mouth. |
 | [keyfall, shallows](DYNAMICS.md) | `agent describe object drop` | Add `--impacts` to keyfall. Check contact times and spray. |
-| [glass](OPTICS.md) | `agent describe material transmission` | Use `--lighting reflections` for refraction. |
+| [glass](OPTICS.md) | `agent describe material transmission` | Clear in every preset. Use `--lighting reflections` for thick or nested glass. |
 | [Footsteps and speech](SOUND.md#dialogue-and-room-sound) | `agent describe render surfaces` | Run `./run.sh agent call < examples/foley.request.json` and check `plan.sound.footfall_counts`. |
 
 Prefix each discovery command with `./run.sh`. For MCP use `ashen_guide`, `ashen_schema` and the render tool's input schema.
@@ -62,7 +68,7 @@ For a sequence of actions, run `./run.sh agent validate arrival` and check `rout
 
 ## When the brief includes sound
 
-Check `sound` in the capability report. Music and effects WAVs work after setup. Movies with sound and spoken dialogue need FFmpeg. Check `sound.dialogue` for local voice support. Scoring an existing movie also needs ffprobe.
+Check `sound` in the capability report. Movies with sound, scores, clips and WAVs work after setup with nothing else to install. Check `sound.dialogue` for local voice support.
 
 - **New film** — add `--soundtrack auto` to the plan and render. For a precise hit, use `--soundtrack cinematic --cue 2:reveal` with the time in seconds. A plain JSON render is silent. For dropped objects add `--impacts`. For a talking character, pair [mouth poses](PERFORMANCE.md) with [timed dialogue](SOUND.md#dialogue-and-room-sound).
 - **Audio only** — run `./run.sh agent sound 8 --mix @examples/ashen_theme.json` or call `ashen_sound` with `seconds` and [musical parts or cues](SOUND.md#direct-a-mix).
@@ -72,7 +78,7 @@ Deliver the returned `file` and keep the mix for edits. For a Studio render, `fi
 
 ## Check and deliver
 
-1. Inspect the six-frame board before export. Preview important moments with `--at` in seconds. Edit a moving property’s track when it overrides a static value.
+1. For a film, follow `do` until `ready` is true and look at the sheet yourself. For a single shot, inspect the six-frame board before export. Preview important moments with `--at` in seconds. Edit a moving property’s track when it overrides a static value.
 2. Repeat quality flags and `--fps` on each draw. Use `--size` on preview and render, and `--codec` only on render. [4K60 example](STUDIO.md#a-4k60-shot) · [Presets](STUDIO.md#choosing-render-quality)
 3. Check exit status or MCP `isError`. Use `path` and `message` to repair errors. Pass the returned JSON revision to subsequent calls.
 4. [Verify the take](STUDIO.md#verify-a-take). Return the movie, editable source location, duration, dimensions, playback rate and audio status. Distinguish internal and output resolution. Keep takes local unless the user asks to share them.

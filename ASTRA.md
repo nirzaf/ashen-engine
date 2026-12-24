@@ -8,11 +8,10 @@ A traveler walks toward an eclipse. A brass instrument catches the same light an
 
 Complete [setup](ONBOARDING.md) once. Review the [Python file](examples/astra_tidal_engine.py) before running it. The local CLI executes Python and compiles its Metal code. The MCP interface accepts data scenes only.
 
-Run from the checkout root. Check for `ray_tracing` in the capability report and an FFmpeg executable on PATH for the soundtrack.
+Run from the checkout root. Check for `ray_tracing` in the capability report.
 
 ```sh
 ./run.sh agent capabilities
-command -v ffmpeg
 ./run.sh shot examples/astra_tidal_engine.py board --quality film --lighting reflections --subframes 4 --aperture 2 --shutter 144 --bloom .12
 ./run.sh shot examples/astra_tidal_engine.py preview --size hd --at 4.95 --quality film --lighting reflections --subframes 4 --aperture 2 --shutter 144 --bloom .12
 ```

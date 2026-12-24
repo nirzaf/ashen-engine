@@ -74,7 +74,7 @@ def main(args):
     if command == "setup":
         status = doctor()
         if not status:
-            print("Ready on Linux. Try ./run.sh photo or ./run.sh core render meridian --output takes/meridian.png")
+            print("Ready on Linux. Try ./run.sh agent preview start --quality film")
         return status
     if command == "doctor":
         return doctor()
@@ -109,6 +109,9 @@ def main(args):
             raise SystemExit("Usage: ./run.sh gallery [shot|scene TAKE [--film]]")
         prepare_gallery()
         return execute(GALLERY / ((rest[0] if rest else "gallery") + ".py"), rest[1:])
+    if not PACK.is_dir():
+        raise SystemExit("Bridge needs the full repository with its terrain and artwork: "
+                         "https://github.com/embwl0x/ashen-engine")
     from bridge import main as bridge
     return bridge(args or ["photo"])
 

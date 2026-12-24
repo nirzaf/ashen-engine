@@ -2,13 +2,13 @@
 
 [Agent quick reference](AGENTS.md) · [Shot and MCP guide](STUDIO.md) · [Windows setup](https://github.com/embwl0x/ashen-engine/blob/main/WINDOWS.md) · [Windows assistant guide](https://github.com/embwl0x/ashen-engine/blob/main/docs/windows-onboarding.md)
 
-Use the [Mac DMG](https://github.com/embwl0x/ashen-engine/releases/download/mac-studio-sculpt/Ashen-Mac-Engine.dmg) for guided setup or the [Mac engine ZIP](https://github.com/embwl0x/ashen-engine/releases/download/mac-studio-sculpt/Ashen-Mac-Engine.zip) for Studio, Core, MCP, Python shots and sound. Choose the full repository for the original Bridge demo, Windows kits or development on the latest branch.
+Use the [Mac DMG](https://github.com/embwl0x/ashen-engine/releases/download/studio-places-1.1/Ashen-Mac-Engine.dmg) for guided setup or the [Mac engine ZIP](https://github.com/embwl0x/ashen-engine/releases/download/studio-places-1.1/Ashen-Mac-Engine.zip) for Studio, Core, MCP, Python shots and sound. Choose the full repository for the original Bridge demo, Windows kits or development on the latest branch.
 
 **Returning to a working Mac?** Open the existing checkout. Run `./run.sh agent capabilities` there and continue with [the brief](AGENTS.md#turn-a-brief-into-a-film). If the user asked to verify setup, [check a preview](#3-build-locally-and-verify-metal) first.
 
 ## 1. Find the Mac and check the tools
 
-Run these checks on the Mac that will render the film. A remote Linux workspace can prepare a scene, but it cannot run the Apple GPU backend. A chat agent needs local shell access for setup. An already connected MCP client can go straight to [the tool calls](STUDIO.md#connecting-an-mcp-client).
+Run these checks on the Mac that will render the film. For a Linux machine or a remote Linux workspace, follow [the Linux guide](https://github.com/embwl0x/ashen-engine/blob/main/LINUX.md) instead. A chat agent needs local shell access for setup. An already connected MCP client can go straight to [the tool calls](STUDIO.md#connecting-an-mcp-client).
 
 ```sh
 uname -sm
@@ -26,7 +26,7 @@ Install only missing prerequisites within the user's permissions. If the shell c
 | --- | --- |
 | Apple developer tools or Git | Run `xcode-select --install` and let the user complete the [Apple installer](https://developer.apple.com/documentation/xcode/installing-the-command-line-tools). Check `xcrun --find clang++` again when it finishes. A working Xcode installation also qualifies. |
 | uv | If Homebrew is available, run `brew install uv`. Otherwise follow the standalone steps below. |
-| FFmpeg | Required for movies with audio, imported recordings or dialogue. Speech uses the installed macOS voice. Existing movies also need ffprobe. Check `sound` in `./run.sh agent capabilities`. Homebrew users can install both with `brew install ffmpeg`. Silent movies and music or effects WAVs work without it. |
+| FFmpeg | Only for adding sound to MKV, WebM or AVI movies. Everything else, sound and dialogue included, works without it. |
 
 If uv is missing and Homebrew is unavailable, use the [versioned standalone installer](https://docs.astral.sh/uv/getting-started/installation/#standalone-installer). Download it into a fresh temporary folder and inspect it before execution.
 
@@ -65,10 +65,10 @@ The disk image and installer are unsigned. If macOS blocks the installer, keep y
 
 **Upgrading from Studio 120 or earlier?** Check `./run.sh agent describe` for the installed examples. Studio Director includes `reverse`, `windwalk` and `dialogue`. If the installed release lacks a requested control, extract the current ZIP into a fresh folder alongside the earlier copy. Bring over the take’s `scene.json` or `shot.py` and any local assets. Point your MCP client at the new launcher. A saved revision ID belongs to the original installation.
 
-**New Mac film or sound project.** Download and extract the [Mac engine ZIP](https://github.com/embwl0x/ashen-engine/releases/download/mac-studio-sculpt/Ashen-Mac-Engine.zip), or run these commands in a fresh writable project folder. Stop if a command fails.
+**New Mac film or sound project.** Download and extract the [Mac engine ZIP](https://github.com/embwl0x/ashen-engine/releases/download/studio-places-1.1/Ashen-Mac-Engine.zip), or run these commands in a fresh writable project folder. Stop if a command fails.
 
 ```sh
-curl -fL https://github.com/embwl0x/ashen-engine/releases/download/mac-studio-sculpt/Ashen-Mac-Engine.zip -o Ashen-Mac-Engine.zip
+curl -fL https://github.com/embwl0x/ashen-engine/releases/download/studio-places-1.1/Ashen-Mac-Engine.zip -o Ashen-Mac-Engine.zip
 unzip -n Ashen-Mac-Engine.zip
 cd ashen-engine
 ```

@@ -1,14 +1,15 @@
 """Data-only music and cue sheets shared by Studio, MCP and the local CLI."""
+from itertools import chain
 from pathlib import Path
 import json
 import os
-import shutil
-import subprocess
 import tempfile
 from time import perf_counter
 import wave
 
 import numpy as np
+import media
+from publish import publish
 from .effects import LENGTHS, SURFACES, layer
 from .dialogue import SAY, ROOMS, duck, finish
 from .orchestra import RATE, movements, notes
@@ -37,7 +38,7 @@ OPTIONS = {
     "parts": array(PART,1,16),
     "surfaces": {**array(SURFACE,1,64),"description":"Timed changes of floor material for footstep cues, including repeats. Start with at=0."},
     "room": {**choice(*ROOMS),"description":"Reflections on generated music, speech and effects. Default dry."},
-    "dialogue": {**array(LINE,1,32),"description":"Plain text phrases. Each needs at, duration and text. Uses the installed macOS voice and FFmpeg."},
+    "dialogue": {**array(LINE,1,32),"description":"Plain text phrases. Each needs at, duration and text. Uses the installed macOS voice."},
     "duck": {**number(0,1),"description":"How much to lower generated music during dialogue. Default 0.72."},
     "music": number(0,1), "effects": number(0,1), "sound_seed": SEED,
 }
@@ -57,37 +58,7 @@ def defaults(value):
 def capabilities():
     return dict(soundtracks=STYLES, cues=list(LENGTHS), voices=PART["properties"]["voice"]["enum"], rate=RATE,
                 rooms=list(ROOMS),footstep_materials=list(SURFACES),
-                dialogue=bool(os.access(SAY,os.X_OK) and shutil.which("ffmpeg")),
-                ffmpeg=bool(shutil.which("ffmpeg")),ffprobe=bool(shutil.which("ffprobe")))
-
-
-def tool(name):
-    exe = shutil.which(name)
-    if not exe:
-        raise Problem("soundtrack", f"Install FFmpeg with {name} on PATH for this operation")
-    return exe
-
-
-def run_media(cmd):
-    p = subprocess.run(cmd, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-    if p.returncode:
-        raise Problem("soundtrack",p.stderr.decode(errors="replace")[-450:] or "Media operation failed")
-    return p.stdout
-
-
-def probe(path):
-    if not path.is_file() or path.suffix.lower() not in (".mov",".mp4",".m4v",".mkv",".webm",".avi"):
-        raise Problem("film","Choose a local MP4, MOV, M4V, MKV, WebM or AVI video")
-    raw = run_media([tool("ffprobe"),"-v","error","-protocol_whitelist","file,pipe",
-                     "-show_entries","stream=codec_type,width,height,duration,codec_name:format=duration",
-                     "-of","json",str(path)])
-    meta = json.loads(raw)
-    streams = meta.get("streams",[])
-    video = next((s for s in streams if s["codec_type"]=="video"),None)
-    if not video:
-        raise Problem("film","No video stream found")
-    duration = float(video.get("duration",meta.get("format",{}).get("duration",0)))
-    return duration, any(s["codec_type"]=="audio" for s in streams), video
+                dialogue=os.access(SAY,os.X_OK))
 
 
 def placements(spec):
@@ -125,7 +96,6 @@ def plan(args, seconds, default="auto", original=False):
     if data.get("dialogue"):
         if not os.access(SAY,os.X_OK):
             raise Problem("dialogue","Use macOS with an installed speech voice")
-        tool("ffmpeg")
     previous = -1
     for i,change in enumerate(data.get("surfaces",[])):
         if not previous<change["at"]<seconds or (i==0 and change["at"]!=0):
@@ -136,9 +106,12 @@ def plan(args, seconds, default="auto", original=False):
             if item["at"]>=seconds:
                 raise Problem(f"{group}.{i}.at",f"Choose a time before {seconds:g} seconds")
             if group=="clips":
-                path = Path(item["file"]).expanduser().resolve()
-                if not path.is_file():
-                    raise Problem(f"clips.{i}.file","Choose a local sound file")
+                try:
+                    heard = media.info(Path(item["file"]).expanduser().resolve())["sound"]
+                except Problem as exc:
+                    raise Problem(f"clips.{i}.file",str(exc)) from None
+                if not heard:
+                    raise Problem(f"clips.{i}.file","This file has no sound")
             else:
                 kind = item["kind"]
                 if "material" in item and kind!="footstep":
@@ -172,39 +145,29 @@ def plan(args, seconds, default="auto", original=False):
 
 
 def cuts(source, duration):
-    # Read only tiny grayscale frames. Bound both cue density and memory.
-    cmd = [tool("ffmpeg"),"-nostdin","-v","error","-protocol_whitelist","file,pipe",
-           "-i",str(source),"-map","0:v:0","-an","-t",str(duration),"-vf",
-           "fps=8,scale=96:54:flags=area,format=gray","-f","rawvideo","-"]
+    """Find likely cuts from eight tiny gray frames a second."""
     prev = None
     peaks = []
-    with subprocess.Popen(cmd,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL) as proc:
-        i = 0
-        while data := proc.stdout.read(96*54):
-            frame = np.frombuffer(data,dtype=np.uint8).astype(np.int16)
-            at = i/8
-            if prev is not None and len(frame)==len(prev) and .28<at<duration-.25:
-                change = np.mean(np.abs(frame-prev))
-                if change>32:
-                    if not peaks or at-peaks[-1][0]>.85:
-                        peaks.append((at,change))
-                    elif change>peaks[-1][1]:
-                        peaks[-1] = (at,change)
-            prev = frame
-            i += 1
-        if proc.wait():
-            raise Problem("soundtrack","Cannot read frames for cut detection. Try --soundtrack cinematic")
+    for i,frame in enumerate(media.frames(source,96,54,fps=8,gray=True)):
+        frame = frame.astype(np.int16)
+        at = i/8
+        if prev is not None and .28<at<duration-.25:
+            change = np.mean(np.abs(frame-prev))
+            if change>32:
+                if not peaks or at-peaks[-1][0]>.85:
+                    peaks.append((at,change))
+                elif change>peaks[-1][1]:
+                    peaks[-1] = (at,change)
+        prev = frame
     return sorted(at for at,_ in sorted(peaks,key=lambda p:-p[1])[:96])
 
 
-def arrange(spec, source=None):
+def arrange(spec, cuts=None):
     length = spec["seconds"]
     accents = []
     explicit = list(placements(spec))
     if spec["soundtrack"]=="auto" and spec.get("effects",1):
-        points = cuts(source,length) if source else []
-        if not points:
-            points = [round(length*.70,5)]
+        points = [at for at in sorted(cuts or ()) if .28<at<length-.25] or [round(length*.70,5)]
         for i,at in enumerate(points):
             if all(abs(at-e["at"])>.55 for e in explicit):
                 kind = "reveal" if i==len(points)-1 and at>.7 else ("impact","flyby")[i%2]
@@ -221,66 +184,81 @@ def arrange(spec, source=None):
         music = duck(music,dialogue,spec.get("duck",.72))
     blocks = layer(music,cues,fx,seed,total) if cues else music
     if dialogue or spec.get("room","dry")!="dry":
-        return finish(blocks,spec,tool("ffmpeg") if dialogue else None)
+        return finish(blocks,spec)
     return blocks
 
 
-def write_wave(spec, dest, source=None):
+def overlay(blocks, spec, original):
+    """Lay the movie's own sound and the clips over the score."""
+    clips = [(round(c["at"]*RATE),c) for c in spec.get("clips",[])]
+    playing = {}
+    pos = 0
+    for block in blocks:
+        end = pos+len(block)
+        if original is not None:
+            block = .23*block
+            own = original[pos:end]
+            block[:len(own)] += own
+        for i,(start,c) in enumerate(clips):
+            if pos<=start<end:
+                length = min(c.get("duration",spec["seconds"]),spec["seconds"]-c["at"])
+                file = Path(c["file"]).expanduser().resolve()
+                playing[i] = start,c.get("gain",1)*media.sound(file,RATE,start=c.get("trim",0),seconds=length)
+        for i,(start,clip) in list(playing.items()):
+            a,b = max(pos,start),min(end,start+len(clip))
+            if b>a:
+                block[a-pos:b-pos] += clip[a-start:b-start]
+            if start+len(clip)<=end:
+                del playing[i]
+        yield block
+        pos = end
+
+
+def limited(blocks, ceiling=.92, ahead=240):
+    """Turn down just ahead of any peak above the ceiling, then recover 6 dB in 50 ms."""
+    fall = np.log(2)/2400
+    over,wait,last = np.zeros(ahead),np.zeros((0,2)),0.
+    for block in chain(blocks,[None]):
+        if block is None:
+            over = np.r_[over,np.zeros(ahead)]
+        else:
+            ramp = fall*np.arange(1,len(block)+1)
+            need = np.log(np.maximum(np.max(np.abs(block),axis=1)/ceiling,1))
+            need = np.maximum(np.maximum.accumulate(need+ramp),last)-ramp
+            over,wait,last = np.r_[over,need],np.concatenate([wait,block]),need[-1]
+        n = len(over)-2*ahead
+        if n>0:
+            # Each sample averages 5 ms in which every value already covers it, so none slips past.
+            peaks = np.lib.stride_tricks.sliding_window_view(over,ahead+1).max(axis=1)
+            turn = np.convolve(peaks,np.full(ahead+1,1/(ahead+1)),"valid")
+            yield wait[:n]*np.exp(-turn)[:,None]
+            over,wait = over[n:],wait[n:]
+
+
+def mixed(spec, cuts=None, original=None):
+    """The whole mix of a plan in float32 stereo blocks. `cuts` are the seconds to accent."""
+    blocks = arrange(spec,cuts)
+    if spec.get("clips") or original is not None:
+        blocks = limited(overlay(blocks,spec,original))
+    for block in blocks:
+        yield block.astype(np.float32)
+
+
+def write_wave(blocks, dest):
     with wave.open(str(dest),"wb") as file:
         file.setparams((2,2,RATE,0,"NONE","not compressed"))
-        for block in arrange(spec,source):
+        for block in blocks:
             file.writeframesraw(np.rint(np.clip(block,-1,1)*32767).astype("<i2").tobytes())
 
 
 def produce(spec, dest, source=None):
     """Only local CLI callers can supply clips. Preserve the encoded picture."""
-    clips = spec.get("clips",[])
-    mix_original = spec["original"]=="mix"
-    with tempfile.TemporaryDirectory(dir=dest.parent) as tmp:
-        path = Path(tmp)/dest.name
-        track = Path(tmp)/("track.f32" if source or clips else "mix.wav")
-        if not source and not clips:
-            write_wave(spec,track)
-            os.link(track,dest)
-            return
-        # Preserve float precision through mixing and AAC encoding.
-        with track.open("wb") as out:
-            for block in arrange(spec,source):
-                out.write(np.clip(block,-1,1).astype("<f4").tobytes())
-        cmd = [tool("ffmpeg"),"-nostdin","-v","error","-f","f32le","-ar",str(RATE),"-ac","2"]
-        def add_input(f):
-            cmd.extend(["-protocol_whitelist","file,pipe","-i",str(f)])
-        add_input(track)
-        if source:
-            add_input(source)
-        filters = ["[0:a]volume="+("0.23" if mix_original else "1")+"[score]"]
-        tracks = ["[score]"]
-        if mix_original:
-            tracks.append("[1:a:0]")
-        for i,c in enumerate(clips,start=2 if source else 1):
-            add_input(Path(c["file"]).expanduser().resolve())
-            duration = min(c.get("duration",spec["seconds"]), spec["seconds"]-c["at"])
-            start = c.get("trim",0)
-            delay = round(c["at"]*RATE)
-            filters.append(f"[{i}:a:0]atrim=start={start}:duration={duration},asetpts=PTS-STARTPTS,"
-                           f"aresample={RATE},volume={c.get('gain',1)},adelay={delay}S:all=1[c{i}]")
-            tracks.append(f"[c{i}]")
-        if source:
-            cmd += ["-map","1:v:0","-c:v","copy"]
-        if len(tracks)>1:
-            filters.append("".join(tracks)+f"amix=inputs={len(tracks)}:duration=first:normalize=0,"
-                           "alimiter=limit=0.92:level=false:latency=true[mixed]")
-            cmd += ["-filter_complex",";".join(filters),"-map","[mixed]"]
-        else:
-            cmd += ["-map","0:a:0"]
-        if source:
-            cmd += ["-c:a","aac","-b:a","256k"]
-            if dest.suffix in (".mp4",".mov"):
-                cmd += ["-movflags","+faststart"]
-        else:
-            cmd += ["-c:a","pcm_s16le"]
-        run_media(cmd+["-ar",str(RATE),"-ac","2","-map_metadata","-1",str(path)])
-        os.link(path,dest)
+    if not source:
+        return publish(dest,lambda path: write_wave(mixed(spec),path),(".wav",))
+    seconds = spec["seconds"]
+    points = cuts(source,seconds) if spec["soundtrack"]=="auto" and spec.get("effects",1) else None
+    original = media.sound(source,RATE,seconds=seconds) if spec["original"]=="mix" else None
+    media.join([source],dest,sound=mixed(spec,points,original))
 
 
 def from_take(takes, take):
@@ -312,8 +290,13 @@ def create(takes, action, args, *, film=None):
     report = dict(action=action)
     if action=="score":
         source = Path(film).expanduser().resolve() if film else from_take(takes,args["take"])
-        duration, original, video = probe(source)
         suffix = source.suffix.lower()
+        if suffix not in (".mov",".mp4",".m4v",".mkv",".webm",".avi"):
+            raise Problem("film","Choose a local MP4, MOV, M4V, MKV, WebM or AVI video")
+        video = media.info(source)
+        if not video["width"]:
+            raise Problem("film","No picture found in this file")
+        duration, original = video["seconds"],video["sound"]
         suffix = ".mkv" if suffix in (".mkv",".webm",".avi") else ".mov" if suffix==".mov" else ".mp4"
         report.update(source_film=str(source),video=video,video_copy=True)
         default = "auto"
@@ -326,8 +309,6 @@ def create(takes, action, args, *, film=None):
     report.update(seconds=duration,sound=spec,audio=AUDIO if source else "PCM16 stereo 48 kHz")
     if args.get("dry_run"):
         return dict(report,dry_run=True)
-    if source or args.get("clips"):
-        tool("ffmpeg")
     directory = Path(tempfile.mkdtemp(prefix=action+"-",dir=takes))
     dest = directory/(("scored" if source else "sound")+suffix)
     produce(spec,dest,source)
