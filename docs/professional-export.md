@@ -45,6 +45,8 @@ For HDR the renderer bypasses SDR highlight compression. The writer transforms l
 
 Enable `--resume` on the first attempt and repeat the same command after an interruption. It is a local JSON scene option. Each new take gets its own movie. Valid frames in `.build/checkpoints/` are reused and encoded in order from the start. The key includes the scene, resolved plan, shader digest, size, count, playback rate and codec. Keep external assets and engine code unchanged between attempts. The key does not cover every external dependency.
 
+Each saved NPY array has a 32-byte checksum after its pixels. The checksum covers the render key, frame number, pixel type and pixel data. A damaged frame, a frame copied from another timestamp or render, or an older checkpoint without a checksum is redrawn. Finish existing resumable jobs with their original engine build to reuse older checkpoints. Checking the pixels adds one pass over each saved frame in memory.
+
 Each RGB16 or FP16 frame costs roughly 6 bytes per pixel before filesystem overhead. One second at 3840 × 2160 and 60 fps uses about 2.78 GiB for checkpoint pixels. FP32 frames use twice as much. The receipt reports `resumed_frames`. A successful encode clears the matching numbered checkpoints. Incomplete files are redrawn. The normal writer skips this disk cache.
 
 ## Reproduce the codec measurements
