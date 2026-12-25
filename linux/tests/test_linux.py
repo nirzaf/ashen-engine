@@ -79,6 +79,44 @@ class CoreRenderer(unittest.TestCase):
         self.assertLess(np.abs(single.astype(float) - multi).mean(), 12)
 
 
+class ShadowBatches(unittest.TestCase):
+    def test_only_culled_casters_can_fill_gaps(self):
+        from ashen_core.renderer import _runs
+        sizes = np.array([3, 3, 3, 9, 3, 6, 3])
+        starts = sizes.cumsum() - sizes
+        visible = np.array([True, False, True, False, True, False, True])
+        eligible = np.ones(7, bool)
+        eligible[1] = False
+        # The smallest gap is forbidden. Merge across the next smallest.
+        self.assertEqual(_runs(visible, starts, sizes, 3, eligible), [(0, 3), (6, 3), (18, 12)])
+        self.assertEqual(_runs(visible, starts, sizes, 1, eligible), [(0, 3), (6, 24)])
+        self.assertEqual(_runs(visible, starts, sizes, 1, visible), _runs(visible, starts, sizes))
+
+    def test_shadow_flags_survive_draw_order(self):
+        from ashen_core import Renderer
+        from studio.direct import Stage
+
+        def draw(order, lamp):
+            s = Stage(0, 1)
+            s.camera((0, -8, 5), (0, 0, .25), 38)
+            s.light(direction=(.55, .35, 1), power=0 if lamp else 3, ambient=.12, fog=0, softness=0)
+            if lamp:
+                s.lamp((2, 1, 5), "#ffffff", power=30, radius=.02)
+            s.add("box", "#ececec", (0, 0, -.1), (12, 10, .1))
+            for j in order:
+                pos = ((j % 15 - 7)*.5, (j // 15 - 3.5)*.65, 0)
+                s.add("box", "#245387" if j % 2 else "#ec8032", pos, (.105, .105, .46), shadow=j % 2 == 0)
+            return renderer.render(s.scene, s.view).astype(float)
+
+        # Alternating casters and non-casters gives 60 ranges, above the batching target of 48.
+        with Renderer(160, 90, 512, 1, subframes=2) as renderer:
+            for lamp in (False, True):
+                with self.subTest(lamp=lamp):
+                    grouped = draw(sorted(range(120), key=lambda j: j % 2), lamp)
+                    interleaved = draw(range(120), lamp)
+                    self.assertLess(np.abs(grouped - interleaved).max(), 3)
+
+
 class Shots(unittest.TestCase):
     def test_observatory_hooks_compile_and_draw(self):
         from ashen_core import Renderer
