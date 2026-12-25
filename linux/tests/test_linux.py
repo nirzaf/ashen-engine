@@ -814,6 +814,44 @@ class ShadowBatches(unittest.TestCase):
                     self.assertGreater((floor - blocked)[40:50, 80:105].mean(), 15)
 
 
+class ShadowBatches(unittest.TestCase):
+    def test_only_culled_casters_can_fill_gaps(self):
+        from ashen_core.renderer import _runs
+        sizes = np.array([3, 3, 3, 9, 3, 6, 3])
+        starts = sizes.cumsum() - sizes
+        visible = np.array([True, False, True, False, True, False, True])
+        eligible = np.ones(7, bool)
+        eligible[1] = False
+        # The smallest gap is forbidden. Merge across the next smallest.
+        self.assertEqual(_runs(visible, starts, sizes, 3, eligible), [(0, 3), (6, 3), (18, 12)])
+        self.assertEqual(_runs(visible, starts, sizes, 1, eligible), [(0, 3), (6, 24)])
+        self.assertEqual(_runs(visible, starts, sizes, 1, visible), _runs(visible, starts, sizes))
+
+    def test_shadow_flags_survive_draw_order(self):
+        from ashen_core import Renderer
+        from studio.direct import Stage
+
+        def draw(order, lamp):
+            s = Stage(0, 1)
+            s.camera((0, -8, 5), (0, 0, .25), 38)
+            s.light(direction=(.55, .35, 1), power=0 if lamp else 3, ambient=.12, fog=0, softness=0)
+            if lamp:
+                s.lamp((2, 1, 5), "#ffffff", power=30, radius=.02)
+            s.add("box", "#ececec", (0, 0, -.1), (12, 10, .1))
+            for j in order:
+                pos = ((j % 15 - 7)*.5, (j // 15 - 3.5)*.65, 0)
+                s.add("box", "#245387" if j % 2 else "#ec8032", pos, (.105, .105, .46), shadow=j % 2 == 0)
+            return renderer.render(s.scene, s.view).astype(float)
+
+        # Alternating casters and non-casters gives 60 ranges, above the batching target of 48.
+        with Renderer(160, 90, 512, 1, subframes=2) as renderer:
+            for lamp in (False, True):
+                with self.subTest(lamp=lamp):
+                    grouped = draw(sorted(range(120), key=lambda j: j % 2), lamp)
+                    interleaved = draw(range(120), lamp)
+                    self.assertLess(np.abs(grouped - interleaved).max(), 3)
+
+
 class Shots(unittest.TestCase):
     def test_observatory_hooks_compile_and_draw(self):
         from ashen_core import Renderer
@@ -2686,6 +2724,82 @@ class Cinematic(unittest.TestCase):
             r.render(*shot.frame(.5))
             self.assertEqual(r.device["focus_samples_m"],[])
             self.assertEqual(r.device["aperture_mm"],0)
+
+    @staticmethod
+    def _mask(mesh, uv):
+        from studio.paint import Paint
+        mesh.corners = None
+        mesh.wrap = np.empty((len(uv), 3), 'f4')
+        mesh.wrap[:, :2] = uv
+        mesh.wrap.view('u1')[:, 8:] = 255
+        image = np.full((5, 17, 4), 255, 'u1')
+        image[:, :8, 3] = 0
+        mesh.paint = Paint([image, None, None, None],
+                           [1,1,1,1, .5,0,0,1, 0,0,0,1, 0,0,0,0])
+
+    def test_ray_cutout_shadow(self):
+        from ashen_core import Renderer
+        from studio.direct import Stage
+        s = Stage(0, 1)
+        s.light(direction=(0,1.5,1), power=4, ambient=.04, fog=0)
+        s.camera((0,-5,4), (0,0,0), 44)
+        s.add("box", "#ffffff", (0,0,-.1), (10,10,.1))
+        mesh = s.mesh([(-1,0,1),(1,0,1),(1,2,1),(-1,2,1)], [(0,1,2),(0,2,3)]).mesh
+        # Negative U must repeat, even across the BVH's Morton sort.
+        self._mask(mesh, mesh.positions[:, :2]/2 + (-.5, 0))
+        with Renderer(160,90,256,1,lighting="ray",subframes=2,gi_samples=1) as r:
+            frame = r.render(s.scene, s.view)
+            self.assertGreater(frame[48:56,68:74].mean(), 190)
+            self.assertLess(frame[48:56,86:92].mean(), 90)
+            # A model's own cutoff counts, and other UV sets change nothing.
+            mesh.map_uv = np.zeros((len(mesh.wrap), 4, 2), 'f4')
+            mesh.paint.pictures[0][:, 8:, 3] = 100
+            for cutoff, solid in ((.3, True), (.45, False)):
+                mesh.paint.cutoff = cutoff
+                level = r.render(s.scene, s.view)[48:56,86:92].mean()
+                (self.assertLess if solid else self.assertGreater)(level, 90 if solid else 190)
+            del mesh.map_uv
+            mesh.paint.cutoff = -1
+            mesh.paint.pictures[0][:, 8:, 3] = 255
+            mesh.wrap.view('u1')[:, 11] = 0
+            self.assertGreater(r.render(s.scene, s.view)[48:56,86:92].mean(), 190)
+
+    def test_ray_cutout_storage(self):
+        from types import SimpleNamespace
+        from ashen_core.bvh import pack
+        # Two instances share a single image whose tail crosses 2**16 texels.
+        mesh = SimpleNamespace()
+        self._mask(mesh, np.zeros((6, 2)))
+        image = np.full((513, 513, 4), 255, 'u1')
+        mesh.paint.pictures[0] = image
+        g = SimpleNamespace(vertices=np.zeros((6, 16), 'f4'), sizes=np.array([3, 3]),
+                            paint=np.array([0, 1]), paints=[mesh.paint]*2, extra=mesh.wrap)
+        tree, nodes = pack(g, 2048)
+        first = 2*nodes + 16 + (513*513 + 3)//4
+        self.assertEqual(tree.shape[0], (first + 6 + 2047)//2048)
+        data = tree.reshape(-1, 4)
+        for i in range(2):
+            at = 2*nodes + 8*i
+            self.assertEqual(int(data[at, 3]) + 65536*int(data[at+1, 3]), first + 3*i)
+        with self.assertRaisesRegex(ValueError, "BVH"):
+            pack(g, 2048, budget=tree.nbytes-1)
+
+    def test_ray_cutout_reflection(self):
+        from ashen_core import Renderer
+        from studio.direct import Stage
+        s = Stage(0, 1)
+        s.light(power=0, ambient=0, fog=0, horizon=(0,0,0), zenith=(0,0,0))
+        s.camera((0,-3,1), (0,0,1), 40)
+        s.add("box", "#ffffff", (0,1,0), (4,.1,3), metallic=1, roughness=.04)
+        # Two emitters behind the eye. The near red one has a hole on the left.
+        s.add("box", "#0012ff", (0,-6,-3), (12,.1,10), emission=2)
+        mesh = s.mesh([(-6,-5,-4),(6,-5,-4),(6,-5,6),(-6,-5,6)],
+                      [(0,2,1),(0,3,2)], "#ff1200", emission=2).mesh
+        self._mask(mesh, mesh.positions[:, [0,2]]/(12,10) + (.5,.4))
+        with Renderer(96,64,128,1,lighting="ray",subframes=2,gi_samples=1) as r:
+            frame = r.render(s.scene, s.view).astype(int)
+            self.assertGreater(frame[32,30,2] - frame[32,30,0], 100)
+            self.assertGreater(frame[32,66,0] - frame[32,66,2], 100)
 
     def test_offscreen_emission_and_static_bvh(self):
         from ashen_core import Renderer

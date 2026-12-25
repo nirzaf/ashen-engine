@@ -14,8 +14,63 @@ def _spread(x):
     return (x | x << 2) & 0x09249249
 
 
-def pack(vertices, max_side, budget=None):
+def _cutouts(geometry, mask, start):
+    """Plan the optional tail before checking the texture and memory limits."""
+    if geometry.extra is None:
+        return None, {}, start
+    # A final empty entry handles the -1 index of unpainted parts.
+    materials = np.zeros((len(geometry.paints) + 1, 5), 'f4')
+    images = {}
+    for k in np.unique(geometry.paint):
+        if k < 0 or geometry.paints[k].veil != 1:
+            continue
+        paint = geometry.paints[k]
+        image = paint.pictures[0]
+        cutoff = getattr(paint, "cutoff", -1)
+        if image is None or cutoff == 0:
+            continue
+        # The shader compares with one half. A model's own cutoff scales alpha.
+        scale = .5 / cutoff if cutoff > 0 else 1
+        h, w = image.shape[:2]
+        if id(image) not in images:
+            images[id(image)] = (start, image)
+            start += (w*h + 3) // 4
+        address = images[id(image)][0]
+        materials[k] = (w, h, address % 65536, address // 65536, paint.numbers[3] * scale)
+    if not images:
+        return None, {}, start
+    owners = np.repeat(geometry.paint, geometry.sizes // 3)
+    selected = np.where(mask & (materials[owners, 0] > 0), owners, -1)
+    return (selected, materials, start), images, start + 3 * int(np.count_nonzero(selected >= 0))
+
+
+def _write_cutouts(data, tri, order, extra, plan, images):
+    # Four linear alpha values per texel. Each image is shared by all instances.
+    for start, image in images.values():
+        alpha = image[:, :, 3]
+        dest = data[start:].reshape(-1)[:alpha.size].reshape(alpha.shape)
+        np.multiply(alpha, 1/255, out=dest)
+    selected, materials, first = plan
+    owners = selected[order]
+    slots = np.flatnonzero(owners >= 0)
+    info = materials[owners[slots]]
+    # Six unused w components hold corner address, dimensions and image address.
+    # Split addresses so large textures retain exact integer offsets in float32.
+    addresses = first + 3 * np.arange(len(slots))
+    tri[slots, 0, 3] = addresses % 65536
+    tri[slots, 1, 3] = addresses // 65536
+    tri[slots, 2:6, 3] = info[:, :4]
+    corners = data[first:first+3*len(slots)].reshape(-1, 3, 4)
+    # Models with several UV sets carry them after these three columns.
+    wrap = np.ascontiguousarray(extra.reshape(-1, 3, extra.shape[-1])[order[slots], :, :3])
+    corners[:, :, :2] = wrap[:, :, :2]
+    # The third float is actually four normalized ink bytes in the raster VAO.
+    corners[:, :, 2] = wrap.view('u1')[:, :, 11] * (info[:, 4:5] / 255)
+
+
+def pack(geometry, max_side, budget=None):
     """Return RGBA32F rows and the node count. Positions are in world space."""
+    vertices = geometry.vertices
     triangles = vertices.reshape(-1, 3, vertices.shape[-1])
     # Stochastically covered smoke is a volume, not a solid blocker.
     mask = triangles[:, 0, 11] <= 1.5
@@ -25,6 +80,7 @@ def pack(vertices, max_side, budget=None):
     base = 1 << height
     nodes = 2 * base - 1
     texels = 2 * nodes + 8 * count
+    plan, images, texels = _cutouts(geometry, mask, texels)
     width = min(max_side, max(2048, (texels + max_side - 1) // max_side), texels)
     rows = (texels + width - 1) // width
     if rows > max_side or (budget is not None and width * rows * 16 > budget):
@@ -43,6 +99,8 @@ def pack(vertices, max_side, budget=None):
     tri[:, 6, :3] = triangles[:, :, 6:9].mean(axis=1)[order]
     tri[:, 6, 3] = triangles[order, 0, 13]  # emission
     tri[:, 7] = triangles[order, 0][:, [9, 10, 15, 11]]  # roughness, metal, optics, kind
+    if plan is not None:
+        _write_cutouts(data, tri, order, geometry.extra, plan, images)
     low = np.full((base, 3), np.inf, 'f4')
     high = -low.copy()
     starts = np.arange(0, count, 4)
