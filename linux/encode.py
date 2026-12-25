@@ -411,13 +411,30 @@ def _checkpoint(path, draw, frames, fps, width, height, codec, plan):
         return (frame.shape == (height, width, 3) and frame.dtype in allowed and
                 (codec != "hdr" or np.isfinite(frame).all()))
 
+    digest_size = sha256().digest_size
+
+    def checksum(i, frame):
+        # The cache key binds these pixels to the scene, shader and render plan.
+        digest = sha256(f"{cache.name}/{i}/{frame.dtype.str}".encode())
+        digest.update(memoryview(frame).cast("B"))
+        return digest.digest()
+
+    def verified(saved, i, frame):
+        if not valid(frame) or not frame.flags.c_contiguous:
+            return False
+        # open_memmap maps only the NPY array. Check the trailer separately.
+        with saved.open("rb") as file:
+            file.seek(frame.offset + frame.nbytes)
+            expected = file.read(digest_size + 1)
+        return len(expected) == digest_size and expected == checksum(i, frame)
+
     def sequence():
         for i in range(frames):
             saved = cache / f"{i:08d}.npy"
             if _plain(saved):
                 try:
                     rgb = np.lib.format.open_memmap(saved, mode="r")
-                    if valid(rgb):
+                    if verified(saved, i, rgb):
                         report["resumed_frames"] += 1
                         yield rgb
                         continue
@@ -427,7 +444,10 @@ def _checkpoint(path, draw, frames, fps, width, height, codec, plan):
             if not valid(rgb):
                 raise ValueError("Invalid checkpoint frame type, dimensions or non-finite HDR pixels")
             with tempfile.NamedTemporaryFile(dir=cache, prefix=".partial-", delete_on_close=False) as temporary:
+                # Publish the pixels and checksum together under one atomic rename.
+                rgb = np.ascontiguousarray(rgb)
                 np.save(temporary, rgb, allow_pickle=False)
+                temporary.write(checksum(i, rgb))
                 # A power loss must not leave an apparently complete file with
                 # an empty payload. Persist pixels before publishing the name.
                 temporary.flush()
