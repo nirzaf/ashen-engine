@@ -80,6 +80,30 @@ class Held:
         return Solid(*arrays, self.paint)
 
 
+def opened(file):
+    """The picture in a file, the right way up and with 8 bits to a colour."""
+    with Image.open(file) as im:
+        return narrow(ImageOps.exif_transpose(im))
+
+
+def narrow(im):
+    """Pillow cuts 16 bits of grey off at 255, which is white. Here they keep their shades."""
+    return Image.fromarray((np.asarray(im).astype("f4")/257+.5).clip(0, 255).astype("u1")) if im.mode.startswith("I") else im
+
+
+def kept(homes, name, im):
+    """The name under which some homes hold a picture that was brought in. Another picture that took the name keeps it, and this one gets the next."""
+    base, n = name, 1
+    while here := next((h/name for h in homes if any((h/name/f).is_file() for f in ("reading.json", "picture.png"))), None):
+        if (here/"picture.png").is_file():
+            with Image.open(here/"picture.png") as old:
+                if old.size == im.size and old.convert(im.mode).tobytes() == im.tobytes():
+                    break
+        n += 1
+        name = f"{base[:36]}-{n}"
+    return name
+
+
 def dots(source):
     """A file, a Pillow image or an array as rows of 8-bit RGBA."""
     if isinstance(source, np.ndarray):
@@ -89,10 +113,7 @@ def dots(source):
         if max(a.shape) <= MOST:
             return a
         source = Image.fromarray(a)
-    im = source
-    if im.mode.startswith("I"):                       # 16 bits of grey
-        im = Image.fromarray((np.asarray(im).astype("f4")/257+.5).clip(0, 255).astype("u1"))
-    im = im.convert("RGBA")
+    im = narrow(source).convert("RGBA")
     if max(im.size) > MOST:
         im.thumbnail((MOST, MOST), Image.LANCZOS)
     return np.asarray(im)
@@ -108,8 +129,7 @@ def held(source, roughness, metallic):
         key = str(path.resolve()), state.st_mtime_ns, state.st_size, roughness, metallic
         if key not in _files:
             try:
-                with Image.open(path) as im:
-                    rgba = dots(ImageOps.exif_transpose(im))
+                rgba = dots(opened(path))
             except Exception:
                 raise ValueError(f"{path.name} is not a picture Ashen can read. Use PNG or JPEG") from None
             _files[key] = Held(rgba, roughness, metallic)
@@ -137,19 +157,32 @@ class Reel:
 
     def __init__(self, path):
         import media
-        self.about, self.kept, self.want = media.info(path), OrderedDict(), 0
+        with open(path, "rb"): pass             # a film notes what Python opens, to draw a shot again when it changes
+        self.kept, self.want = OrderedDict(), 0
+        # FFmpeg already indexes each timestamp. Reuse that index for both
+        # the cache and the decoder when a movie changes frame rate.
+        options = {}
+        if hasattr(media, "frame_index"):
+            options["index"] = media.frame_index(path)
+            self.about, self.times = options["index"]
+        else:
+            self.about, self.times = media.info(path), None
         w, h = self.about["width"], self.about["height"]
         small = min(1, 1920/max(w, h))
-        self.frames = media.frames(path, round(w*small), round(h*small), at=self.asked())
+        self.frames = media.frames(path, round(w*small), round(h*small), at=self.asked(), **options)
 
     def asked(self):
         while True:
-            yield (self.want+.5)/self.about["fps"]
+            yield self.want
 
     def at(self, t):
-        k = int(t % self.about["seconds"]*self.about["fps"]+1e-6)
+        t %= self.about["seconds"]
+        if self.times is None:
+            k = int(t*self.about["fps"]+1e-6)
+        else:
+            k = max(0, int(np.searchsorted(self.times, t+1e-4, "right"))-1)
         if k not in self.kept:
-            self.want = k
+            self.want = (k+.5)/self.about["fps"] if self.times is None else self.times[k]
             image = next(self.frames)
             image.flags.writeable = False
             self.kept[k] = image
@@ -158,19 +191,22 @@ class Reel:
         return self.kept[k]
 
 
-_reels = {}
+_reels, MOVIES = OrderedDict(), (".mp4", ".mov", ".m4v")
 
 
 def playing(source, t):
     """The picture a movie shows at a second. Any other picture stays what it is."""
-    if not isinstance(source, (str, Path)) or Path(source).suffix.lower() not in (".mp4", ".mov", ".m4v"):
+    if not isinstance(source, (str, Path)) or Path(source).suffix.lower() not in MOVIES:
         return source
     path = Path(source).expanduser()
     if not path.is_file():
         raise ValueError(f"No movie at {source}")
     key = str(path.resolve()), path.stat().st_mtime_ns
     if key not in _reels:
+        for old in [k for k in _reels if k[0] == key[0]]+list(_reels)[:-15]:        # the same movie before it changed, and the longest unused
+            if old in _reels: _reels.pop(old).frames.close()
         _reels[key] = Reel(path)
+    _reels.move_to_end(key)
     return _reels[key].at(max(0, t))
 
 

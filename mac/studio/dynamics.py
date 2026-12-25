@@ -25,11 +25,11 @@ def FIELDS(array, number, record, ID):
 def check(data):
     from .schema import Problem
     objects = data["objects"]
-    tracks = data.get("tracks",{})
+    tracks, laid, paths = data.get("tracks",{}), data.get("layout",{}), data.get("paths",{})
     def moves(name):
         return any(f"objects.{name}.{field}" in tracks for field in ("position","rotation","scale"))
     for name,item in objects.items():
-        path = "$.objects."+name
+        path = paths.get(name,"$.objects."+name)
         shape = item["shape"]
         if "drop" in item:
             spec = item["drop"]
@@ -37,7 +37,7 @@ def check(data):
             contact = objects.get(support,{})
             if shape not in ("box","cylinder","sphere","ring","key","mug","carrier","bottle") or moves(name):
                 raise Problem(path+".drop","Use a rigid primitive without transform tracks")
-            if contact.get("shape")!="box" or "drop" in contact or moves(support) or any(contact.get("rotation",[])):
+            if support in laid or contact.get("shape")!="box" or "drop" in contact or moves(support) or any(contact.get("rotation",[])):
                 raise Problem(path+".drop.support","Choose a stationary box with no rotation or drop")
             if spec.get("at",0)>=data["duration"]:
                 raise Problem(path+".drop.at","Release before the end of the shot")
@@ -46,7 +46,7 @@ def check(data):
                 raise Problem(path+".splashes","Use splashes on pool or spray")
             actor = item["splashes"]
             if isinstance(actor,str):
-                figure = objects.get(actor,{})
+                figure = objects.get(actor,{}) if actor not in laid else {}
                 if (figure.get("shape")!="person" or not figure.get("person",{}).get("route")
                         or moves(actor) or any(figure.get("rotation",[0,0,0])[:2])):
                     raise Problem(path+".splashes","Use a route character without extra transform tracks or tilt, or supply timed events")
@@ -65,7 +65,7 @@ class Flight:
 
 class Drop:
     """Rigid translation against the top of a stationary box, with fixed orientation."""
-    def __init__(self, item, mesh, support, path="drop"):
+    def __init__(self, item, mesh, support, path="drop", until=float("inf")):
         from .schema import Problem
         from .sculpt import rotate
         spec = item["drop"]
@@ -98,9 +98,9 @@ class Drop:
             dt = (v[2]+speed)/G
             p += v*dt
             p[2] = floor
-            if landing is None:
-                landing = p[:2].copy()
             t += dt
+            if landing is None:
+                landing = t
             rebound = speed*restitution
             if rebound<.055:
                 rebound = 0.
@@ -115,9 +115,10 @@ class Drop:
         self.slide = Flight(float(t),p.copy(),v.copy())
         self.settle = float(t+np.linalg.norm(v[:2])/self.decel)
         self.starts = [arc.start for arc in self.flights]
-        # Tangential travel is monotonic on a horizontal support.
-        for xy in (landing,self.state(self.settle)[0][:2]):
-            if np.any(xy<low-1e-6) or np.any(xy>high+1e-6):
+        # Tangential travel is monotonic on a horizontal support. What it does after the shot is nobody's concern.
+        for at in (landing,min(self.settle,until)):
+            xy = self.state(at)[0][:2]
+            if landing<=until and (np.any(xy<low-1e-6) or np.any(xy>high+1e-6)):
                 raise Problem(path+".support","Move the landing and slide fully over the box or widen it")
 
     def state(self,t):
@@ -141,12 +142,19 @@ class Drop:
                     mass_kg=self.mass,rest_s=round(self.settle,7),impacts=self.hits)
 
 
+class Drops(dict):
+    """The falling things of a scene by name, and the scene they fall in."""
+    def __init__(self,data):
+        super().__init__()
+        self.data = data
+
+
 def prepare(data,meshes):
     objects = data["objects"]
-    result = {}
+    result = Drops(data)
     for name,item in objects.items():
         if "drop" in item:
-            result[name] = Drop(item,meshes[name],objects[item["drop"]["support"]],"$.objects."+name+".drop")
+            result[name] = Drop(item,meshes[name],objects[item["drop"]["support"]],"$.objects."+name+".drop",data["duration"])
         if isinstance(item.get("splashes"),str):
             # Emitter coordinates differ even when two objects share a source.
             from .environment import Weather, landings
@@ -162,17 +170,18 @@ def apply_drops(drops,p,time):
 
 def impact_cues(drops,seconds):
     from .schema import Problem
-    cues = []
-    for drop in drops.values():
+    from .sound import heard
+    contacts = []
+    for name,drop in drops.items():
         for hit in drop.hits:
             if hit["at"]>=seconds:
                 break
             gain = min(1.8,sqrt(hit["impulse_ns"]))
-            cues.append(dict(kind="tick",at=hit["at"],gain=gain,pitch=-5,duration=.14))
-            cues.append(dict(kind="impact",at=hit["at"],gain=gain*.4,pitch=10,duration=.22))
-    if not cues:
+            contacts.append((hit["at"],name,np.zeros(3),[dict(kind="tick",gain=gain,pitch=-5,duration=.14),
+                                                         dict(kind="impact",gain=gain*.4,pitch=10,duration=.22)]))
+    if not contacts:
         raise Problem("impacts","Include a dropped prop that lands before the cut")
-    return cues
+    return heard(drops.data,drops,seconds,contacts)
 
 
 def key_mesh():
@@ -208,17 +217,24 @@ def animate(mesh,item,time,wind):
     return mesh.at(time,wind,item.get("scale",1.))
 
 
-def wet_shoes(instance,p):
-    """Darken leather and fabric touched by shallow water in this pose."""
+def wet_shoes(instance,p,frames,own):
+    """Darken leather and fabric touched by shallow water in this pose. `frames` says where the copies of a thing are."""
     from .sculpt import LEATHER,FABRIC
     mesh = instance.mesh
-    for pool in p["objects"].values():
-        if pool["shape"]!="pool":
-            continue
-        center = np.asarray(pool.get("position",[0,0,0]))
-        scale = np.asarray(pool.get("scale",[1,1,1]))
-        point = mesh.positions @ instance.transform.T + instance.position-center
-        footprint = np.all(np.abs(point[:,:2])<1.5*scale[:2],axis=1)
-        fabric = (mesh.surface[:,5]==LEATHER)|(mesh.surface[:,5]==FABRIC)
-        damp = np.clip((.046-point[:,2])/.043,0.,1.)*footprint*fabric
-        mesh.surface[:,:3] *= (1-.48*damp[:,None])
+    pools = [(R@np.asarray(pool.get("position",[0,0,0]))+T,np.linalg.norm(R[:2,:2],axis=0)*np.asarray(pool.get("scale",[1,1,1]))[:2])
+             for k,pool in p["objects"].items() if pool["shape"]=="pool" for R,T in zip(*frames(k))]
+    if not pools:
+        return
+    local = mesh.positions @ instance.transform.T + instance.position
+    fabric = (mesh.surface[:,5]==LEATHER)|(mesh.surface[:,5]==FABRIC)
+    shades = []
+    for R,T in zip(*frames(own)):
+        shade = np.ones(len(local))
+        for center,size in pools:
+            point = local@R.T+T-center
+            footprint = np.all(np.abs(point[:,:2])<1.5*size,axis=1)
+            damp = np.clip((.046-point[:,2])/.043,0.,1.)*footprint*fabric
+            shade = shade*(1-.48*damp)
+        shades.append(shade)
+    # Copies share one pair of shoes, only as wet as those of the driest.
+    mesh.surface[:,:3] *= np.max(shades,axis=0)[:,None]

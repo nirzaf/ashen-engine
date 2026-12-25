@@ -25,7 +25,7 @@ For [MCP](STUDIO.md#connecting-an-mcp-client), call `ashen_preview` with
 {"scene":"person","at":1,"size":"hd","patch":{"objects":{"hero":{"person":{"smile":0.7}}}}}
 ```
 
-Use `ashen_read` to recover the editable scene, `ashen_schema` for the fields and `ashen_inspect` for pose data. The same 17 tools handle characters and ordinary scenes.
+Use `ashen_read` to recover the editable scene, `ashen_schema` for the fields and `ashen_inspect` for pose data. The same 18 tools handle characters and ordinary scenes.
 
 ### Frame a portrait
 
@@ -33,7 +33,7 @@ Use `ashen_read` to recover the editable scene, `ashen_schema` for the fields an
 ./run.sh agent frame person --subject hero.head --at 1.15 --fill .82
 ```
 
-Pass the returned ID to `./run.sh agent preview ID --at 1.15 --size hd`. Use `hero.chest` for a medium shot or `hero` for the entire body. Substitute the actual object name for `hero`. MCP `ashen_frame` takes the same subject. Framing aims a static camera at the selected moment and replaces camera tracks in the new revision. For a moving shot, follow the joints or animate the camera separately.
+Pass the returned ID to `./run.sh agent preview ID --at 1.15 --size hd`. Use `hero.chest` for a medium shot or `hero` for the entire body. The parts are `head`, `eyes`, `chest`, `pelvis`, `left_hand`, `right_hand`, `left_foot` and `right_foot`, the same for a person, a sculpture, a figure from a picture and a model with bones. If somebody has no such part, the answer lists what there is, such as `dragon.tail`. The same names work for `focus` and for a camera that goes [`around` or follows](STUDIO.md#ways-to-move) somebody. Substitute the actual object name for `hero`. MCP `ashen_frame` takes the same subject. Framing aims a static camera at the selected moment and replaces camera tracks in the new revision. For a moving shot, follow the joints or animate the camera separately.
 
 ## Direct a performance
 
@@ -68,7 +68,7 @@ The figure starts at ground height and faces −Y. A 90° heading turns it towar
 | `coat`, `locks` | Lengths from 0 to 1. Both respond to turns and `light.wind`. |
 | `speech`, `mouth`, `smirk` | [Timed speech poses, manual mouth control and asymmetric expression](PERFORMANCE.md). |
 | `incline` | Uniform slope from −18° to 18° for continuous motion or idle. Positive means uphill along local −Y. |
-| `in_place` | Default false. The figure advances automatically. Use true for a treadmill or to animate the root yourself. |
+| `in_place` | Default false. The figure advances automatically. Use true for a treadmill or to animate the root yourself. The steps go straight ahead, so the feet slide when you move the root along a curve. Use `route` for a walk with turns. |
 | `height`, `build`, `shoulders`, `hips` | Nominal height 1.35–2.25 m, default 1.75. Build 0.72–1.48, shoulder and hip widths 0.75–1.32. Each multiplier defaults to 1. |
 | `waist`, `muscle` | Waist 0.8–1.25, default 1. Muscle volume 0–1, default 0.35, shapes the chest, sleeves, thighs and calves. |
 | `leg_length`, `stride` | Leg length 0.94–1.06 trades torso length for leg length. Stride 0.65–1.15 changes travel per cycle. Both default to 1. Keep proportions fixed across a shot. |
@@ -77,7 +77,7 @@ The figure starts at ground height and faces −Y. A 90° heading turns it towar
 | `look`, `nod` | Head turn −85° to 85° and pitch −40° to 40°. Positive values turn toward the character's left and tilt up. |
 | `gaze`, `blink` | Pair of horizontal and vertical iris offsets from −0.65 to 0.65. Positive moves toward local +X and up. Blink 0 opens, 1 closes. Omit either control to keep its automatic motion. |
 | `smile`, `brow` | −1 to 1. Raise mouth corners or brows with positive values. `brow_left` and `brow_right` move one brow alone and add to `brow`. |
-| `twist` | Turn the shoulders −60° to 60° over planted feet. The hips follow by a third. Turning the whole object instead slides the feet. |
+| `twist` | Turn the shoulders −60° to 60° over planted feet. The hips follow by a third and the arms swing with the shoulders. `left_wrist` and `right_wrist` offsets do not turn. Turning the whole object instead slides the feet. |
 | `tailored` | Sloped shoulders, a low collar and a shaped neck. |
 | `left_wrist`, `right_wrist` | XYZ offsets from the respective shoulder in local metres at nominal height. Each axis accepts −1 to 1. Reach clamps to 0.075–0.569 m before overall height scaling. Omit for the normal arm swing. |
 | `left_grip`, `right_grip` | Keyframe each hand from 0 (open) to 1 (curled). Fingers bend at three joints and the thumb folds in. Defaults are 0.21 for idle or walk and 0.64 for run. |
@@ -141,9 +141,10 @@ Set `objects.hero.person.grasp` to a list like this for a prop called `cup`.
 ```
 
 - Use `left`, `right` or both from the character's perspective. Each point is the grip center in the prop's coordinates before scale, rotation and translation. The default mug handle is at `[0.11,0,0.08]`. Use `[0.215,0,0.08]` and `[-0.215,0,0.08]` for the carrier's left and right grips.
-- `start` and `end` bound the full hold in seconds. Allow `blend` seconds before and after it for reaching and releasing, default 0.55. Keep the prop still until the fingers close and return it to the surface before they open. Leave both blend intervals clear of other holds on that hand.
-- The wrist, palm and fingers follow the target during the hold. Outside the blend they return to the directed pose. Seated characters rest their hands on the thighs unless directed otherwise.
-- Inspect `framing.hero.grasps.left` or `.right` for `phase`, `target_m`, `curl`, `held` and `error_m`. Compare the target with `joints.left_grip_center` or `right_grip_center`. During a full hold a gap of 1 mm or more counts as a miss. Move the prop closer or adjust the body placement when the arm reaches its limit.
+- `start` and `end` bound the full hold in seconds. Allow `blend` seconds before and after it for reaching and releasing, default 0.55. Keep the prop still until the fingers close and return it to the surface before they open. Leave both blend intervals clear of other holds on that hand. Give something low or far a longer `blend`, about 0.9, because the whole body has to get there.
+- The character leans, turns, bends the knees and reaches as far as needed, so the prop can be on the floor, a coffee table or a shelf. A free hand rests on the thigh. Feet stay where they are, so stand the character 0.4 to 0.6 m from the prop. About 0.75 m is the furthest for the floor and 0.4 m for a shelf above the head.
+- The wrist, palm and fingers follow the target during the hold. Outside the blend the body and the hand return to the directed pose. Seated characters rest their hands on the thighs unless directed otherwise.
+- Inspect `framing.hero.grasps.left` or `.right` for `phase`, `target_m`, `curl`, `held` and `error_m`. Compare the target with `joints.left_grip_center` or `right_grip_center`. During a full hold a gap of 1 mm or more counts as a miss. Move the prop closer or the character nearer when it is out of reach.
 - The render result and receipt report `grasp_summary` per character, hand and prop. Check `samples`, `missed`, `max_error_m` and `worst_at`. These count sampled poses during full holds, including shutter samples. A missing entry means no full hold was sampled. The measured gap is between grip centers. Check the actual fingers and clearances in a close-up.
 
 In Python add the named prop before calling `s.person`. Read the result on the returned instance's `grasps` attribute.
@@ -160,7 +161,7 @@ def build(s, t):
     s.camera((0.82,-1.35,1.39), (0.13,-0.38,1.1), 26)
 ```
 
-The curl assumes an upright handle about 18 mm thick at default character height, with the wrist approaching from the prop's local +Y side. The handle follows the object's rotation. Other rigid props can supply their own points. A grasp does not simulate force, gravity or finger collisions. Unusual scales and orientations need visual review.
+The curl assumes an upright handle about 18 mm thick at default character height. A handle works for either hand and from any side, upright, tilted or lying down. The hand takes it the way that is easiest for the wrist when the hold starts, and keeps that way until it lets go. So start the hold with the prop as it is picked up. A prop that turns a long way in the hand bends the arm with it. The handle follows the object's rotation. Other rigid props can supply their own points. A grasp does not simulate force, gravity or finger collisions. Unusual scales and orientations need visual review.
 
 ### Change a build and gesture
 

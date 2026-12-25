@@ -18,3 +18,9 @@ glcontext==3.1.0 \
 imageio-ffmpeg==0.6.0 \
     --hash=sha256:1d47bebd83d2c5fc770720d211855f208af8a596c82d17730aa51e815cdee6dc \
     --hash=sha256:c7e46fcec401dd990405049d2e2f475e2b397779df2519b544b8aab515195282
+uharfbuzz==0.57.0 \
+    --hash=sha256:347dbbda4db6f76aa0b330e34c72ecfc576211afc9f946a1c89121afac472970 \
+    --hash=sha256:72b5251e81fbde5e398ecd5d618c521be8cfde42f281d569e47ab9c9a5e669fe
+shapely==2.2.0 \
+    --hash=sha256:770d4db5cf0bfeed931a1c4aaf4f4eadad0f43f5fc72c27c88fe1f07904ae767 \
+    --hash=sha256:74f4313af38d6e49ea83532d6cedfb4fe5e6c5485d7c40202bd61b19d6ff09bf

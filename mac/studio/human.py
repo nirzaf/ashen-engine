@@ -2,7 +2,7 @@
 import numpy as np
 
 from .clay import smooth_line, told
-from .strands import cKDTree, cut, fall, follow, norm, ribbons, scatter, shades, slope
+from .strands import BARE, cKDTree, cut, fall, follow, norm, ribbons, scatter, shades, slope
 
 
 def head(m):
@@ -48,7 +48,7 @@ def head(m):
         {"add": "limb", "path": both(by([[2.55, -8.95, -6.16, .18], [1.6, -9.74, -5.98, .34*lips], [.6, -10.18, -5.80, .44*lips], [0, -10.22, -5.87, .44*lips]], [[3.15, -8.0, -5.72, .24], [1.95, -9.5, -5.98, .38*lips], [.65, -10.2, -5.98, .45*lips], [0, -10.28, -6.04, .45*lips]])), "soft": .7},
         {"add": "limb", "path": both(by([[2.3, -8.95, -6.40, .20], [1.35, -9.74, -6.78, .47*lips], [.45, -10.14, -6.97, .58*lips]], [[2.9, -8.15, -6.0, .24], [1.7, -9.45, -7.08, .46*lips], [.6, -9.95, -7.52, .56*lips]])), "soft": .65},
         *([{"crease": .46, "on": "front", "path": both(by([[2.62, -6.12], [1.6, -6.30], [.6, -6.36], [0, -6.43]], [[3.1, -5.74], [2.1, -6.3], [.7, -6.7], [0, -6.76]])), "width": .36}] if not apart else [
-            {"cut": "plate", "at": [0, -10.2, 0], "turn": [[1, 0, 0], [0, 0, -1], [0, 1, 0]], "outline": gap(glad, m["open"]), "thick": 4.4, "round": .15, "soft": .14, "fine": 1.4}]),
+            {"cut": "plate", "at": [0, -10.2, 0], "turn": [[1, 0, 0], [0, 0, -1], [0, 1, 0]], "outline": gap(glad, m["open"]), "thick": 6.0, "round": .15, "soft": .14, "fine": 1.4}]),
         *([] if glad < .25 else [{"crease": .16*(.4+.6*hush), "on": "front", "path": by([[2.3, -6.42], [2.5, -6.42], [2.6, -6.42]], [[2.75, -6.02], [3.05, -5.78], [3.3, -5.5]]), "width": .3, "mirror": True},
             {"swell": -.05*glad*hush, "on": "front", "path": [[1.9, -4.1], [2.9, -4.8], [3.7, -5.6], [3.85, -6.3]], "width": .8, "mirror": True}]),
         {"swell": -.05, "on": "front", "path": [[0, -4.5], [0, -5.7]], "width": .5},
@@ -68,9 +68,9 @@ def head(m):
         {"paint": "#6e4a38", "on": "front", "path": [[1.5, 1.28], [2.6, 1.58], [3.85, 1.88], [4.8, 1.55]], "width": .34, "strength": .28*(1-.5*low), "mirror": True},      # the skin the brows grow from
         *({"paint": c, "shape": "limb", "path": [[x, -7.0-max(1.50**2-(x-3.12)**2-z*z, .04)**.5, z+up, w*.45] for x, z in line], "flat": [1, 9, 1], "width": w, "strength": k, "mirror": True} for c, line, up, w, k in (("#24120e", EYE[1:7], .07, .19-.07*low, .97-.3*low), ("#7a4a3d", EYE[7:11], -.06, .15, .62))),      # where the lashes grow
         {"paint": "#3d1812", "shape": "ball", "at": [.60*nose, -10.3, -4.0], "size": [.28, .50, .26], "width": .15, "mirror": True},
-        *([{"paint": "#4a1d1c", "look": "lip", "shape": "ball", "at": [0, -8.4, -6.6], "size": [2.6, 1.35, 1.2], "width": .25, "strength": .9}] if apart else []),
         {"paint": "#b04c5c", "look": "lip", "on": "front", "outline": by(LIPS, GLAD), "width": .13, "strength": .68-.26*low},
         *([] if apart else [{"paint": "#76303c", "look": "lip", "on": "front", "outline": by([*LIPS[:7], *([-x, z] for x, z in UNDER)], [*GLAD[:7], *([-x, z-.3*(1-abs(x)/3)] for x, z in UNDER)]), "width": .12, "strength": .50-.24*low}]),      # the upper lip lies in its own shade
+        *([{"paint": "#4a1d1c", "look": "lip", "shape": "limb", "path": both([[2.8, -7.3, -6.1, .7], [1.6, -8.0, -6.5, .85], [0, -8.45, -6.65, .85]]), "flat": [1, 2.2, 1], "width": .3, "strength": .9}] if apart else []),      # dark from the back of the lips on
         {"swell": .022, "on": "front", "path": by(LIPS[:7], GLAD[:7]), "width": .16},
         *([] if apart else [{"paint": "#4a1d1a", "shape": "limb", "path": both(by([[2.60, -9.7, -6.13, .10], [1.6, -10.45, -6.33, .085], [.6, -10.88, -6.40, .09], [0, -10.92, -6.47, .11]], [[3.12, -8.1, -5.72, .05], [2.1, -9.7, -6.3, .06], [.7, -10.4, -6.7, .06], [0, -10.4, -6.76, .06]])), "flat": [1, 8, 1], "width": .16, "strength": .95},
             {"paint": "#5a2a22", "shape": "ball", "at": by([2.50, -9.7, -6.15], [3.1, -8.8, -5.76]), "size": [.16, 1.3, .05], "width": .26, "strength": .6, "mirror": True}]),      # the line where the lips meet
@@ -152,7 +152,7 @@ def gap(glad, much=1.):
 
 def teeth(m):
     """The upper row behind a smile."""
-    k = m["smile"]; z = EYES-6.95-.1*k; arc = lambda x: -9.0+.165*x*x; edges = [0, .82, 1.44, 2.12, 2.72, 3.2]
+    k = m["smile"]; z = EYES-6.95-.1*k; arc = lambda x: -8.82+.165*x*x; edges = [0, .82, 1.44, 2.12, 2.72, 3.2]
     return [{"add": "limb", "path": [[x, arc(x)+.34, z+1.02, .40] for x in np.linspace(-2.9, 2.9, 13)], "flat": [1, .8, 1.3], "soft": .2, "color": "#b06a62"},
             *({"add": "block", "at": [(a+b)/2, arc((a+b)/2)+.02, z+.34+h], "size": [(b-a)/2+.012, .26, .58-h], "turn": [6, 0, float(np.degrees(np.arctan(.34*(a+b)/2)))], "round": .19, "soft": .01, "fine": 1.5, "color": "#f3e3c6", "mirror": True} for a, b, h in zip(edges, edges[1:], (0, .08, 0, .06, .1))),
             {"paint": "#a8776a", "shape": "limb", "path": [[x, arc(x)-.2, z+1.0, .1] for x in np.linspace(-3.1, 3.1, 13)], "width": .62, "strength": .75}, {"paint": "#7d5a48", "shape": "ball", "at": [3.4, arc(3.2), z+.3], "size": [.5, .9, 1.0], "width": 1.1, "strength": .7, "mirror": True}]      # they darken under the lip and toward the back
@@ -675,25 +675,32 @@ def dull(make):
     return own
 
 
-def brows(clay, color, o=(0, 0, EYES), seed=5, count=2600, thick=1., volume=1.):
+def faced(clay, part, q):
+    """Points of the front view on a face, and the way out of it there."""
+    hit = clay.snap(part, FRONT, q); n, far = slope(clay, part, hit)
+    if len(q) and np.median(np.abs(far)) > 1: raise ValueError(BARE)
+    return hit, n
+
+
+def brows(clay, color, o=(0, 0, EYES), seed=5, count=2600, thick=1., volume=1., part="skin"):
     rng = np.random.default_rng(seed); path, tone = [], []; o = np.asarray(o, float); K = 9; u = np.linspace(0, 1, K)
     for s in (-1, 1):
         t = np.sort(rng.beta(1.05, 1.1, count)); arch = 1-min(1., (thick-1)/.45); mid = np.stack((np.interp(t, [0, .3, .62, 1], [1.4, 2.5, 3.85, 5.3]), np.interp(t, [0, .15, .3, .46, .62, .8, 1], np.array([1.12, 1.24, 1.36, 1.46, 1.50, 1.34, .96])+arch*np.array([-.02, .03, .13, .23, .33, .28, .06]))), 1); wide = thick*np.interp(t, [0, .12, .5, .8, 1], [.26, .40, .37, .23, .05])*volume; mid[:, 1] -= .1*(thick-1)*2
         v = np.clip(rng.normal(0, .5, count), -1, 1); root = mid+np.stack((-.12*v, v*wide+.10*arch), 1); a = np.radians(np.interp(t, [0, .15, .5, 1], [78, 50, 20, -16])-22*v*np.interp(t, [0, .3, 1], [.3, 1, .6])+rng.normal(0, 7, count)); long = np.interp(t, [0, .3, .8, 1], [.50, .74, .68, .48])*rng.uniform(.7, 1.1, count)
         bend = np.radians(rng.normal(-24, 8, count))[:, None]*u; ang = a[:, None]+bend; step = np.stack((np.cos(ang), np.sin(ang)), -1)*(long/(K-1))[:, None, None]; q = root[:, None]+np.cumsum(step, 1)-step[:, :1]
-        hit = clay.snap("skin", FRONT, np.column_stack((q[..., 0].ravel()*s+o[0], q[..., 1].ravel()+o[2]))); n, _ = slope(clay, "skin", hit); rise = (.012+.085*np.sin(np.pi*np.clip(u*.8, 0, 1))[None]*rng.uniform(.5, 1.3, (count, 1))).ravel(); path.append((hit+n*rise[:, None]).reshape(count, K, 3)); tone.append(shades(color, count, rng))
+        hit, n = faced(clay, part, np.column_stack((q[..., 0].ravel()*s+o[0], q[..., 1].ravel()+o[2]))); rise = (.012+.085*np.sin(np.pi*np.clip(u*.8, 0, 1))[None]*rng.uniform(.5, 1.3, (count, 1))).ravel(); path.append((hit+n*rise[:, None]).reshape(count, K, 3)); tone.append(shades(color, count, rng))
     return dull(ribbons)(np.concatenate(path), .0098, np.concatenate(tone), taper=(.8, 1, .7, .15))
 
 
 FRONT = tuple(np.array(v, float) for v in ((0, 1, 0), (1, 0, 0), (0, 0, 1)))
 
 
-def lashes(clay, color, o=(0, 0, EYES), seed=7, long=1.):
+def lashes(clay, color, o=(0, 0, EYES), seed=7, long=1., part="skin"):
     rng = np.random.default_rng(seed); out = []; wide = []; scale = long; o = np.asarray(o, float); K = 10; u = np.linspace(0, 1, K)[None, :, None]; E = np.array(EYE)
     for s in (-1, 1):
         for line, n, long, up, lift in ((E[1:7], 170, .50, 1, .03), (np.vstack((E[6:], E[:1]))[::-1], 70, .24, -1, -.05)):
             t = np.sort(rng.random(n)); x = np.interp(t, np.linspace(0, 1, len(line)), line[:, 0]); z = np.interp(t, np.linspace(0, 1, len(line)), line[:, 1])+lift+rng.uniform(0, .05, n)*up
-            hit = clay.snap("skin", FRONT, np.column_stack((x*s+o[0], z+o[2]))); l = long*np.interp(t, [0, .25, .75, 1], [.45, .75, 1.12, 1.2])*rng.uniform(.6, 1.1, n)*scale
+            hit, _ = faced(clay, part, np.column_stack((x*s+o[0], z+o[2]))); l = long*np.interp(t, [0, .25, .75, 1], [.45, .75, 1.12, 1.2])*rng.uniform(.6, 1.1, n)*scale
             fan = (x-3.0)/1.4*.62+rng.normal(0, .10, n); fan += .72*(np.round(fan*11)/11-fan); d = norm(np.stack((s*fan, np.full(n, -1.), np.full(n, -.12 if up > 0 else -.35)), 1)); curve = np.stack((0*l, .18*l, up*np.where(up > 0, .70, .25)*l), 1)
             q = hit[:, None]+d[:, None]*l[:, None, None]*u+curve[:, None]*u**2.2; out.append(q); wide.append(np.full(n, .0105 if up > 0 else .0055))
     q = np.concatenate(out); return dull(ribbons)(q, np.concatenate(wide), shades(np.asarray(color)*.16, len(q), rng), taper=(1, .95, .6, .08))

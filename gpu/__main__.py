@@ -10,6 +10,14 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "mac"))
 
 
+def borrow(name, path):
+    """Load a module of the Linux engine in place of the Mac's of that name."""
+    spec = importlib.util.spec_from_file_location(name, ROOT / "linux" / path)
+    sys.modules[name] = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(sys.modules[name])
+    return sys.modules[name]
+
+
 def main():
     parser = argparse.ArgumentParser(prog="python -I -B gpu", description=__doc__)
     parser.add_argument("--device", default="cuda:0", help="cuda:N, or cpu for reference testing")
@@ -17,10 +25,10 @@ def main():
     parser.add_argument("args", nargs=argparse.REMAINDER)
     args = parser.parse_args()
     try:
-        # Use Linux's media helpers while keeping the isolated Studio imports.
-        spec = importlib.util.spec_from_file_location("media", ROOT / "linux" / "lib" / "media.py")
-        sys.modules["media"] = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(sys.modules["media"])
+        # Movies and sound go through FFmpeg here, as they do on any Linux machine, and titles use its fonts.
+        borrow("media", "lib/media.py")
+        if sys.platform != "darwin":
+            borrow("studio.letters", "lib/studio/letters.py")
         from backend import Renderer
     except ModuleNotFoundError as exc:
         package = {"PIL": "Pillow", "warp": "warp-lang", "numpy": "numpy", "scipy": "scipy"}.get(exc.name)
@@ -34,6 +42,10 @@ def main():
         from ashen_core.cli import main as core
         return core(args.args, renderer_type=renderer)
 
+    try:
+        borrow("linux_encode", "encode.py").ffmpeg()  # puts the one in ASHEN_FFMPEG or imageio-ffmpeg on PATH
+    except (RuntimeError, OSError):
+        pass
     from studio.agent import main as agent
     from studio.render import TAKES
     from studio_backend import WarpStudio

@@ -65,7 +65,21 @@ The simple direct-light Core path retains its earlier appearance, including plai
 
 The Warp backend does not render Bridge, textured geometry, Metal or GLSL shot hooks, MetalFX or [whole films](../FILMS.md). Use the corresponding native launcher. Check a short take on each cloud or consumer device before scheduling a long render. Compilation alone does not verify image quality, usable memory or throughput.
 
+## Reusing geometry
+
+When Studio marks a shot's geometry and materials as static, Warp keeps the meshes, normals and materials on the selected device while the camera and lighting change. Changing shadow mode or switching to a different scene releases the previous cache. Closing the renderer releases it too. Ordinary Core scenes and changing poses are packed on every frame.
+
+For material tracks on plain Studio meshes, Warp can keep the geometry and refresh just the material rows. This requires identical read-only position and normal arrays, placement, draw order and shadow membership. A change to any of these rebuilds the scene. A swarm can animate per-copy colors, emission and finish while its read-only source mesh and each copy’s placement and normal transform stay fixed. The renderer snapshots 21 floats per copy for these comparisons and rebuilds when the count changes. Indexed meshes and meshes with per-vertex materials use the full packing path when their scene is animated.
+
 ## Validation scope
+
+| GPU | CUDA target | Evidence |
+| --- | --- | --- |
+| GeForce MX330 | sm_61 | Linux driver 580.196.07 with the CUDA 12 wheel. Doctor, renderer tests and a 320 × 180 camera move passed. |
+| GeForce RTX 4090 | sm_89 | Daytona Spot hardware. Doctor, renderer tests, 4K preview and movie export passed. |
+| GeForce RTX 5090 | sm_120 | Kernels compiled. Hardware run pending. |
+| A100 | sm_80 | Kernels compiled. Hardware run pending. |
+| H100 | sm_90 | Kernels compiled. Hardware run pending. |
 
 Linux CUDA checks at `965619e` used a 2 GiB GeForce MX330 (sm_61), CPython 3.14.11 and Warp 1.20.1+cu12. Core doctor passed with 2,024 changed shadow pixels. All 23 tests passed on `cuda:0` in 1.501 s with compiled kernels.
 

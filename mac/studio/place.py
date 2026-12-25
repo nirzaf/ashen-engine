@@ -8,10 +8,11 @@ Points are in pixels of the picture. From these the floor lies flat, the walls r
 its own distance with its own relief, and what it hid is painted in behind it. Seen from where the picture was taken
 it is the picture again, to the pixel. Life is a sum of slow waves the GPU adds up, so a place costs no more in motion."""
 import ctypes as ct
-from functools import lru_cache
+from functools import cached_property, lru_cache
 from hashlib import sha1
 import json
 from pathlib import Path
+from zipfile import BadZipFile
 
 import numpy as np
 from PIL import Image, ImageDraw
@@ -21,6 +22,7 @@ from .bring import part_from
 from .model import Moved, Solid
 from .paint import Paint, bleed
 from .schema import Problem
+from .shared import alone, put, read, said
 
 DOES = ("breathe", "look", "blink", "float", "sway", "flutter", "glow")
 LOOK = np.dtype([("at", "<u4"), ("p", "<f4", 3), ("n", "<f4", 3)])
@@ -31,10 +33,13 @@ smooth = lambda x, a, b: (lambda q: q*q*(3-2*q))(np.clip((x-a)/(b-a), 0, 1))
 
 
 # ---- the native helpers ------------------------------------------------------------------------
+AWAY = "Pictures become places on a Mac, and this computer cannot build one. Build it on a Mac with the same version of Ashen, then copy its folder from takes/places there to takes/places here"
+
+
 def native():
     from .cloth import LIBRARY
     try: lib = ct.CDLL(str(LIBRARY)); lib.ashen_picture_fill; return lib
-    except (OSError, AttributeError): raise Problem("place", "Pictures become places on a Mac. This computer cannot build one yet") from None
+    except (OSError, AttributeError): raise Problem("place", AWAY) from None
 
 
 def notice(rgb):
@@ -372,6 +377,37 @@ class Place:
         if t is None: return [self.w/2, self.h/2]
         c, r = t.head(); neck = t.joints.get("neck_1_joint"); return [float(v) for v in (neck+[0, 1.2*r] if neck is not None else c+[0, 2.4*r])]
 
+    # ---- the light it was taken in ----------------------------------------------------------------------
+    @property
+    def sunlight(self): return self.told[0]
+
+    @cached_property
+    def told(self):
+        """The light for what is put into it, as far as the picture tells, and how bright the floor is where a shadow lies on it.
+        A thing that stands on the floor has its shadow there, and that says where the light comes from and how strong it is.
+        Without one, what shines brightest in the picture is the light, and without that it is soft and from above. How bright
+        the floor and the rest are says how much there is of it."""
+        h, w, room, lens = self.h, self.w, self.room, self.lens; k = max(1., max(h, w)/600); H, W = round(h/k), round(w/k); less = lambda a: np.asarray(Image.fromarray(a.astype("f4")).resize((W, H), Image.BOX)); y, x = np.mgrid[:H, :W]+.5; d = lens.rays(x*w/W, y*h/H)
+        shown = sum(q*less(light(self.rgb[..., c])) for c, q in enumerate((.2126, .7152, .0722))); s = np.clip((shown-.34)/.66, 0, .88); L = np.where(shown > .34, .34+.66*s/(1-s), shown); cover = np.zeros((H, W), bool)          # before the finishing curve
+        for t in self.things.values(): cover |= less(t.mask > .1) > 0
+        floor = (room.floor(d) <= room.wall(d)) & ~binary_dilation(cover, iterations=2); G = np.log(np.maximum(blur(L, 1.), 2e-3)); round_ = np.arange(48)*np.pi/24; c, s = np.cos(lens.pitch), np.sin(lens.pitch); best = 0, None; shade = 0.
+        for t in self.things.values():
+            if t.hangs or t.cut or "away" in t.q or not floor.any(): continue
+            r = .5*t.wide+t.tall*np.linspace(0, 2.5, 26); X, Y = np.cos(round_)[:, None]*r+t.at[0], np.sin(round_)[:, None]*r+t.at[1]+.35*t.wide; ahead = np.maximum(Y*c+lens.eye*s, 1e-3); px, py = (w/2+X/ahead*lens.f)/k, (h/2-(Y*s-lens.eye*c)/ahead*lens.f)/k
+            i, j = np.clip(py, 0, H-1).astype(int), np.clip(px, 0, W-1).astype(int); ok = (Y > .2) & (px > 1) & (py > 1) & (px < W-2) & (py < H-2) & floor[i, j]; g = np.where(ok, G[i, j], 0); n = ok[:, :7].sum(1)
+            if (n > 2).sum() < 12: continue                                    # too little of the floor round it is in the picture
+            near = g[:, :7].sum(1)/np.maximum(n, 1); lit = np.percentile(near[n > 2], 70); dark = np.where(n > 2, lit-near, 0); top = float(dark.max()); on = dark > .6*top
+            if top < max(.35, best[0]) or on.mean() > .4: continue             # dark on one side only is a shadow, dark all round is the floor
+            way = float(np.angle((dark*on) @ np.exp(1j*round_))); line = round(way/(np.pi/24)) % 48; line = line if on[line] else int(dark.argmax()); deep = np.flatnonzero(ok[line] & (lit-g[line] > .5*top)); long = r[deep[-1]]-.5*t.wide if len(deep) else t.tall
+            shade = 1.15*float(np.exp(lit-1.3*top)); best = top, (-np.cos(way), -np.sin(way), float(np.clip(.7*t.tall/max(long, 1e-3), .45, 2.1)))          # its first part is hidden behind the thing, so it looks shorter than it is
+        shine = smooth(shown, .6, .95); p = lens.at+d*room.reach(d)[..., None]; shine = shine*(p[..., 2] > .8*lens.eye)
+        if best[1]: way, share, wide = best[1], 1-np.exp(-1.3*best[0]), .8
+        elif shine.mean() > .0015:
+            v = p-[0, min(6., .6*float(room.wall(lens.rays(w/2, h/2)))), 1]; v = ((v/np.linalg.norm(v, axis=2)[..., None])*shine[..., None]).sum((0, 1)); way, share, wide = (v[0], v[1], max(v[2], .55*float(np.hypot(*v[:2])))), .4, 2.
+        else: way, share, wide = (-.35, -.45, .82), .3, 2.5
+        way = np.array(way)/np.linalg.norm(way); all_ = float(np.clip(np.mean([np.median(L[floor])/.2, np.percentile(L, 90)/.5] if floor.any() else np.percentile(L, 90)/.5), .45, 1.8))
+        return dict(direction=[round(float(v), 3) for v in way], power=round(float(all_*share/way[2]), 3), ambient=round(float(all_*(1-share)/.93), 3), softness=wide), shade
+
     # ---- layers ----------------------------------------------------------------------------------------
     def build(self):
         """Cut the picture into layers and paint what each one hid. Slow, so it is kept on disk."""
@@ -386,6 +422,7 @@ class Place:
             need = ((I-B)*(C-B)).sum(2)/np.maximum(((C-B)**2).sum(2), 1e-3); need = np.clip(blur(need, .7), 0, 1)*(1-smooth(distance_transform_edt(a < .5), .35*reach, 1.2*reach)); return np.maximum(A, need), C
         # Beyond the frame the picture goes on, and behind each thing too.
         wide = np.zeros((h+2*m, w+2*m, 3)); wide[m:-m, m:-m] = self.rgb; hole = np.ones(wide.shape[:2], bool); hole[m:-m, m:-m] = covered > 0; back = fill(wide, hole, ~hole); behind = back; frame = np.zeros(hole.shape, bool); frame[m:-m, m:-m] = True; edge = blur(hole.astype(float), 1.5)[..., None]; back = np.where(hole[..., None], back, wide*(1-edge)+back*edge)
+        (self.here/"built.json").unlink(missing_ok=True)                      # it is written last, so without it no layer here counts
         kb = min(k, 7000/max(wide.shape[:2])); self.save("room", finer(back, kb), None); run = self.flow(); wider = None if run is None else np.pad(run, ((m, m), (m, m), (0, 0)), "edge"); run is not None and self.along("room", np.dstack((wider[..., 0]*blur((~hole).astype(float), 3)*~hole, wider[..., 1:]))); step = max(w, h)/220; x, y, f = grid(-m, w+m, -m, h+m, step); d = self.lens.rays(x, y); s = self.room.reach(d); p = self.lens.at+d*s[..., None]
         arrays.update({"room.p": p.reshape(-1, 3), "room.uv": np.stack(((x+m)/(w+2*m), (y+m)/(h+2*m)), 2).reshape(-1, 2), "room.f": f.reshape(-1)}); waves = []
         if (water := self.reading.get("water")):
@@ -418,7 +455,7 @@ class Place:
                     for word, shut in (("half", .5), ("shut", 1.)): out, area = lid(cell, (rim-[ex0, ey0])*ke, shut, outer); see = blur(binary_dilation(area, iterations=max(1, round(.17*wide_*ke))).astype(float), .04*wide_*ke); rim_ = np.minimum.reduce(np.broadcast_arrays(*(np.minimum(i, n_-1-i)/(.05*n_) for i, n_ in ((np.arange(see.shape[0])[:, None], see.shape[0]), (np.arange(see.shape[1])[None], see.shape[1]))))); self.save(f"{name}.{word}", out, see*np.clip(rim_, 0, 1))
                     x, y, f = grid(ex0, ex1, ey0, ey1, max(1., wide_/16)); arrays.update({f"{name}.p": lift(x, y, .002*t.away).reshape(-1, 3), f"{name}.uv": np.stack(((x-ex0)/(ex1-ex0), (y-ey0)/(ey1-ey0)), 2).reshape(-1, 2), f"{name}.f": f.reshape(-1)}); meta["layers"].append(layer := dict(name=name, part=t.name, eye=True, veil=True)); self.wave(name, t.waves(x.ravel(), y.ravel()), arrays, layer)
             near = np.maximum(near, a)
-        np.savez(self.here/"built.npz", **{n: a.astype("u4" if n.endswith(".f") else a.dtype if n.endswith(".w") else "f4") for n, a in arrays.items()}); meta["margin"] = m; meta["flow"] = sorted(getattr(self, "runs", ())); meta["from"] = stamp(self.reading); (self.here/"built.json").write_text(json.dumps(meta)); return self
+        np.savez(self.here/"built.npz", **{n: a.astype("u4" if n.endswith(".f") else a.dtype if n.endswith(".w") else "f4") for n, a in arrays.items()}); meta["margin"] = m; meta["flow"] = sorted(getattr(self, "runs", ())); meta["from"] = stamp(self.reading); put(self.here/"built.json", json.dumps(meta)); return self
 
     def save(self, name, rgb, alpha): a = eight(rgb); Image.fromarray(a if alpha is None else np.dstack((a, eight(alpha)))).save(self.here/f"layer-{name}.png", compress_level=1)
 
@@ -447,6 +484,12 @@ class Place:
             if q.get("eye"): self.solids[n, "open"] = Solid(p, face, wrap, f, Paint([np.zeros((4, 4, 4), "u1"), None, None, None], [1, 1, 1, 1, .5, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0]))
         self.moving = bool(meta.get("flow")) or any(q["waves"] or q.get("eye") for q in self.layers); return self
 
+    def takes(self, name):
+        """How a layer takes a shadow, one number for the GPU. .3 is light itself, on which none falls: what glows, and a backdrop
+        without a floor, which is mostly sky. Less than .2 tells how bright its floor is in the shade, so that nothing there gets
+        any darker: a shadow in the shadow of a house would be one too many."""
+        q = self.things[name].q if name else {}; return .3 if (q.get("halo") or "glow" in q.get("does", []) if name else self.room.flat) else 0. if name else .19*min(1., 2*self.told[1])
+
     def parts(self, only=None, without=()):
         only = [only] if isinstance(only, str) else only
         for n in (*(only or ()), *without):
@@ -465,8 +508,8 @@ class Place:
             word = lids(t, blinks, q["part"]) if q.get("eye") and (life > 0 or blinks) else "open" if q.get("eye") else ""; solid = self.solids[q["name"], word]; glow = 1.
             if q["part"] and "glow" in self.things[q["part"]].q.get("does", []) and life: glow = 1-.13*life*(.5+.3*np.sin(5.1*t)+.2*np.sin(12.7*t+1))
             moves = [(a, n, float(life*np.sin(pace*t+start))) for a, n, pace, start in q["waves"]] if life else []; mesh = solid
-            if q["looks"] is not None: mesh = Moved(solid, None, None, q["looks"], moves, solid.positions[::max(1, len(solid.positions)//400)])
-            mesh.alive = 8; out.append((q["name"], mesh, glow, -shift))
+            if moves: mesh = Moved(solid, None, None, q["looks"], moves, solid.positions[::max(1, len(solid.positions)//400)])
+            mesh.alive, mesh.takes = 8, self.takes(q["part"]); out.append((q["name"], mesh, glow, -shift))
         return out
 
     def joints(self, only=None):
@@ -541,9 +584,12 @@ def stamp(reading): return sha1(json.dumps(reading, sort_keys=True).encode()+Pat
 
 @lru_cache(maxsize=6)
 def _ready(here, key):
-    here = Path(here); place = Place(json.loads((here/"reading.json").read_text()), here); built = here/"built.json"
-    if not (built.is_file() and (here/"built.npz").is_file() and json.loads(built.read_text()).get("from") == key): place.build()
-    return place.ready()
+    here = Path(here); place = Place(said(here/"reading.json"), here)
+    if read(here/"built.json").get("from") == key:
+        try: return place.ready()
+        except (OSError, ValueError, EOFError, KeyError, SyntaxError, BadZipFile): pass         # a layer is gone or broken, so all are made again
+    place.build(); return place.ready()
 
 
-def ready(here): return _ready(str(here), stamp(json.loads((Path(here)/"reading.json").read_text())))
+def ready(here):
+    with alone(here): return _ready(str(here), stamp(said(Path(here)/"reading.json")))

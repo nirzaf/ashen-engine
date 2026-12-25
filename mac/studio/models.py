@@ -3,6 +3,7 @@
 `./run.sh agent bring robot.glb` reads the file once, finds its pictures, stands it
 on the floor and draws a sheet of it from four sides and in each of its clips.
 What it made lives in takes/models/NAME and opens in a moment after that."""
+from contextlib import suppress
 from hashlib import sha256
 import json
 import os
@@ -10,62 +11,153 @@ from pathlib import Path
 import re
 import shlex
 import shutil
-import tempfile
+import stat
 
 import numpy as np
 from PIL import Image, ImageDraw
+from ashen_core import Renderer
 
 from . import model as model_, paint
 from .cloth import LIBRARY
 from .found import Broken, beside
-from .render import TAKES
+from .render import ROOT, TAKES
 from .schema import Problem
+from .shared import NEW, alone, font, local, put, said, slug
 
+LOCAL_IMPORT = getattr(Renderer, "supports_models", False)
 HOME = TAKES/"models"
 NAME = r"^[a-z0-9][a-z0-9_-]{0,39}$"
 KINDS = tuple(model_.READERS)                       # how the files end that Ashen reads
-FORMAT = 1                                          # goes up when what is kept changes
+FORMAT = 2                                          # goes up when what is kept changes
 KNOBS = {"turn", "height", "materials", "pictures", "vertex_colors", "keep_origin", "without_pictures"}
 LOOKS = {*paint.ROLES, "color", "roughness", "metallic", "see_through", "glows", "normals"}
+HERE, INSIDE = f"{ROOT}{os.sep}", "ashen:/"            # how a path in this copy of Ashen begins, and how it is kept, so the copy can be moved
+OURS = re.compile(r"(arrays|paint-\d+-(base|finish|normal|glow))(-[0-9a-f]{12})?\.(npz|png)|sheet\.png")          # what Ashen keeps with a model, which is nothing it was made with
 _open = {}
 
 
 def folder(name):
     if not isinstance(name, str) or not re.fullmatch(NAME, name):
         raise Problem("model", "Name models with small letters, numbers, - and _")
-    if HOME.is_symlink() or (HOME/name).is_symlink():
-        raise Problem("model", "Use a local, unlinked takes/models directory")
-    if not (HOME/name/"model.json").is_file():
+    if not (local(HOME/name)/"model.json").is_file():
         raise Problem("model", f"No model called {name}. Bring one in with ./run.sh agent bring FILE.glb. Here now: "+(", ".join(names()) or "none"))
     return HOME/name
 
 
+def moved(what, old, new):
+    """The same data with every path that begins with `old` beginning with `new`."""
+    if isinstance(what, str):
+        return new+what[len(old):] if what.startswith(old) else what
+    if isinstance(what, dict):
+        return {moved(k, old, new): moved(v, old, new) for k, v in what.items()}
+    return [moved(v, old, new) for v in what] if isinstance(what, list) else what
+
+
+def kept(name):
+    """What is kept of a model, with its paths as they are now."""
+    saved = said(HOME/name/"model.json")
+    return {**saved, **{k: moved(saved[k], INSIDE, HERE) for k in ("source", "own")}}
+
+
 def names():
-    return sorted(p.parent.name for p in HOME.glob("*/model.json"))
+    return sorted(p.parent.name for p in HOME.glob("*/model.json") if p.parent.name[0] != ".")
+
+
+def cleared():
+    """Throw away what a run left that was ended while it took a model in. Only for who has HOME alone."""
+    for left in HOME.glob(NEW+"[0-9a-f]"*12):
+        shutil.rmtree(left, ignore_errors=True)
+
+
+def placed(fresh, name):
+    """Put a model that was just read where it is kept. Its files have names nobody had before, and model.json, which says
+    them, changes in one go. So the model is there all the time, and what somebody else laid beside it stays."""
+    here = local(HOME/name)
+    if not here.exists():
+        os.replace(fresh, here)
+        return
+    old, mark = kept(name), (here/"model.json").stat().st_mtime_ns
+    for p in sorted(fresh.iterdir(), key=lambda p: p.name == "model.json"):
+        os.replace(p, here/p.name)
+    for p in {here/n for n in (old.get("arrays", "arrays.npz"), *(n for one in old["paints"] for n in one["pictures"])) if n and OURS.fullmatch(n)}:
+        with suppress(FileNotFoundError):
+            if p.lstat().st_mtime_ns <= mark:            # what is newer than its model.json was changed by somebody since
+                p.unlink()
+
+
+def stamp(p):
+    """How a file is now, None when there is none. Opens it, as a film notes what Python opens,
+    to draw a shot again when it changes. What is no file, such as a pipe, is not waited for."""
+    try:
+        with open(p, "rb", opener=lambda q, how: os.open(q, how | os.O_NONBLOCK)) as file:
+            s = os.fstat(file.fileno())
+    except (OSError, ValueError):
+        return None
+    return [s.st_size, s.st_mtime_ns] if stat.S_ISREG(s.st_mode) else None
+
+
+def same(source, more=False):
+    """Whether a file and all that lay beside it are as they were when it was read. There may be `more` beside it now."""
+    return all([stamp(p) == m for p, m in {source["path"]: source["mark"], **source.get("beside", {})}.items() if m or not more])
+
+
+def reader(path):
+    """What reads a file. Goes up when it learns something, so the next use of a model reads its file again.
+    The two renderers keep materials in their own ways, so each has its own number."""
+    return (14 if LOCAL_IMPORT else 16) if Path(path).suffix.lower() in (".gltf", ".glb") else 1
+
+
+def near(path, own):
+    """The pictures that lie where those of a file are looked for."""
+    folder = own.get("pictures")
+    names = paint.Shelf(Path(path), folder and Path(folder).expanduser().resolve()).names.values()
+    return sha256("\n".join(sorted(str(p) for p in names if not OURS.fullmatch(p.name))).encode()).hexdigest()
+
+
+def turned_up(saved):
+    """Whether pictures have come since a file was read that missed some."""
+    source = saved["source"]
+    return bool(saved["meta"]["lost"]) and Path(source["path"]).is_file() and (
+        any([m is None and stamp(p) for p, m in source.get("beside", {}).items()]) or source.get("near") != near(source["path"], saved["own"]))
+
+
+def current(saved):
+    """Whether what is kept is what reading the file would give now."""
+    source = saved["source"]
+    return saved["format"] == FORMAT and source.get("reader", 1) == reader(source["path"]) and not turned_up(saved)
+
+
+def stale(saved):
+    """Whether to read a file again by itself: this Ashen would make more of it, and it is still the file that was brought in."""
+    return not current(saved) and same(saved["source"], more=True)
 
 
 def load(name):
     """A model by its name, or by the path of its file."""
-    if not LIBRARY.exists():
+    if not LIBRARY.exists() and not LOCAL_IMPORT:
         raise RuntimeError("Models from other programs need the Mac renderer. Run ./run.sh setup on an Apple Silicon Mac")
     if str(name).lower().endswith(KINDS):
         name = take_in(Path(name).expanduser())[0]
-    here = folder(name)
-    stamp = (here/"model.json").stat().st_mtime_ns
-    if name in _open and _open[name][0] == stamp:
-        return _open[name][1]
-    saved = json.loads((here/"model.json").read_text())
-    if saved["format"] != FORMAT:
-        source = Path(saved["source"]["path"])
-        if not source.is_file():
-            raise Problem("model", f"{name} was brought in by an earlier Ashen. Run ./run.sh agent bring on its file again")
-        take_in(source, name=name)
-        return load(name)
-    with np.load(here/"arrays.npz", allow_pickle=False) as z:
-        arrays = {k: z[k] for k in z.files}
-    made = model_.Model(saved["meta"], arrays, paint.restore(here, saved["paints"]), saved["place"])
+    with alone(HOME):                                    # the helpers of a film all come for a changed model at once
+        here = folder(name)
+        mark = (here/"model.json").stat().st_mtime_ns
+        if name in _open and _open[name][0] == mark and not (_open[name][2] and stale(_open[name][2])):
+            return _open[name][1]
+        saved = kept(name)
+        again = stale(saved)
+        if again:
+            try:
+                take_in(saved["source"]["path"], name=name)
+                saved, again = kept(name), False
+            except (Problem, OSError):                   # what is kept still plays, and is not tried again in this run
+                pass
+            mark = (here/"model.json").stat().st_mtime_ns
+        with np.load(here/saved.get("arrays", "arrays.npz"), allow_pickle=False) as z:
+            arrays = {k: z[k] for k in z.files}
+        paints = paint.restore(here, saved["paints"], share=LOCAL_IMPORT)
+    made = model_.Model(saved["meta"], arrays, paints, saved["place"])
     made.report = saved["report"]
-    _open[name] = stamp, made
+    _open[name] = mark, made, None if again else saved
     return made
 
 
@@ -119,26 +211,31 @@ def stand(made, own):
     return place, size
 
 
-def take_in(path, change=None, height=None, name=None):
+def take_in(path, change=None, height=None, name=None, patience=600):
     """Read a file, or read it again when it or its settings changed. Returns its name and what was kept."""
+    with alone(HOME, patience):
+        local(HOME/"any")
+        cleared()
+        try:
+            return taken_in(path, change, height, name)
+        finally:
+            cleared()
+
+
+def taken_in(path, change, height, name):
     path = Path(path)
     if not path.is_file():
         raise Problem("model", f"No file at {path}")
     path = path.resolve()
-    def stamp(p):
-        return [p.stat().st_size, p.stat().st_mtime_ns] if p.is_file() else None
-
     mark = stamp(path)
     if name is None:
-        base = re.sub(r"[^a-z0-9_-]+", "-", path.stem.lower()).strip("-_")[:36] or "model"
+        base = slug(path.stem, "model", 36)
         name, n = base, 1
-        while (HOME/name).exists() and not ((old := HOME/name/"model.json").is_file() and json.loads(old.read_text())["source"]["path"] == str(path)):
+        while (HOME/name).exists() and not ((HOME/name/"model.json").is_file() and kept(name)["source"]["path"] == str(path)):
             n += 1
             name = f"{base}-{n}"
-    here = HOME/name
-    if any(p.is_symlink() for p in (HOME.parent, HOME, here)):
-        raise Problem("model", "Use a local, unlinked takes/models directory")
-    saved = json.loads((here/"model.json").read_text()) if (here/"model.json").is_file() else None
+    here = local(HOME/name)
+    saved = kept(name) if (here/"model.json").is_file() else None
     own = dict(saved["own"]) if saved else {}
     for k, v in (change or {}).items():
         if k == "materials" and isinstance(v, dict):
@@ -158,43 +255,78 @@ def take_in(path, change=None, height=None, name=None):
     if height:
         own["height"] = height
     checked(own)
-    if saved and saved["format"] == FORMAT and saved["source"]["mark"] == mark and saved["own"] == own and not change \
-            and all(stamp(Path(p)) == m for p, m in saved["source"].get("beside", {}).items()):
+    if saved and same(saved["source"]) and current(saved) and saved["own"] == own and not change:
         return name, saved
     try:
         beside.asked.clear()
         data = path.read_bytes()
-        meta, arrays, paints = model_.read(data, path, {**own, "pictures": Path(own["pictures"]).expanduser().resolve()} if "pictures" in own else own)
+        options = {**own, "pictures": Path(own["pictures"]).expanduser().resolve()} if "pictures" in own else own
+        meta, arrays, paints = model_.read(data, path, options, map_transforms=LOCAL_IMPORT)
         plain = model_.Model(meta, {k: v.copy() for k, v in arrays.items()}, [None]*len(paints))
         place, size = stand(plain, own)
         if size.max() == 0:
             raise Broken("There is no surface to see in this file: it has no size")
-        HOME.mkdir(parents=True, exist_ok=True)
-        fresh = Path(tempfile.mkdtemp(prefix=".new-", dir=HOME))
-        kept = [paint.store(fresh, k, *paint.pack(q, tile)) for k, (q, tile) in enumerate(paints)]
+        token = os.urandom(6).hex()
+        fresh = HOME/f"{NEW}{token}"
+        fresh.mkdir(parents=True)
+        shared = {} if LOCAL_IMPORT and len(paints) > 1 else None
+        packed = []
+        for k, (q, tile) in enumerate(paints):
+            mask = q["clear"] == "holes"
+            maps, numbers = paint.pack(q, tile, raw_mask=mask, raw_blend=q["clear"] == "blend", independent_ao=LOCAL_IMPORT)
+            if mask and not LOCAL_IMPORT and maps[0] is not None and maps[0].shape[2] == 4:
+                maps[0] = paint.bleed(maps[0])                   # the Mac mixes colors across the edge of a hole
+            saved_paint = paint.store(fresh, k, maps, numbers, shared=shared, samplers=q.get("samplers"))
+            if q.get("transforms"):
+                uses = ("base", "packed" if "packed" in q["pictures"] else "ao", "normal", "glow")
+                # One texture can still need two lookups for its finish and occlusion.
+                if "packed" in q["pictures"] and "ao" in q["pictures"] and (
+                        q["sheets"].get("packed") != q["sheets"].get("ao") or
+                        q["transforms"].get("packed") != q["transforms"].get("ao")):
+                    uses += ("ao",)
+                saved_paint["uv_rows"] = [row for use in uses for row in q["transforms"].get(use, paint.IDENTITY_UV)]
+            if mask:
+                # Test after texture filtering and vertex alpha interpolation.
+                saved_paint["cutoff"] = max(0., q["cutoff"])
+                saved_paint["numbers"][3] = numbers[3]
+            packed.append(saved_paint)
     except Broken as e:
         raise Problem("model", str(e)) from None
     except ValueError as e:
         raise Problem("set", str(e)) from None
-    for q, _ in paints:                           # pictures that would not open
+    for (q, _), one in zip(paints, packed):
+        if q.get("unlit"):
+            one["unlit"] = True
         meta["notes"] += [n for n in dict.fromkeys(f"{q['name']}: {n}" for n in q["notes"]) if n not in meta["notes"]]
     np.savez(fresh/"arrays.npz", **arrays)
-    near = beside.asked | {source for q, _ in paints for source, _ in q["pictures"].values() if isinstance(source, Path)}
+    new = {p.name: f"{p.stem}-{token}{p.suffix}" for p in fresh.iterdir()}
+    for was, now in new.items():
+        os.replace(fresh/was, fresh/now)
+    for one in packed:
+        one["pictures"] = [n and new[n] for n in one["pictures"]]
+    asked = beside.asked | {source for q, _ in paints for source, _ in q["pictures"].values() if isinstance(source, Path)}
     pictures = {}
     for q, _ in paints:
         pictures[q["name"]] = {use: name_ if use != "packed" else f"{source.name if isinstance(source, Path) else name_}" for use, (source, name_) in q["pictures"].items()}
     report = dict(size_m=[round(float(v), 4) for v in size], polygons=meta["polygons"], triangles=plain.triangles, parts=len(plain.parts), pictures=pictures)
-    saved = dict(format=FORMAT, source=dict(path=str(path), mark=mark, beside={str(p): stamp(p) for p in sorted(near)}, sha256=sha256(data).hexdigest()), own=own, meta=meta, paints=kept, place=place.tolist(), report=report)
-    (fresh/"model.json").write_text(json.dumps(saved))
-    if here.exists():
-        shutil.rmtree(here)                       # only what this function made
-    os.replace(fresh, here)
+    saved = dict(format=FORMAT, source=dict(path=str(path), reader=reader(path), mark=mark, beside={str(p): stamp(p) for p in sorted(asked)}, near=near(path, own), sha256=sha256(data).hexdigest()), own=own, meta=meta, arrays=new["arrays.npz"], paints=packed, place=place.tolist(), report=report)
+    (fresh/"model.json").write_text(json.dumps({**saved, **{k: moved(saved[k], HERE, INSIDE) for k in ("source", "own")}}))
+    placed(fresh, name)
     return name, saved
 
 
 def bounds(made, clip=None, times=(0,)):
     p = np.concatenate([made.points(t, clip, 20000) for t in times])
     return p.min(0), p.max(0)
+
+
+def rests(clip):
+    """Seconds a clip stands still before the first of its numbers changes. A jump is seen from half a second before."""
+    i = np.setdiff1d(np.arange(len(clip.t)-1), clip.start[1:]-1)
+    a, b, t, then, how = clip.v[i], clip.v[i+1], clip.t[i], clip.t[i+1], clip.mode[i]
+    swing = (how == 2)*np.abs(clip.slopes[i]).max(1, initial=0)*(then-t)               # a curve can leave and come back between two equal keys
+    first = np.where(how == 0, np.maximum(t, then-.5), t-.5*(how == 3))[np.maximum(np.abs(b-a), swing) > 1e-5*np.maximum(1, np.abs(a))]
+    return max(0., float(first.min())-clip.begin) if len(first) else 0.
 
 
 def stage(name, box, looks, aspect="wide", duration=4.):
@@ -211,22 +343,24 @@ def stage(name, box, looks, aspect="wide", duration=4.):
     if not np.abs(eye).max() < 10000:
         raise Problem("height", f"{name} needs {size.max():,.0f} m of room, more than a scene has. Give its height in metres, such as 1.8")
     rnd = lambda v: round(float(v), 5)
-    ground = min(500, max(.001, rnd(max(far, around)*6)))  # a box reaches this far to each side
-    thick = max(.001, rnd(ground*.01))
+    reach = max(far, around)*6
+    ground = min(500, max(.001, rnd(reach)))               # a box reaches this far to each side, and a group of one further
+    thick = min(500, max(.001, rnd(reach*.01)))
+    floor = {"shape": "box", "material": "floor", "casts_shadow": False, "scale": [ground, ground, thick]}
+    if reach > 500:
+        floor = {"objects": {"floor": floor}, "scale": [rnd(reach/500), rnd(reach/500), 1]}
     return {"version": "1", "duration": duration, "aspect": aspect,
             "camera": {"eye": [rnd(v) for v in eye], "target": [rnd(v) for v in centre], "fov": 24},
             "light": {"direction": [-.5, -.7, .8], "power": 1.7, "ambient": .5, "fog": 0},
             "materials": {"floor": {"color": "#8f9c98", "roughness": .9}},
-            "objects": {"ground": {"shape": "box", "material": "floor", "casts_shadow": False, "position": [rnd(centre[0]), rnd(centre[1]), rnd(min(low[2], 0)-thick-.002*size.max())], "scale": [ground, ground, thick]},
+            "objects": {"ground": {**floor, "position": [rnd(centre[0]), rnd(centre[1]), rnd(min(low[2], 0)-thick-.002*size.max())]},
                         "model": {"shape": "model", "model": name, "material": "floor", **looks}}}
 
 
-def sheet(name, made, draw_fn=None):
+def drawn(name, made):
     """Four sides and up to eight clips, drawn by the engine itself."""
-    from .render import render
+    from .render import glimpse
     from .scene import Shot
-    from .figures import font
-    draw = draw_fn or render
     low, high = bounds(made, "none")
     tiles = []
     for angle, word in ((0, "front"), (45, "turned"), (90, "side"), (180, "back")):
@@ -234,60 +368,78 @@ def sheet(name, made, draw_fn=None):
         q = made.points(0, "none", 20000) @ np.array([[np.cos(a), np.sin(a), 0], [-np.sin(a), np.cos(a), 0], [0, 0, 1]])
         tiles.append((word, (q.min(0), q.max(0)), {"rotation": [0, 0, angle], "clip": "none"}))
     for c in made.clips[:8]:
-        at = round(.4*c.length, 4)
+        at = round(.6*rests(c)+.4*c.length, 4)
         tiles.append((f"{c.name}  {c.length:.1f} s", bounds(made, c.name, (at,)), {"clip": [{"clip": c.name, "start": at}]}))
     pictures = []
     for word, box, looks in tiles:
-        take = draw(Shot(stage(name, box, looks, "square")), "preview", {"at": 0, "size": "hd"}, "0"*20)
-        im = Image.open(take["file"]).convert("RGB").resize((640, 640), Image.LANCZOS)
-        ImageDraw.Draw(im).text((320, 626), word if len(word) < 44 else word[:42]+"…", font=font(24), fill="white", stroke_width=3, stroke_fill="black", anchor="mb")
+        im = glimpse(Shot(stage(name, box, looks, "square")), at=0, size="hd").resize((640, 640), Image.LANCZOS)
+        ImageDraw.Draw(im).text((320, 626), word if len(word) < 44 else word[:42]+"…", font=font(24, word), fill="white", stroke_width=3, stroke_fill="black", anchor="mb")
         pictures.append(im)
     page = Image.new("RGB", (2560, 640*((len(pictures)+3)//4)), "#8f9c98")
     for k, im in enumerate(pictures):
         page.paste(im, (k%4*640, k//4*640))
-    page.save(HOME/name/"sheet.png")
-    return str(HOME/name/"sheet.png")
+    return page
 
 
-def advance(source, change=None, height=None, way="cli", draw_fn=None):
+def sheet(name):
+    """A model, what is kept of it and the sheet of the two. Another run may change it meanwhile. Then all three are of the new one."""
+    while True:
+        with alone(HOME):
+            made, saved = load(name), kept(name)
+            mark = (HOME/name/"model.json").stat().st_mtime_ns
+        still = lambda: (folder(name)/"model.json").stat().st_mtime_ns == mark
+        try:
+            page = drawn(name, made)
+        except Problem:
+            if still():
+                raise
+            continue
+        with alone(HOME):
+            if still():
+                put(HOME/name/"sheet.png", page)
+                return made, saved, str(HOME/name/"sheet.png")
+
+
+def advance(source, change=None, height=None, way="cli"):
     """Bring in a model file or change one that is here, and say what comes next. The same fields as for a picture."""
-    fresh = str(source).lower().endswith(KINDS)
+    fresh, patience = str(source).lower().endswith(KINDS), 30 if way == "mcp" else 600
     if fresh:
-        name, saved = take_in(Path(source).expanduser(), change, height)
+        name, saved = take_in(Path(source).expanduser(), change, height, patience=patience)
     else:
-        here = folder(source)
-        name, saved = source, json.loads((here/"model.json").read_text())
+        folder(source)
+        name, saved = source, kept(source)
         if change or height:
             if not Path(saved["source"]["path"]).is_file():
                 raise Problem("model", "Its file is no longer where it was. Run bring with the path of the file")
-            name, saved = take_in(saved["source"]["path"], change, height, name)
+            name, saved = take_in(saved["source"]["path"], change, height, name, patience)
 
     def say(**q):
-        if way == "mcp":
+        if way == "mcp" and not LOCAL_IMPORT:
             return {"tool": "ashen_bring", "arguments": {"model": name, **q}}
-        if way == "call":
+        if way == "call" and not LOCAL_IMPORT:
             return {"action": "bring", "model": name, **q}
-        return f"./run.sh agent bring {name}"+"".join(f" --{k} {shlex.quote(json.dumps(v))}" for k, v in q.items())
+        return f"./run.sh agent bring {shlex.quote(str(name))}"+"".join(f" --{k} {shlex.quote(json.dumps(v))}" for k, v in q.items())
 
 
-    made = load(name)
+    made, saved, look = sheet(name)
     meta, report = saved["meta"], saved["report"]
     size = report["size_m"]
-    look = sheet(name, made, draw_fn=draw_fn)
-    clips = [dict(clip=c.name, seconds=round(c.length, 3)) for c in made.clips]
+    clips = [dict(clip=c.name, seconds=round(c.length, 3), **({"start": round(q, 3)} if (q := rests(c)) > .05 else {})) for c in made.clips]
     from .agent import save
     # A film to start from: it plays its first clip, or turns once so every side is seen.
-    first = {"clip": made.clips[0].name} if made.clips else {}
-    seconds = round(min(max(made.clips[0].length, 2), 10), 2) if made.clips else 6
-    if made.clips:
-        film = stage(name, bounds(made, made.clips[0].name, np.linspace(0, seconds, 9)), first, duration=seconds)
+    clip = made.clips[0].name if made.clips else None
+    begins = clips[0].get("start", 0) if clips else 0
+    first = {"clip": [{"clip": clip, "start": begins}] if begins else clip} if clips else {}
+    seconds = round(min(max(made.clips[0].length-begins, 2), 10), 2) if clips else 6
+    if clips:
+        film = stage(name, bounds(made, clip, begins+np.linspace(0, seconds, 9)), first, duration=seconds)
     else:                                              # turning, it sweeps a circle round its origin
         low, high = bounds(made)
         r = float(np.hypot(*np.maximum(abs(low), abs(high))[:2]))
         film = stage(name, ([-r, -r, low[2]], [r, r, high[2]]), first, duration=seconds)
         film["tracks"] = {"objects.model.rotation": [[0, [0, 0, 0]], [seconds, [0, 0, 360]]]}
     scene = save(film)
-    follow = ({"tool": "ashen_render", "arguments": {"scene": scene}} if way == "mcp" else {"action": "render", "scene": scene} if way == "call" else f"./run.sh agent render {scene}")
+    follow = ({"tool": "ashen_render", "arguments": {"scene": scene}} if way == "mcp" else {"action": "render", "scene": scene} if way == "call" else f"./run.sh agent render {shlex.quote(str(scene))}")
     answer = dict(model=name, look=look, size_m=size, polygons=report["polygons"], clips=clips, materials=report["pictures"], bones=len(meta["bones"]))
     for k in ("shapes", "cameras", "lights"):
         if meta[k]:
@@ -295,7 +447,7 @@ def advance(source, change=None, height=None, way="cli", draw_fn=None):
     if meta["notes"]:
         answer["notes"] = meta["notes"][:12]
     lost = [] if saved["own"].get("without_pictures") else meta["lost"]
-    use = {"json": {"shape": "model", "model": name, **first, "material": "floor"}, "python": f's.model("{name}"'+(f', clip={made.clips[0].name!r})' if made.clips else ")")}
+    use = {"json": {"shape": "model", "model": name, **first, "material": "floor"}, "python": f's.model("{name}"'+(f', clip={first["clip"]!r})' if clips else ")")}
     if lost:
         many = len(lost) > 1
         missing = [dict(material=m, use=use, picture=p) for m, use, p in lost]

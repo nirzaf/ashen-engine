@@ -250,7 +250,9 @@ def look(mat, shelf, inked):
         if rest is None:
             continue
         lies = {}
-        while m := re.match(r"-(\w+)((?:\s+(?:on|off|[-+.\deE]+(?=\s)|[rgbmlz](?=\s)|sphere|cube_\w+))+)\s+(.+)", rest):      # how it lies comes before its name
+        words = r"((?:\s+(?:on|off|[-+.\deE]+(?=\s)|[rgbmlz](?=\s)|sphere|cube_\w+)){1,%d})\s+(.+)"
+        # How it lies comes before its name, which can start with a number too, so no option takes more words than it has.
+        while m := re.match(r"-([ost])"+words % 3, rest) or re.match(r"-(mm)"+words % 2, rest) or re.match(r"-(\w+)"+words % 1, rest):
             lies[m[1]], rest = [float(x) for x in re.findall(r"(?<!\S)[-+]?\.?\d[\d.]*(?:[eE][-+]?\d+)?(?!\S)", m[2])], m[3]
         name = rest.strip().strip('"').replace("<UDIM>", "1001")
         if use == "base" and lies:

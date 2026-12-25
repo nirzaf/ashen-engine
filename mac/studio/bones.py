@@ -4,6 +4,7 @@ A skeleton is a set of named limbs. A limb is a line of joints that grows on ano
 one that grows on nothing is the trunk. Every point of a body follows the bones it lies along, so
 skin, clothes, hair, horns and eyes all move by the same rule."""
 from concurrent.futures import ThreadPoolExecutor
+from copy import copy
 from hashlib import sha256
 import json
 
@@ -15,12 +16,12 @@ from scipy.sparse.csgraph import connected_components
 from scipy.spatial.transform import Rotation
 
 from ashen_core import Mesh
-from .moves import Mover
+from .moves import Mover, steered
 from .sculpt import rotate
 
 POOL = ThreadPoolExecutor()
 SPAN = 6                                         # samples between two joints
-BIND = np.dtype([("weight", "u2", 4), ("bone", "u1", 4), ("middle", "f4", 3), ("loose", "f4")])      # CoreBind in Core.metal
+BIND = np.dtype([("weight", "u2", 4), ("bone", "u1", 4), ("middle", "f4", 3), ("loose", "f4"), ("fall", "f2"), ("own", "u2")])      # CoreBind in Core.metal
 smooth = lambda a, b, x: (lambda t: t*t*(3-2*t))(np.clip((x-a)/(b-a), 0, 1))
 
 
@@ -109,7 +110,7 @@ class Skeleton:
     def standing(self, t, do=(), pose=None, life=0., heading=None):
         """Where every bone is at time t: turns and shifts in its own frame, and where the whole of it has gone."""
         if isinstance(pose, (list, tuple)):
-            a, b, u = between_poses(pose, t); ends = [(q, g, f+k.get("heading", 0)) for k in (a, b) if k for q, g, f in [self.turned(t, do, k.get("pose"), life, heading)]]; made = self.mover.blend(*ends, u) if b else ends[0]
+            a, b, u = between_poses(pose, t); do, way = steered(do, pose); ends = [(q, g, f+(k.get("heading", 0) if way is None else way)) for k in (a, b) if k for q, g, f in [self.turned(t, do, k.get("pose"), life, heading)]]; made = self.mover.blend(*ends, u) if b else ends[0]
         else: made = self.turned(t, do, pose, life, heading)
         total, go, face = made; R, T = self.turns(total); F = rotate(0, 0, face).astype(float); return F @ R, (T+go) @ F.T
 
@@ -125,14 +126,48 @@ class Skeleton:
         """How much every bone's surroundings swell with a breath, as a share of their thickness."""
         out = np.zeros(self.start[-1]); i = self.order[0]; a, b = self.start[i], self.start[i+1]; out[a+(b-a > 1):b] = .011*life*(.5+.5*np.sin(1.9*t)); return out
 
-    def trailing(self, t, do=(), pose=None, life=0., heading=None):
-        """How far whatever hangs loose lags behind each bone. It swings on it like a weight on a spring, and only a change of pace shows."""
-        key = json.dumps([do, pose, life]), heading; seen = self.__dict__.setdefault("_seen", {}).setdefault(key, {}); n = int(np.floor(t*60)); f = t*60-n; w = np.r_[SWING*(1-f), 0]+np.r_[0, SWING*f]
+    def trailing(self, t, do=(), pose=None, life=0., heading=None, wind=None, carry=None):
+        """How far whatever hangs loose lags behind each bone, for short, middling and long things, and the air each bone feels.
+        A thing swings on its bone like a weight on a spring, and only a change of pace shows. `wind` blows in the figure's own
+        frame, in metres a second. `carry` tells where a scene that moves the figure has it at any time, as a turn and a place."""
+        key = json.dumps([do, pose, life]), heading, carry; seen = self.__dict__.setdefault("_seen", {}).setdefault(key, {}); n = int(np.floor(t*60)); f = t*60-n
+        w = np.c_[SWINGS*f, np.zeros(3)]+np.c_[np.zeros(3), SWINGS*(1-f)]; v = np.r_[DRAG*f, 0]+np.r_[0, DRAG*(1-f)]      # the newest sample comes first, and gains as t nears it
+
+        def placed(k):
+            if k >= 0: return carry(k/60)
+            (R, a), (_, b) = carry(0.), carry(-k/60); return R, 2*np.asarray(a)-b      # it was already on its way when the scene began
 
         def matrix(k):
-            if k not in seen: R, T = self.standing(k/60, do, pose, life, heading); seen[k] = np.concatenate((R, T[:, :, None]), 2)
+            if k not in seen:
+                R, T = self.standing(k/60, do, pose, life, heading)
+                if carry: C, c = placed(k); R, T = C @ R, T @ C.T+c
+                seen[k] = np.concatenate((R, T[:, :, None]), 2)
             return seen[k]
-        past = np.stack([matrix(n+1-k) for k in range(len(w))]); [seen.pop(k) for k in [k for k in seen if k < n-240 or k > n+240]]; R, T = self.standing(t, do, pose, life, heading); return np.tensordot(w[::1], past, 1)-np.concatenate((R, T[:, :, None]), 2), R, T
+        past = np.stack([matrix(n+1-k) for k in range(w.shape[1])]); [seen.pop(k) for k in [k for k in seen if k < n-240 or k > n+240]]; R, T = self.standing(t, do, pose, life, heading); now = np.concatenate((R, T[:, :, None]), 2); mid = np.c_[self.round[:, :, :3].mean(1), np.ones(len(R))]
+        if carry: C, c = carry(t); C = np.linalg.inv(C); past = np.einsum("ij,kbjl->kbil", C, past); past[..., 3] -= C @ c
+        speed = np.einsum("k,kbij,bj->bi", v, past, mid); return np.tensordot(w, past, 1)-now, (0. if wind is None else np.asarray(wind, float))-speed, R, T
+
+    @property
+    def round(self):
+        """The body around every bone at rest: its two ends and how thick it is there. What is too small to hold hair off counts for nothing."""
+        if not hasattr(self, "_round"):
+            out, flat = np.zeros((self.start[-1], 2, 4), "f4"), np.zeros(self.start[-1], "f4")
+            for i, l in enumerate(self.limbs):
+                j, r = (l.joints, l.radii) if len(l.joints) > 1 else (np.repeat(l.joints, 2, 0), np.repeat(l.radii, 2)); a = self.start[i]
+                for e in (0, 1): out[a:a+len(j)-1, e] = np.c_[j[e:len(j)-1+e], r[e:len(j)-1+e]]
+                if l.kind not in ("finger", "eye", "lid", "wing"): flat[a:a+len(j)-1] = 1/l.flat
+            self._round, self.flat = out, flat
+        return self._round
+
+    def beyond(self, b, p):
+        """How far out of the body around bone b points at rest are."""
+        return around(np.concatenate((np.zeros((1, 15, 4), "f4"), self.round[b][None], np.full((1, 1, 4), self.flat[b])), 1), p[None])[1][0, :, 0]
+
+    def told(self, t, R, T, late=None, swell=None, air=None, life=0.):
+        """Bones as the GPU reads them, with all that hanging things need."""
+        out = told(R, T, late, swell); out[:, 15:17] = self.round; out[:, 17, 0] = self.flat; out[:, 14, 3] = t; out[:, 17, 1] = .35*life
+        if air is not None: out[:, 14, :3] = air
+        return out
 
     def places(self, R, T):
         """Where the joints are, by name."""
@@ -148,13 +183,23 @@ def between_poses(poses, t):
     return own[k-1], own[k], (t-left)/max(own[k]["at"]-left, 1e-6)
 
 
-def swing(beat=1.5, loss=.42, long=54):
+def swing(beat=1.5, loss=.42, long=90):
     """The way a weight on a spring answers its hand, sampled at 60 a second. It keeps up with a steady pace."""
     x = np.arange(long)/60; o = 2*np.pi*beat; d = o*np.sqrt(1-loss**2); h = np.exp(-loss*o*x)*(2*loss*o*np.cos(d*x)+o*(1-2*loss**2)/np.sqrt(1-loss**2)*np.sin(d*x)); e = np.exp(-loss*o*x)
     A = np.array([[e.sum(), (e*x).sum()], [(e*x).sum(), (e*x*x).sum()]]); a, b = np.linalg.solve(A, [1-h.sum()/60, -(h*x).sum()/60]); return h/60+e*(a+b*x)
 
 
-SWING = swing()
+def pace(over=.15, long=90):
+    """How fast something goes, from where it was, sampled at 60 a second and evened out over a moment."""
+    g = np.exp(-np.arange(long-1)/60/over); g /= g.sum(); return 60*(np.r_[g, 0]-np.r_[0, g])
+
+
+SWINGS, DRAG = np.stack([swing(*q) for q in ((2.3, .36), (1.4, .32), (.95, .3))]), pace()      # a thing 7 cm long, one of 21 and one of 64
+
+
+def blown(wind, t):
+    """How a wind that changes moves what hangs. It leans over a moment later, and swings back past where it hung."""
+    return np.tensordot(SWINGS[1], [wind(t-k/60) for k in range(SWINGS.shape[1])], 1)
 
 
 # ---- which bones move which points --------------------------------------------------------
@@ -243,18 +288,20 @@ class Binding:
                 k = np.concatenate(k, 1); w[np.ix_(some_, held)] = have[some_, None]*k/np.maximum(k.sum(1, keepdims=True), 1e-12)
         list(POOL.map(some, cut)); return W
 
-    def bind(self, p, W=None, loose=0., whole=None, middle=None):
-        """Everything the GPU needs to move these points. `whole` numbers pieces that are too hard to bend."""
+    def bind(self, p, W=None, loose=0., whole=None, middle=None, fall=0., own=.5, bends=None):
+        """Everything the GPU needs to move these points. `whole` numbers pieces that are too hard to bend,
+        except those marked in `bends`, or those with a joint inside where nothing is marked.
+        What is `loose` swings, `fall` below what holds it, and `own` sets each lock apart from the next, from 0 to 1."""
         s = self.s; W = self.weights(p) if W is None else W
         if whole is not None:
-            n = whole.max()+1; size = np.maximum(np.bincount(whole, minlength=n), 1); mean = np.stack([np.bincount(whole, W[:, b], n) for b in range(W.shape[1])], 1)/size[:, None]; stiff = ~self.jointed(p, whole, n, mean); some = stiff[whole]; W = W.copy(); W[some] = mean[whole[some]]
+            n = whole.max()+1; size = np.maximum(np.bincount(whole, minlength=n), 1); mean = np.stack([np.bincount(whole, W[:, b], n) for b in range(W.shape[1])], 1)/size[:, None]; stiff = ~(self.jointed(p, whole, n, mean) if bends is None else bends); some = stiff[whole]; W = W.copy(); W[some] = mean[whole[some]]
         if W.shape[1] < 4: W = np.pad(W, ((0, 0), (0, 4-W.shape[1])))
         top = np.argpartition(-W, 3, axis=1)[:, :4]; w = np.take_along_axis(W, top, 1); w = w-np.partition(W, -5, axis=1)[:, -5:-4] if W.shape[1] > 4 else w; w[w < .002] = 0;   # what the fifth has is taken off the four, so none ever drops out at once
         w /= np.maximum(w.sum(1, keepdims=True), 1e-6)
         A, B = self.ends(); top = np.minimum(top, len(A)-1); out = np.zeros(len(p), BIND); out["bone"] = top; out["weight"] = np.round(w*65535); c = np.zeros((len(p), 3), "f4")
         for k in range(4):                                               # the middle of the limb beside each point
             a, v = A[top[:, k]], (B-A)[top[:, k]]; u = np.clip(((p-a)*v).sum(1)/np.maximum((v*v).sum(1), 1e-9), 0, 1)[:, None]; c += w[:, k:k+1]*(a+u*v)
-        out["middle"] = c if middle is None else np.where(np.isfinite(middle), middle, c); out["loose"] = loose; return out
+        out["middle"] = c if middle is None else np.where(np.isfinite(middle), middle, c); out["loose"] = loose; out["fall"] = fall; out["own"] = np.round(np.multiply(own, 65535)); return out
 
     def ends(self):
         A, B = [], []
@@ -283,19 +330,44 @@ def lumps(corners, count):
 
 # ---- a mesh in a pose ---------------------------------------------------------------------
 def told(R, T, late=None, swell=None):
-    """Bones as the GPU reads them."""
-    out = np.zeros((len(R), 8, 4), "f4"); out[:, :3, :3], out[:, :3, 3] = R, T; out[:, 3] = Rotation.from_matrix(R).as_quat()
-    if late is not None: out[:, 4:7] = late
-    if swell is not None: out[:, 7, 0] = swell
+    """Bones as the GPU reads them, CoreBone in Core.metal."""
+    out = np.zeros((len(R), 18, 4), "f4"); out[:, :3, :3], out[:, :3, 3] = R, T; out[:, 3] = Rotation.from_matrix(R).as_quat()
+    if late is not None: out[:, 4:13] = late.transpose(1, 0, 2, 3).reshape(-1, 9, 4)
+    if swell is not None: out[:, 13, 0] = swell
     return out
 
 
 def bent(p, bind, bones):
     """What the GPU does, for a few points."""
     w = bind["weight"]/np.float32(65535); B = bones[bind["bone"]]; c = bind["middle"]; q = B[:, :, 3].copy(); flip = (q*q[:, :1]).sum(2) < 0; q[flip] *= -1; q = (q*w[..., None]).sum(1); q /= np.maximum(np.linalg.norm(q, axis=1, keepdims=True), 1e-9)
-    M, L = (np.einsum("nk,nkij->nij", w, B[:, :, a:a+3]) for a in (0, 4)); v = p-c; t = 2*np.cross(q[:, :3], v); v = v+q[:, 3:]*t+np.cross(q[:, :3], t); s = 1+(w*B[:, :, 7, 0]).sum(1, keepdims=True)
-    lag = np.einsum("nij,nj->ni", L[:, :, :3], p)+L[:, :, 3]; lag -= v*np.minimum(0, (lag*v).sum(1)/np.maximum((v*v).sum(1), 1e-12))[:, None]
-    return np.einsum("nij,nj->ni", M[:, :, :3], c)+M[:, :, 3]+v*s+bind["loose"][:, None]*lag
+    turned = lambda q, v: v+q[:, 3:]*(t := 2*np.cross(q[:, :3], v))+np.cross(q[:, :3], t); s = 1+(w*B[:, :, 13, 0]).sum(1, keepdims=True); M = np.einsum("nk,nkij->nij", w, B[:, :, :3]); out = np.einsum("nij,nj->ni", M[:, :, :3], c)+M[:, :, 3]+turned(q, p-c)*s
+    if len(m := np.flatnonzero((bind["loose"] > 0) & (bind["fall"] > 0))): out[m] = hung(p[m], bind[m], bones, out[m], turned(q[m], np.tile(np.float32([0, 0, -1]), (len(m), 1))))
+    return out
+
+
+def around(b, p):
+    """coreRound in Core.metal, for bones by points: the way out of the body around each bone, and how far out they are."""
+    flat = np.ones((len(b), 1, 3), "f4"); flat[:, 0, 1] = b[:, 17, 0]; u = b[:, None, 15, :3]*flat; v = b[:, None, 16, :3]*flat-u; q = p*flat-u; t = np.clip((q*v).sum(2, keepdims=True)/np.maximum((v*v).sum(2, keepdims=True), 1e-12), 0, 1); d = q-t*v; far = np.sqrt((d*d).sum(2, keepdims=True)); n = d*flat
+    return n/np.maximum(np.sqrt((n*n).sum(2, keepdims=True)), 1e-7), (far-(b[:, None, 15, 3:]*(1-t)+b[:, None, 16, 3:]*t))/b[:, None, 17, :1]
+
+
+def hung(p, bind, bones, place, rest):
+    """coreHang in Core.metal: where something that hangs is."""
+    size = lambda v: np.linalg.norm(v, axis=1, keepdims=True); w = bind["weight"]/np.float32(65535); B = bones[bind["bone"]]; fall, own, much = (x.astype("f4")[:, None] for x in (bind["fall"], bind["own"]/65535, bind["loose"])); down = np.float32([0, 0, -1])
+    beat = np.clip(np.log2(np.maximum(fall*(.75+.6*own), 1e-4)/.07)/1.6, 0, 2); low = np.minimum(beat.astype(int), 1); each = np.einsum("nk,nkbij,nj->nbi", w, B[:, :, 4:13].reshape(*B.shape[:2], 3, 3, 4), np.c_[p-fall*down, np.ones(len(p))]); at = np.arange(len(p)); lag = each[at, low[:, 0]]*(1-beat+low)+each[at, low[:, 0]+1]*(beat-low)
+    air = np.einsum("nk,nkj->nj", w, B[:, :, 14]); stir = (w*B[:, :, 17, 1]).sum(1, keepdims=True); wind, t = air[:, :3], air[:, 3:]-.35*np.sqrt(fall); speed = size(wind); q = place-.6*wind*t; a = np.float32([1.7, 2.3, 1.9])*(t*(1+.15*speed))+own*np.float32([6.28, 3.1, 4.7]); (x, y, z), (i, j, k) = q.T, a.T
+    waves = np.stack((np.sin(i+3.1*y+2*z)+.6*np.sin(2.1*j+5*x), np.sin(j+2.7*z+3*x)+.6*np.sin(1.7*k+5*y), .5*np.sin(k+2.9*x+3*y)), 1)/1.6; wind = wind*(1+.4*waves[:, 1:2])+(stir+.3*speed)*waves; wind = wind*size(wind)/10*fall/(fall+.07)
+    way = rest*(1-much)+down*much+much*(lag/fall+wind)+down*1e-4; lean = fall*(way/size(way)-rest); some = bones[bones[:, 17, 0] > 0]
+
+    def beside(b, p): n, far = around(b, (p-b[:, None, :3, 3]) @ b[:, :3, :3]); return n @ b[:, :3, :3].transpose(0, 2, 1), far
+    if len(some):
+        n, far = beside(some, place); far = far-some[:, None, 17, 2:3]; out = (np.exp(-np.maximum(far, 0)/.03)*n).sum(0); out /= np.maximum(size(out), 1e-10); into = np.maximum(-(lean*out).sum(1, keepdims=True)-.4*np.maximum(far.min(0), 0), 0); long = np.maximum(size(lean), 1e-9)
+        lean = (lean+into*out)*(1-.7*np.clip(into/long, 0, 1))
+    place = place+lean
+    if len(some):
+        for k in np.flatnonzero(beside(some, place)[1].min((1, 2)) < .05+some[:, 17, 2]):  # those far from every point push nothing
+            b = some[k:k+1]; over = b[0, 17, 2]; (n,), (now,) = beside(b, place); place = place+np.maximum(np.minimum(around(b, p[None])[1][0], over)-now, 0)*(now < over)*n
+    return place
 
 
 def outer(p, bind, count, ways=26):
@@ -311,5 +383,23 @@ class Bent(Mesh):
     """A mesh at rest and the bones that bend it. Only the bones travel, and the GPU does the rest."""
 
     def __init__(self, rest, bind, bones, some):
-        self.rest, self.bind, self.bones = rest, bind, bones; self.reach = self.positions = bent(rest.positions[some], bind[some], bones).astype("f4"); self.corners = rest.corners
+        """`some` are the points that show how far it reaches. Without `bind`, they come with their places on the bones, and `rest` knows the others."""
+        self.rest, self.bones, self.corners = rest, bones, rest.corners; p, b = (rest.positions[some], bind[some]) if bind is not None else some; self.reach = self.positions = bent(p, b, bones).astype("f4")
+        if bind is not None: self.bind = bind
         if hasattr(rest, "alive"): self.alive = rest.alive
+
+    def __getattr__(self, k):
+        if k != "bind" or "rest" not in self.__dict__: raise AttributeError(k)
+        return self.rest.bind
+
+    @property
+    def ends(self): return self.positions.min(0), self.positions.max(0)
+
+    def seen(self, dot):
+        """The same pose in as many points as a picture shows that has `dot` metres of it in one dot."""
+        rest = self.rest.seen(dot) if hasattr(self.rest, "seen") else self.rest
+        if rest is self.rest: return self
+        if not hasattr(rest, "bind"): rest.bind = self.rest.tie(rest.own)
+        made = self.__dict__.setdefault("made", {})
+        if id(rest) not in made: out = copy(self); del out.made; out.rest, out.corners = rest, rest.corners; made[id(rest)] = out
+        return made[id(rest)]

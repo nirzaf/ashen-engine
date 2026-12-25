@@ -14,6 +14,7 @@ from . import human, match as match_
 from .bones import bent, told
 from .clay import held, keep
 from .match import JOINTS
+from .pictures import opened
 from .schema import Problem
 
 TRUNK = ("neck", "left shoulder", "right shoulder", "left hip", "right hip")
@@ -23,7 +24,7 @@ EDGES = 'Name whose outline each line is, in pixels of the picture: {"left_leg":
 
 def shows(name, q):
     """Whether a picture of `match` shows the whole figure or its face."""
-    return q.get("shows") or ("body" if name == "body" or any(k in JOINTS for k in q.get("points") or {}) else "face")
+    return q.get("shows") or ("body" if name == "body" or q.get("same") and not q.get("points") or any(k in JOINTS for k in q.get("points") or {}) else "face")
 
 
 SIDE = {"front": 0., "right": 90., "back": 180., "left": -90.}
@@ -104,7 +105,7 @@ def painted(doc, made, fig, found):
     todo = {k: q for k, q in pictures(doc).items() if q.get("paint") and k in found}; images, views, posed = {}, {}, {}; binds = fig.tied(); parts = doc["parts"]
     skip = [n for n in made if "eye" in parts.get(n, {}) or parts.get(n, {}).get("grow") in ("lashes", "brows") or parts.get(n, {}).get("from") == "teeth" or n == "glasses"]; pick = [n for n in made if n in parts and n not in skip]
     for k, q in todo.items():
-        d = found[k]; images[k] = (np.asarray(ImageOps.exif_transpose(Image.open(Path(q["picture"]).expanduser())).convert("RGB"), "f4")/255)**2.2; views[k] = match_.View(d["view"], d["far"], d["mid"]); bones = stood(fig, d["pose"]); posed[k] = {}
+        d = found[k]; images[k] = (np.asarray(opened(Path(q["picture"]).expanduser()).convert("RGB"), "f4")/255)**2.2; views[k] = match_.View(d["view"], d["far"], d["mid"]); bones = stood(fig, d["pose"]); posed[k] = {}
         for n in {*pick, *skip}:
             f, b = fig.meshes[n], binds[n][0]; at = np.concatenate([bent(f.positions[i:i+60000], b[i:i+60000], bones) for i in range(0, len(b), 60000)]); tip = np.concatenate([bent(f.positions[i:i+60000]+f.normals[i:i+60000]*.002, b[i:i+60000], bones) for i in range(0, len(b), 60000)])-at
             posed[k][n] = (at*100).astype("f4"), (tip/np.maximum(np.linalg.norm(tip, axis=1, keepdims=True), 1e-9)).astype("f4")
@@ -150,9 +151,9 @@ def standing(figure, name):
 def compared(doc, done, say, name, last, base):
     """What to do next with a figure that is laid beside a picture of all of it."""
     q = doc["match"][name]; marks = q.get("points") or {}; w, h = ImageOps.exif_transpose(Image.open(Path(q["picture"]).expanduser())).size; left = [k for k in JOINTS if k not in marks]; joints = [k for k in marks if k in JOINTS]
-    spot = lambda ks: {k: [round(w*(.4+.05*(i % 4))), round(h*(.2+.05*i))] for i, k in enumerate(ks)}; base = {**base, "places": [*JOINTS, *base["places"]]}
+    same = q.get("same"); spot = lambda ks: {k: [round(w*(.4+.05*(i % 4))), round(h*(.2+.05*i))] for i, k in enumerate(ks)}; base = {**base, "places": [*JOINTS, *base["places"]]}
     if name not in getattr(done, "stood", {}):
-        return dict(step=f"beside {name}: mark its joints", do="Look at the sheet: your picture with its pixels ruled on the left, then your figure with its joints named. Read off where the picture shows them, all sixteen if you can and at least eight, with three of neck, shoulders and hips, and send them with `change`. A joint is in the middle of the limb, not on its edge: an ankle is where the foot bends, toes are its tip, knuckles are where the fingers begin. Left means the figure's own left. Leave out what is hidden. Add chin, nose tip and the outer corners of the eyes if you can see them, for the tilt of the head. The numbers in `change` are only an example. "+("Send `box` as [left, top, right, bottom] in pixels to see a part of the picture larger, feet and hands above all. " if "box" not in q else ""), change=say(set={"match": {name: {"points": spot((left or list(JOINTS))[:8])}}}), next=say(near=name), ready=False, **base)
+        return dict(step=f"beside {name}: mark its joints", do="Look at the sheet: your picture with its pixels ruled on the left, then your figure with its joints named. Read off where the picture shows them, "+("four or more," if same else "all sixteen if you can and at least eight, with three of neck, shoulders and hips,")+" and send them with `change`. A joint is in the middle of the limb, not on its edge: an ankle is where the foot bends, toes are its tip, knuckles are where the fingers begin. Left means the figure's own left. Leave out what is hidden. Add chin, nose tip and the outer corners of the eyes if you can see them, for the tilt of the head. The numbers in `change` are only an example. "+("Send `box` as [left, top, right, bottom] in pixels to see a part of the picture larger, feet and hands above all. " if "box" not in q else ""), change=say(set={"match": {name: {"points": spot((left or list(JOINTS))[:4 if same else 8])}}}), next=say(near=name), ready=False, **base)
     d = done.stood[name]; off = d["off"]; worst = sorted(off, key=off.get, reverse=True); mean = round(float(np.mean(list(off.values()))), 2); far = [k for k in worst if off[k] > 3.5][:4]; base.update(off_cm=dict(mean=mean, **{k: off[k] for k in worst[:6]}), proportions=done.doc["proportions"], pose=d["pose"])
     if far or mean > 1.6: return dict(step=f"beside {name}: bring it closer", do="Look at the sheet: the picture, your figure standing the same way, and its other side. Yellow is where the picture has a joint, red how far yours is still off. "+(f"Furthest are {', '.join(f'{k} ({off[k]} cm)' for k in far)}. That is mostly a mark in the wrong spot, or a left for a right: read it off again. null takes a mark away. " if far else "")+"Then send `change`.", change=say(set={"match": {name: {"points": {k: marks[k] for k in (far or worst[:3])}}}}), next=say(near=name), ready=False, **base)
     if not q.get("edges") and "paint" not in q:

@@ -4,8 +4,9 @@ The file is data. Every place and size it states is checked against what is real
 there, and the files it names are only read from its own folder.
 """
 import base64
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import json
+import re
 import struct
 from urllib.parse import unquote_to_bytes
 
@@ -18,13 +19,13 @@ WIDE = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT
 DRAWN = {4: "triangles", 5: "strip", 6: "fan"}
 MOST = 1 << 22, 1 << 28                             # rows of a list that states nothing but its length, and numbers in all such lists
 AGAIN = "Export it again where it was made, or in Blender, "
-COPIES = "It repeats shapes with GPU instancing. "+AGAIN+"with every copy as its own object"
+INSTANCES = "EXT_mesh_gpu_instancing"
 CLOSED = {                                          # what a file may need that Ashen does not open, and what to do
     "KHR_draco_mesh_compression": "Its shapes are packed with Draco. "+AGAIN+"with Compression turned off",
     "EXT_meshopt_compression": "Its shapes are packed with meshopt. "+AGAIN+"without compression",
     "KHR_meshopt_compression": "Its shapes are packed with meshopt. "+AGAIN+"without compression",
-    "KHR_texture_basisu": "Its pictures are KTX2. "+AGAIN+"with PNG or JPEG pictures", "EXT_mesh_gpu_instancing": COPIES}
-OPEN = {"KHR_mesh_quantization", "KHR_texture_transform", "KHR_lights_punctual", "KHR_node_visibility", "KHR_animation_pointer", "KHR_xmp_json_ld",
+    "KHR_texture_basisu": "Its pictures are KTX2. "+AGAIN+"with PNG or JPEG pictures"}
+OPEN = {INSTANCES, "KHR_mesh_quantization", "KHR_texture_transform", "KHR_lights_punctual", "KHR_node_visibility", "KHR_animation_pointer", "KHR_xmp_json_ld",
         "MSFT_lod", "EXT_texture_webp", "EXT_texture_avif", "MSFT_texture_dds"}
 PLAIN = {"KHR_materials_clearcoat": "clear coat", "KHR_materials_sheen": "sheen", "KHR_materials_iridescence": "rainbow shine", "KHR_materials_anisotropy": "brushed shine",
          "KHR_materials_variants": "other choices of color"}
@@ -82,6 +83,9 @@ class File:
         for name in self.root.get("extensionsRequired", ()):
             if name not in OPEN and not str(name).startswith("KHR_materials_"):
                 raise Broken(CLOSED.get(name) or f"The file cannot be shown without {str(name)[:60]}, which Ashen does not know. "+AGAIN+"without it")
+        # Each lookup checks the index. Validate the entire read-only table
+        # just once per file, even for clips with thousands of accessors.
+        self.all = lru_cache(None)(self.all)
         self.buffer = lru_cache(None)(self.buffer)
         self.rows = lru_cache(8)(self.rows)          # parts of a mesh often share their points
 
@@ -96,6 +100,32 @@ class File:
         if whole(k) >= len(found):
             raise Broken(f"The file is damaged: it uses one of its {name} that is not there")
         return found[k]
+
+    @cached_property
+    def color_sets(self):
+        """Group vertex color accessors by material, including the default material."""
+        groups = {}
+        for mesh in self.all("meshes"):
+            for part in mesh.get("primitives", ()):
+                attributes = part.get("attributes", {})
+                if "COLOR_0" in attributes:
+                    groups.setdefault(part.get("material"), []).append(attributes["COLOR_0"])
+        return groups
+
+    @cached_property
+    def uv_sets(self):
+        """Coordinate sets available on every primitive using a material."""
+        groups = {}
+        for mesh in self.all("meshes"):
+            for part in mesh.get("primitives", ()):
+                key = part.get("material")
+                attributes = part.get("attributes", {})
+                sets = {str(i) for i in range(8) if f"TEXCOORD_{i}" in attributes}
+                if key in groups:
+                    groups[key].intersection_update(sets)
+                else:
+                    groups[key] = sets
+        return groups
 
     def link(self, uri, what):
         """The bytes a file carries as text, or where they lie beside it."""
@@ -282,6 +312,15 @@ def curves(file, sampler, width):
     return t, v, {"STEP": 0, "LINEAR": 1, "CUBICSPLINE": 2}[how], slopes
 
 
+def aim(channel):
+    """The node a channel moves and what of it. A pointer says both in one line."""
+    to = channel["target"]
+    said = to.get("extensions", {}).get("KHR_animation_pointer", {}).get("pointer")
+    if m := re.fullmatch(r"/nodes/(\d+)/(translation|rotation|scale|weights)", str(said)):
+        return int(m[1]), m[2]
+    return to.get("node"), to["path"]
+
+
 def moves(file, nodes, begin, weights, stem):
     """Every clip. `begin` says where the shapes and the fourth numbers of turns start among the channels."""
     out, notes = [], []
@@ -289,7 +328,7 @@ def moves(file, nodes, begin, weights, stem):
     for a, name in zip(file.all("animations"), named):
         rows = []
         for c in a["channels"]:
-            node, path = c["target"].get("node"), c["target"]["path"]
+            node, path = aim(c)
             if node is None:
                 notes.append("Clips that move something other than nodes and face shapes are left out")
                 continue
@@ -310,10 +349,14 @@ def moves(file, nodes, begin, weights, stem):
                 v[1:] *= np.cumprod(np.where((v[1:]*v[:-1]).sum(1) < 0, -1, 1))[:, None]
                 angle = np.append(np.arccos(np.clip((v[1:]*v[:-1]).sum(1), -1, 1)), 0)
                 mode, slopes = np.where(angle > 1e-4, 4, 1), np.stack((angle, 0*angle), 1)[..., None].repeat(4, 2)
+            elif path == "rotation" and mode == 2:           # these go the way they are written, the long way round too. Only where the middle is no turn at all, one key and its negative, is there nothing to go by
+                wide, sign = np.diff(t)[:, None]/8, np.ones(len(t))
+                sign[1:] = np.cumprod(np.where(np.linalg.norm(v[:-1]/2+wide*slopes[:-1, 0]+v[1:]/2-wide*slopes[:-1, 1], axis=1) < 1e-6, -1, 1))
+                v, slopes = v*sign[:, None], slopes*np.stack((sign, np.append(sign[1:], 1)), 1)[..., None]
             mode = np.broadcast_to(mode, len(t))
             rows += [(ch, 0, (t, v[:, k], mode, slopes[:, 0, k], slopes[:, 1, k], np.full((len(t), 2), 1/3))) for k, ch in enumerate(where)]
         if rows:
-            out.append(clip(name, named, stem, out, 0, 0, [(1., False)], rows))
+            out.append(clip(name, named, stem, out, 0, max(k[0][-1] for _, _, k in rows), [(1., False)], rows))      # glTF counts from 0, and what starts later waits
     return out, notes
 
 
@@ -323,8 +366,9 @@ def poses(file, meshes, nodes):
     played = {}
     for i, a in enumerate(file.all("animations")):
         for c in a["channels"]:
-            if c["target"]["path"] == "weights" and "node" in c["target"]:
-                played.setdefault(c["target"]["node"], []).append((i, a["samplers"][whole(c["sampler"])]))
+            node, path = aim(c)
+            if path == "weights" and node is not None:
+                played.setdefault(node, []).append((i, a["samplers"][whole(c["sampler"])]))
     channels, names, amounts, known = {}, [], [], {}
     for i, node in enumerate(nodes):
         mesh = meshes[node["mesh"]] if "mesh" in node else {}
@@ -350,17 +394,18 @@ def poses(file, meshes, nodes):
 @careful
 def look(file, key, shelf):
     """What the file says about one material."""
-    worn = [p for m in file.all("meshes") for p in m.get("primitives", ()) if p.get("material") == key and "COLOR_0" in p["attributes"]]
-    inked = [file.one("accessors", p["attributes"]["COLOR_0"]) for p in worn]
+    worn = file.color_sets.get(key, ())
+    inked = [file.one("accessors", k) for k in worn]
     if key is None:
         return dict(pictures={}, missing=[], color=np.ones(3) if worn else np.full(3, .5), opacity=1., rough=.65, metal=0., glow=np.zeros(3), bright=np.ones(3), exact=True)
     mat = file.one("materials", key)
     more, pbr = mat.get("extensions", {}), mat.get("pbrMetallicRoughness", {})
-    notes, missing, pictures, places = [], [], {}, {}
+    notes, missing, pictures, places, samplers = [], [], {}, {}, {}
+    unlit = "KHR_materials_unlit" in more
     old = more.get("KHR_materials_pbrSpecularGlossiness")
 
     def picture(use, info, word=None):
-        """Find one picture. All pictures of a material lie on the shape the same way here, the way the first one does."""
+        """Find one picture and the coordinates that place it on the surface."""
         if not info:
             return
         tex = file.one("textures", info["index"])
@@ -371,9 +416,12 @@ def look(file, key, shelf):
             return
         lies = info.get("extensions", {}).get("KHR_texture_transform", {})
         way = (str(whole(lies.get("texCoord"), whole(info.get("texCoord"), 0))), *numbers(lies.get("offset"), (0, 0), 2), *numbers(lies.get("scale"), (1, 1), 2), float(numbers(lies.get("rotation"), 0, 0)))
-        if places.setdefault("way", way) != way:
+        first = places.setdefault("way", way)
+        if (first != way and not shelf.map_transforms or
+                first[0] != way[0] and way[0] not in file.uv_sets.get(key, ())):
             notes.append(f"its {USES[use]} picture lies on the shape in another way than the others and is left out")
             return
+        places[use] = way
         one = file.one("images", k)
         name = str(one.get("name") or f"picture {k+1}")
         if "bufferView" in one:
@@ -387,6 +435,9 @@ def look(file, key, shelf):
             missing.append((use if use != "packed" else "rough", name))
         else:
             pictures[use] = (source, word or name)
+            sampler = file.one("samplers", tex["sampler"]) if "sampler" in tex else {}
+            samplers[use] = (whole(sampler.get("wrapS"), 10497), whole(sampler.get("wrapT"), 10497),
+                             whole(sampler.get("minFilter"), 0), whole(sampler.get("magFilter"), 0))
         return k
 
     color = numbers(pbr.get("baseColorFactor"), (1, 1, 1, 1), 4)
@@ -394,7 +445,11 @@ def look(file, key, shelf):
     glow = numbers(mat.get("emissiveFactor"), (0, 0, 0), 3)*float(numbers(more.get("KHR_materials_emissive_strength", {}).get("emissiveStrength"), 1, 0))
     times = {"r": rough, "m": metal}
     shade = mat.get("occlusionTexture")
-    if old is not None:
+    if unlit:
+        # Other maps are fallbacks for viewers without unlit support.
+        picture("base", pbr.get("baseColorTexture"))
+        rough, metal, times = 1., 0., {}
+    elif old is not None:
         color, rough, metal = numbers(old.get("diffuseFactor"), (1, 1, 1, 1), 4), 1-float(numbers(old.get("glossinessFactor"), 1, 0)), 0.
         times = {}
         notes.append("made with specular and gloss, the older way. Metals may look too dark. If so, set its `metallic` and `color`")
@@ -403,30 +458,76 @@ def look(file, key, shelf):
     else:
         picture("base", pbr.get("baseColorTexture"))
         packed = picture("packed", pbr.get("metallicRoughnessTexture"), "metallicroughness")
-    bump = mat.get("normalTexture")
+    bump = None if unlit else mat.get("normalTexture")
     picture("normal", bump)
-    if shade:
+    if shade and not unlit:
         times["a"] = float(np.clip(numbers(shade.get("strength"), 1, 0), 0, 1))
-        if picture("ao", shade) == packed and "ao" in pictures and "packed" in pictures and old is None:       # one picture for all three
+        if (picture("ao", shade) == packed and "ao" in pictures and "packed" in pictures
+                and old is None and places["ao"] == places["packed"]
+                and (not shelf.map_transforms or samplers["ao"] == samplers["packed"])):
             pictures["packed"] = pictures.pop("ao")[0], "orm"
-    if glow.any():
+    if glow.any() and not unlit:
         picture("glow", mat.get("emissiveTexture"))
-    way = {"MASK": "holes", "BLEND": "soft"}.get(mat.get("alphaMode"), "no")
+    way = {"MASK": "holes", "BLEND": "blend"}.get(mat.get("alphaMode"), "no")
     opacity = float(np.clip(color[3], 0, 1)) if way != "no" else 1.
-    if glass := float(numbers(more.get("KHR_materials_transmission", {}).get("transmissionFactor"), 0, 0)):
-        way, opacity = "soft" if way == "no" else way, opacity*(1-.85*min(max(glass, 0), 1))
-    faint = way != "no" and any(a.get("type") == "VEC4" and (file.rows(p["attributes"]["COLOR_0"], 4)[:, 3] < .99).any() for a, p in zip(inked, worn))
-    if "KHR_materials_unlit" in more:
-        rough, metal, times = 1., 0., {}
-        pictures = {k: v for k, v in pictures.items() if k == "base"}
-        notes.append("made to show its colors in any light. Here it is lit like everything else")
+    if not unlit and (glass := float(numbers(more.get("KHR_materials_transmission", {}).get("transmissionFactor"), 0, 0))):
+        way, opacity = "holes" if way == "holes" else "soft", opacity*(1-.85*min(max(glass, 0), 1))
+    # Shape.cut stores vertex colors as bytes. A BLEND material needs
+    # coverage even if its only transparent vertex packs to 254.
+    threshold = 254.5/255 if way == "blend" else .99
+    faint = way != "no" and any(a.get("type") == "VEC4" and (file.rows(k, 4)[:, 3] < threshold).any() for a, k in zip(inked, worn))
     if plain := [word for name, word in PLAIN.items() if name in more]:
         notes.append("drawn without its "+", ".join(plain))
     sheet, ox, oy, sx, sy, a = places.get("way", ("0", 0, 0, 1, 1, 0))
+    transforms = {}
+    if len(set(places.values())) > 1:
+        # Keep the mesh UVs untransformed. The Linux vertex shader receives
+        # top-down UVs and applies rotation after scale for each map.
+        for use, (_, u, v, x, y, angle) in places.items():
+            c, s = np.cos(angle), np.sin(angle)
+            transforms[use] = ((c*x, s*y, u), (-s*x, c*y, v))
+        ox, oy, sx, sy, a = 0, 0, 1, 1, 0
     c, s = np.cos(a), np.sin(a)                         # the file counts pictures down from their top and we count up
-    return dict(pictures=pictures, missing=missing, color=color[:3], tint=color[:3], opacity=opacity, rough=rough, metal=metal, times=times, glow=glow, bright=glow if glow.any() else np.ones(3),
+    # The non-Linux renderer still uses one sampler for all finish channels.
+    if "packed" in samplers and "ao" in samplers and not shelf.map_transforms and samplers["packed"] != samplers["ao"]:
+        notes.append("its shading picture uses the same filtering and edge wrapping as the metallic and roughness picture")
+    sheets = {use: places[use][0] for use in places if places[use][0] != sheet}
+    return dict(unlit=unlit, sheets=sheets, transforms=transforms, samplers=samplers, pictures=pictures, missing=missing, color=color[:3], tint=color[:3], opacity=opacity, rough=rough, metal=metal, times=times, glow=glow, bright=glow if glow.any() else np.ones(3),
                 sheet=sheet, scale=(np.array([[c*sx, -s*sy], [s*sx, c*sy]]), np.array([ox+s*sy, 1-oy-c*sy])), clear=way, cutoff=float(numbers(mat.get("alphaCutoff"), .5, 0)),
-                least=0 if not faint else 2 if way == "soft" else 1, bumps=float(numbers((bump or {}).get("scale"), 1, 0)), green="opengl", exact=True, notes=notes)
+                least=0 if not faint else 1 if way == "holes" else 2, bumps=float(numbers((bump or {}).get("scale"), 1, 0)), green="opengl", exact=True, notes=notes)
+
+
+@careful
+def instances(file, node, notes):
+    """Read mesh-local transforms. Children of the node are not instanced."""
+    if "skin" in node:
+        raise Broken("This file instances a skinned mesh. "+AGAIN+"with each copy as its own object")
+    attributes = node["extensions"][INSTANCES]["attributes"]
+    if not isinstance(attributes, dict) or not attributes:
+        raise Broken("A set of mesh instances has no attributes")
+    count, rows = None, {}
+    for name, index in attributes.items():
+        accessor = file.one("accessors", index)
+        size = whole(accessor["count"])
+        if not size or size > MOST[0] or count is not None and count != size:
+            raise Broken("Mesh instance attributes need the same positive number of rows within the model limit")
+        count = size
+        if name.startswith("_"):
+            notes.append(f"Custom mesh instance attribute {name[:60]} is left out")
+            continue
+        rotation = name == "ROTATION"
+        kind = accessor["componentType"]
+        valid = kind == 5126 and not accessor.get("normalized")
+        if rotation and kind in (5120, 5122) and accessor.get("normalized") is True:
+            valid = True
+        if (name not in ("TRANSLATION", "ROTATION", "SCALE") or not valid or
+                accessor["type"] != ("VEC4" if rotation else "VEC3")):
+            raise Broken(f"Mesh instance attribute {name[:60]} has an unsupported format")
+        values = file.rows(index, 4 if rotation else 3)
+        if not np.isfinite(values).all() or rotation and not values.any(axis=1).all():
+            raise Broken(f"Mesh instance attribute {name} has an invalid transform")
+        rows[name] = values
+    return count, rows
 
 
 @careful
@@ -473,7 +574,7 @@ def read(data, path):
     if leans:
         notes.append(f"{leans} nodes lean to one side, which is left out. Apply their transforms before you export if the shape looks wrong")
 
-    channels, names, amounts = poses(file, [file.one("meshes", k) for k in range(len(meshes))], nodes)
+    channels, names, amounts = poses(file, meshes, nodes)
     clips, more = moves(file, n, (9*n, 9*n+len(names)+n), channels, path.stem)
     skins = {}
     for k in {node["skin"] for node in nodes if "skin" in node and "mesh" in node}:
@@ -485,9 +586,22 @@ def read(data, path):
         if len(binds) != len(joints) or not np.isfinite(binds).all():
             raise Broken("The file is damaged: a skin has too few numbers")
         skins[k] = joints, binds
-    holders, skipped = {}, {}
+    holders, skipped, copies = {}, {}, {}
+    total = 0
     for i, node in enumerate(nodes):
         if "mesh" in node and i in seen:
+            if INSTANCES in node.get("extensions", {}):
+                try:
+                    copies[i] = instances(file, node, notes)
+                    # Reusing one accessor across nodes must not bypass the row budget.
+                    total += copies[i][0]*len(file.one("meshes", node["mesh"])["primitives"])
+                except Broken as e:
+                    if INSTANCES in file.root.get("extensionsRequired", ()):
+                        raise
+                    if (note := f"{e}. Only one of each is here") not in notes:      # a file that can do without its copies opens without them
+                        notes.append(note)
+                if total > MOST[0]:
+                    raise Broken("Too many mesh instances to draw. Split this model into smaller files")
             holders.setdefault((whole(node["mesh"]), node.get("skin"), tuple(channels.get(i, ()))), []).append(i)
     drawn = []
     for (k, skin, own), where in holders.items():
@@ -500,8 +614,6 @@ def read(data, path):
             if "KHR_draco_mesh_compression" in p.get("extensions", {}) and "bufferView" not in file.one("accessors", p["attributes"]["POSITION"]):
                 raise Broken(CLOSED["KHR_draco_mesh_compression"])
             drawn.append(Drawn(str(mesh.get("name") or ""), where, lambda p=p, skin=skin, own=own: form(file, p, skins.get(skin), own), lambda _, m=p.get("material"): [m], split=len(shapes) > 1))
-    if any("EXT_mesh_gpu_instancing" in node.get("extensions", {}) for node in nodes):
-        notes.append(COPIES+". Only one of each is here")
     dim = {i for i, node in enumerate(nodes) if node.get("extensions", {}).get("KHR_node_visibility", {}).get("visible", True) is False}
     for i in sorted(seen):                              # what hangs from something hidden is hidden too
         k = i
@@ -515,6 +627,6 @@ def read(data, path):
     return Found(2, file.form, str(file.root["asset"].get("generator") or ""), axes, [called(i, node) for i, node in enumerate(nodes)], T, np.tile(np.eye(4), (n, 1, 1)),
                  np.concatenate((np.concatenate((T["T"], T["R"], T["S"]), 1).reshape(-1), np.array(amounts, float), np.ones(n), fourth)), drawn,
                  {k: str(m.get("name") or f"material {k+1}") for k, m in enumerate(file.all("materials"))}, lambda key, shelf: look(file, key, shelf),
-                 shapes=names, clips=clips, dim=dim, levels=levels, skipped=skipped, notes=notes+list(dict.fromkeys(more)),
+                 instances=copies, shapes=names, clips=clips, dim=dim, levels=levels, skipped=skipped, notes=notes+list(dict.fromkeys(more)),
                  cameras=[called(i, node) for i, node in enumerate(nodes) if "camera" in node and i in seen],
                  lights=[called(i, node) for i, node in enumerate(nodes) if "KHR_lights_punctual" in node.get("extensions", {}) and i in seen])

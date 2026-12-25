@@ -126,5 +126,5 @@ class Path:
         if u < duty: q, foot, toes = stood(u, here, much(back, here) if u < .5*duty else past(t)); return q, here[1], foot, toes
         off = past(np.interp(k-lag+duty, self.phase, self.x)); s = (u-duty)/(1-duty); e = .01; p0, a0, p1, a1 = (stood(v, spot, a)[0] for v, spot, a in ((duty, here, off), (duty-e, here, off), (0, there, now), (e, there, now))); v0, v1 = (p0-a0)/e*(1-duty), (a1-p1)/e*(1-duty)
         q = (2*s**3-3*s*s+1)*p0+(s**3-2*s*s+s)*v0+(3*s*s-2*s**3)*p1+(s**3-s*s)*v1; up = np.sin(np.pi*s); _, foot, toes = leg.rolled(roll(u)*(off+(now-off)*float(ease(0, .5, s)))); q[2] += L*(max(mix(m.gait.lift, m.fast.lift), .11*(leg.size < .03*L))*up**1.5*now+.02*up*(1-now)*float(ease(.004*L, .02*L, far(here, there))))
-        if leg.size and up > 1e-3: low = q[2]+min((foot @ (leg.tip-leg.rest))[2], (foot @ (leg.heel-leg.rest))[2]); need = .016*L*up; q[2] += need*np.logaddexp(0, 2*(need-low)/need)/2      # the toes clear the floor
+        if leg.size and up > 1e-3: low = q[2]+min((foot @ (leg.ball-leg.rest)+toes @ (leg.tip-leg.ball))[2], (foot @ (leg.heel-leg.rest))[2]); need = .016*L*up; q[2] += need*np.logaddexp(0, 2*(need-low)/need)/2      # the toes clear the floor
         return q, here[1]+(there[1]-here[1])*float(ease(.05, .95, s)), foot, toes

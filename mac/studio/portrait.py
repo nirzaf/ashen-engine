@@ -191,6 +191,31 @@ class Face:
         c, s = cos(angle), sin(angle)
         return y*c-(z+12)*s, y*s+(z+12)*c-12
 
+    @staticmethod
+    def drop(y, z, opening):
+        """How far the jaw turns the skin at a place on the lower face."""
+        lower = np.clip((-z-51)/23,0,1)
+        return .165*opening*lower*lower*(3-2*lower)*np.clip((58-y)/78,0,1)
+
+    def lips(self, u, t, width, smile, smirk, opening, teeth=0):
+        """Height of the lower and upper lip from where they meet (t 0) to their outer edge (t 1)."""
+        arc = np.maximum(0,1-u*u)
+        seam = -62 + .7*exp(-((abs(u)-.29)/.23)**2) + 6*u*u*smile
+        seam -= .45*exp(-(u/.19)**2) + self.asymmetry*u
+        seam += 4.1*smirk*u*abs(u)
+        size = self.lip*(1-.14*smile)*t
+        low = seam-(.32+8.1*size)*arc
+        low = self.hinge(-self.depth(u*width,low),low,.165*opening*(1-u**4))[1]
+        high = seam+(.32+(5.2+1.85*exp(-((abs(u)-.27)/.19)**2))*size)*arc
+        return low, high+(1.7*opening+1.25*opening*teeth)*arc*(1-t)
+
+    def skin_at(self, x, z, opening):
+        """The skin's surface at a height on the lower face, after the jaw has opened."""
+        rest = np.linspace(-108,-40,69)[:,None]
+        y = -self.depth(x,rest)
+        y,level = self.hinge(y,rest,self.drop(y,rest,opening))
+        return np.stack([np.interp(*p) for p in zip(z.T,level.T,y.T)],1)
+
     @lru_cache(maxsize=6)
     def cheek_surface(self, smile, smirk, opening, width, raises=(0,0)):
         surface = Sculpt()
@@ -207,14 +232,14 @@ class Face:
                 tone = tone*(1-.20*np.maximum(0,-fold))[...,None]
         if opening:
             x,y,z = np.moveaxis(p,-1,0)
-            lower = np.clip((-z-51)/23,0,1)
-            lower = lower*lower*(3-2*lower)
-            # Recess the oral cavity under both lips. The same rotation is
-            # used at the lower wet margin, with a falloff at each commissure.
-            cavity = exp(-((x/(.91*width))**6+((z+62)/9)**4))*self.front
-            angle = .165*opening*lower*np.clip((58-y)/78,0,1)
-            yy,zz = self.hinge(y+opening*13*cavity,z,angle)
-            p = xyz(x,yy,zz)
+            y,z = self.hinge(y,z,self.drop(y,z,opening))
+            # Recess the skin behind the open mouth. It returns to the surface
+            # at the lips' outer edge, so they sit on the face from every side.
+            u = np.clip(x/width,-1,1)
+            low,high = self.lips(u,1,width,smile,smirk,opening)
+            across = np.clip(1.2*(2*z-low-high)/np.maximum(.01,high-low),-1,1)
+            y = y+11*opening*(1-u*u)**1.5*(1-across**2)**2*self.front
+            p = xyz(x,y,z)
         surface.patch(p,tone,SKIN,uv=self.uv,loop=True)
         return surface.parts[0]
 
@@ -229,21 +254,12 @@ class Face:
         u = np.linspace(-1,1,65)
         x = u*width
         arc = 1-u*u
-        seam = -62 + .7*exp(-((abs(u)-.29)/.23)**2) + 6*u*u*smile
-        seam -= .45*exp(-(u/.19)**2) + self.asymmetry*u
-        seam += 4.1*smirk*u*abs(u)
         t = np.linspace(0, 1, 10)[:, None]
         margins = {}
-        for sign in (-1, 1):
-            h = (5.2 + 1.85*exp(-((abs(u)-.27)/.19)**2)) if sign>0 else 8.1
-            z = seam + sign*(.32+h*t*self.lip*(1-.14*smile)) * arc
+        for sign,z in zip((-1, 1),self.lips(u,t,width,smile,smirk,opening,teeth)):
             detail = .13*cos(69*u+sin(25*u))*sin(pi*t)
             bump = (.36 + (4.4 if sign<0 else 3.3)*sin(.52+2.6*t)+detail)*arc
-            y = -self.depth(x,z)-bump-4.7*rounding*arc*(1-t*t)
-            if sign<0:
-                y,z = self.hinge(y,z,.165*opening*(1-u**4))
-            else:
-                z += (1.7*opening+1.25*opening*teeth)*arc*(1-t)
+            y = self.skin_at(x,z,opening)-bump-4.7*rounding*arc*(1-t*t)
             tint = self.skin*[.97,.48,.56]*(.56+.44*t[...,None])
             color = tint+(self.skin-tint)*t[...,None]**5*.77
             shape.patch(xyz(x, y, z), color, LIP, flip=sign<0)
@@ -257,7 +273,7 @@ class Face:
 
         # The aperture, teeth and tongue keep identical topology at a seal.
         # Retract inactive patches behind the dark contact line.
-        pocket = .14+opening*arc*5
+        pocket = .14+opening*arc*5*np.minimum(1,2*arc)
         shape.patch(inside(t,pocket*sin(pi*t)),[.034,.004,.009],INK)
         enamel = .5+.5*cos(2*pi*x/7.7)
         show = np.clip(opening*8,0,1)*teeth

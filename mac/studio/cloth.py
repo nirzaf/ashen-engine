@@ -1,12 +1,14 @@
 """Cloth and strands: particles, lengths, wind and bodies, stepped natively."""
 import ctypes as ct
+import sys
 from functools import cache
 from pathlib import Path
-import sys
 
 import numpy as np
+from ashen_core import Material
 from scipy import sparse
 
+from .schema import Problem
 from .sculpt import Figure
 
 LIBRARY = Path(__file__).resolve().parents[2] / (".build/ashen.dylib" if sys.platform == "darwin" else ".build/libashen_linux.so")
@@ -22,13 +24,72 @@ class _Step(ct.Structure):
                [("steps", ct.c_int)]
 
 
+def _linux_build():
+    """Resolve the same inputs and cache key for discovery and compilation."""
+    import hashlib
+    import platform
+    import shutil
+
+    root = LIBRARY.parents[1]
+    source = root / "mac/metal/Cloth.cpp"
+    include = root / "linux/native"
+    header = include / "simd/simd.h"
+    key = hashlib.sha256(source.read_bytes() + header.read_bytes()).hexdigest()[:16]
+    target = LIBRARY.parent / f"cloth-{platform.machine()}-{key}.so"
+    compiler = shutil.which("g++") or shutil.which("clang++")
+    return source, include, target, compiler
+
+
+def linux_status():
+    """Inspect prerequisites without compiling or loading native code."""
+    try:
+        _, _, target, compiler = _linux_build()
+    except OSError:
+        return {"status": "source_unavailable"}
+    if target.is_file():
+        return {"status": "cached"}
+    if compiler:
+        return {"status": "build_on_use", "compiler": Path(compiler).name}
+    return {"status": "compiler_required"}
+
+
+def _linux_library():
+    """Compile only when a shot first steps cloth. Other Studio tools share LIBRARY."""
+    import subprocess
+    import tempfile
+
+    source, include, target, compiler = _linux_build()
+    if not target.is_file():
+        if not compiler:
+            raise RuntimeError("Linux cloth needs a C++17 compiler. Install g++ or clang++ and retry")
+        target.parent.mkdir(parents=True, exist_ok=True)
+        # Concurrent shots must never open a partially linked library.
+        with tempfile.TemporaryDirectory(dir=target.parent) as work:
+            output = Path(work) / "cloth.so"
+            build = subprocess.run([compiler, "-std=c++17", "-O3", "-fPIC", "-shared",
+                                    "-I", include, source, "-o", output], capture_output=True, text=True)
+            if build.returncode:
+                raise RuntimeError(f"Could not build Linux cloth with {compiler}. {build.stderr.strip()}")
+            output.replace(target)
+    return target
+
+
 @cache
 def _native():
-    if not LIBRARY.exists():
-        raise RuntimeError("Native cloth library is missing. Run ./run.sh setup first")
-    call = ct.CDLL(str(LIBRARY)).ashen_cloth
+    library = _linux_library() if sys.platform == "linux" else LIBRARY
+    if not library.exists():
+        raise RuntimeError("Cloth needs the Mac renderer. Run ./run.sh setup on an Apple Silicon Mac")
+    call = ct.CDLL(str(library)).ashen_cloth
     call.argtypes, call.restype = [ct.POINTER(_Step)], None
     return call
+
+
+def rows(value, wide, count, name, message):
+    """A fresh array the native side can read `count` whole rows of. It keeps what it had when the caller changes theirs."""
+    a = np.array(value, "f4")
+    if a.size % wide or count is not None and a.size != count*wide:
+        raise Problem(name, message)
+    return a.reshape(-1, wide)
 
 
 class Cloth:
@@ -37,25 +98,32 @@ class Cloth:
     freedom is 1 for a free particle and 0 for one that follows its pin.
     links are pairs, give is their compliance: 0 never stretches. faces catch
     the wind. weight is kilograms per particle. bodies passed to step() are
-    tapered capsules: ax ay az radius bx by bz radius.
+    tapered capsules: ax ay az radius bx by bz radius. Capsules correspond
+    by row across steps. Append or remove rows at the end to vary the count.
     """
 
     def __init__(self, points, links, *, faces=None, freedom=None, give=0, weight=2e-4, lift=1.,
                  damping=.6, grip=.3, gust=.35, floor=-1e9):
         self.p = np.array(points, "f4", order="C")
         self.v = np.zeros_like(self.p)
-        self.links = np.ascontiguousarray(links, "u4")
-        self.faces = np.zeros((0, 3), "u4") if faces is None else np.ascontiguousarray(faces, "u4")
-        self.freedom = np.ones(len(self.p), "f4") if freedom is None else np.ascontiguousarray(freedom, "f4")
+        if self.p.ndim != 2 or self.p.shape[1] != 3:
+            raise Problem("cloth.points", "Give particles as N rows of x, y, z")
+        self.links = np.ascontiguousarray(links, "u4").reshape(-1, 2)
+        self.faces = np.zeros((0, 3), "u4") if faces is None else np.ascontiguousarray(faces, "u4").reshape(-1, 3)
+        if max(self.links.max(initial=0), self.faces.max(initial=0)) >= len(self.p):
+            raise Problem("cloth.links", f"Links and faces count particles from 0 to {len(self.p)-1}")
+        self.freedom = np.ones(len(self.p), "f4") if freedom is None else rows(freedom, 1, len(self.p), "cloth.freedom", f"Give one number for each of the {len(self.p)} particles").ravel()
         self.give = np.ascontiguousarray(np.broadcast_to(np.float32(give), len(self.links)))
         self.rest = np.linalg.norm(self.p[self.links[:, 0]]-self.p[self.links[:, 1]], axis=1).astype("f4")
         self.weight, self.lift, self.damping, self.grip, self.gust, self.floor = weight, lift, damping, grip, gust, floor
         self.pins, self.bodies = self.p.copy(), None
 
     def step(self, time, seconds, *, pins=None, bodies=None, wind=(0, 0, 0), steps=24):
-        pins = self.pins if pins is None else np.ascontiguousarray(pins, "f4")
-        bodies = np.zeros((0, 8), "f4") if bodies is None else np.ascontiguousarray(bodies, "f4")
+        pins = self.pins if pins is None else rows(pins, 3, len(self.p), "cloth.pins", f"Give a pin of x, y, z for each of the {len(self.p)} particles")
+        bodies = rows(() if bodies is None else bodies, 8, None, "cloth.bodies", "A capsule is eight numbers: ax, ay, az, radius, bx, by, bz, radius")
         before = bodies if self.bodies is None else self.bodies
+        if len(before) < len(bodies):                              # they match by row, and one that joins has not moved
+            before = np.concatenate((before, bodies[len(before):]))
         at = lambda a: a.ctypes.data
         s = _Step(len(self.p), len(self.links), len(self.faces), len(bodies), at(self.p), at(self.v),
                   at(self.freedom), at(self.pins), at(pins), at(self.links), at(self.rest), at(self.give),
@@ -67,27 +135,41 @@ class Cloth:
             raise ValueError("The cloth came apart. Use more steps or a gentler wind")
         return self.p
 
-
     def record(self, seconds, *, wind=(0, 0, 0), pins=None, bodies=None, rate=60, steps=24, settle=1.):
         """Run the whole motion once and return a function of time.
 
         wind, pins and bodies are values or functions of time. The cloth first
-        moves for `settle` seconds under the opening conditions.
+        moves for `settle` seconds under the opening conditions. The recording
+        uses evenly spaced intervals at least as frequent as `rate`, including
+        the exact end time. Poses outside the recording hold the nearest end.
         """
         at = lambda value, t: value(t) if callable(value) else value
+        if seconds < 0 or rate <= 0 or settle < 0:
+            raise ValueError("Cloth needs a positive rate and nonnegative duration and settle time")
+        # Fit whole, evenly spaced steps to the requested duration so
+        # short takes have an endpoint and callbacks never run past it.
+        intervals = int(np.ceil(seconds*rate))
+        playback = intervals / seconds if seconds else rate
         first = round(settle*rate)
-        frames = np.empty((round(seconds*rate)+3, len(self.p), 3), "f4")
-        for i in range(-first, len(frames)-1):
-            t = max(i, 0)/rate
-            p = self.step(i/rate, 1/rate, pins=at(pins, t), bodies=at(bodies, t), wind=at(wind, t), steps=steps)
+        frames = np.empty((intervals+3, len(self.p), 3), "f4")
+        if not first:
+            frames[0] = self.p
+        for i in range(-first, intervals+1):
+            hz = playback if i > 0 else rate
+            t = seconds if i == intervals else max(i, 0)/hz
+            p = self.step(i/hz, 1/hz, pins=at(pins, t), bodies=at(bodies, t), wind=at(wind, t), steps=steps)
             if i >= -1:
                 frames[i+1] = p
-        return lambda t: between(frames, t*rate+1)
+        frames[-1] = frames[-2]  # Hold the last pose for the final cubic segment.
+        return lambda t: between(frames, intervals+1 if t >= seconds else t*playback+1)
 
 
 def between(frames, x):
     """A smooth pose at any fractional frame, for any shutter position."""
-    x = np.clip(x, 1, len(frames)-2.001)
+    if x >= len(frames)-2:
+        return frames[-2].copy()
+    if x <= 1:
+        return frames[1].copy()
     i, u = int(x), float(x-int(x))
     a, b, c, d = frames[i-1:i+3]
     return b+.5*u*(c-a+u*(2*a-5*b+4*c-d+u*(3*(b-c)+d-a)))
@@ -100,11 +182,14 @@ def weave(points, quads, *, stretch=1e-8, shear=3e-7, bend=9e-6):
     diagonal = np.concatenate((q[:, [0, 2]], q[:, [1, 3]]))
     both = np.concatenate((edges, edges[:, ::-1]))
     near = sparse.csr_matrix((np.ones(len(both)), both.T), (len(p),)*2)
+    span = sparse.csr_matrix((np.linalg.norm(p[both[:, 0]]-p[both[:, 1]], axis=1), both.T), near.shape)
     two = sparse.triu(near @ near, 1).tocoo()
     far = np.column_stack((two.row, two.col))
-    # Only straight across a particle, never around a corner.
-    span = np.linalg.norm(p[edges[:, 0]]-p[edges[:, 1]], axis=1).mean()
-    far = far[np.linalg.norm(p[far[:, 0]]-p[far[:, 1]], axis=1) > 1.75*span]
+    # Only straight across a particle, never around a corner. There a quad has them both, or it is far shorter than along the edges.
+    way = np.asarray((near @ span+span @ near)[two.row, two.col]).ravel()/two.data
+    across = sparse.csr_matrix((np.ones(2*len(diagonal)), np.concatenate((diagonal, diagonal[:, ::-1])).T), near.shape)
+    corner = np.asarray(across[two.row, two.col]).ravel() > 0
+    far = far[~corner & (np.linalg.norm(p[far[:, 0]]-p[far[:, 1]], axis=1) > .875*way)]
     links = np.concatenate((edges, diagonal, far))
     give = np.repeat((stretch, shear, bend), (len(edges), len(diagonal), len(far)))
     order = np.random.default_rng(0).permutation(len(links))
@@ -144,8 +229,9 @@ class Fabric:
         self.corners = np.concatenate((t.reshape(-1), (t[:, ::-1]+n).reshape(-1),
                                        np.stack((s, s+2*m, s+m, s+m, s+2*m, s+3*m), 1).reshape(-1))).astype("u4")
 
-    def mesh(self, points, color):
-        """color is linear RGB."""
+    def mesh(self, points, color, *, roughness=.85, metallic=0):
+        """color is hex or linear RGB. The mesh carries its own finish, so give it here and not to s.add."""
+        color = Material(color).linear_rgb() if isinstance(color, str) else color
         unit = lambda v: v/np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-12)
         p, t, a, b = self.smooth @ np.asarray(points, "f4"), self.tri, self.a, self.b
         n = unit(self.spread @ np.cross(p[t[:, 1]]-p[t[:, 0]], p[t[:, 2]]-p[t[:, 0]]))
@@ -153,7 +239,7 @@ class Fabric:
         side = unit(np.cross(p[b]-p[a], n[a]+n[b]))
         points = np.concatenate((out, back, out[a], back[a], out[b], back[b]))
         surface = np.zeros((len(points), 6), "f4")
-        surface[:, :3], surface[:, 3] = color, .85
+        surface[:, :3], surface[:, 3], surface[:, 4] = color, roughness, metallic
         return Figure(points, np.concatenate((n, -n, side, side, side, side)), surface, self.corners)
 
 

@@ -9,6 +9,7 @@ Ashen for Linux (headless OpenGL through EGL)
 
   ./run.sh setup                             Install locally and check the OpenGL device
   ./run.sh doctor                            Show the OpenGL device and test shadows
+  ./run.sh update                            Get the newest Ashen. Takes and your own files stay
   ./run.sh photo                             Render the arch at full resolution
   ./run.sh full --fps 60 --format mp4        Render an eight-second flight
   ./run.sh preview                           Render a small draft
@@ -52,52 +53,36 @@ case "$machine" in
     aarch64|arm64)
         # moderngl and glcontext ship no aarch64 wheels. Build only those two from
         # their hash-pinned source releases. This needs a C compiler and Python headers.
-        binary=(--only-binary pillow --only-binary numpy --only-binary scipy --only-binary imageio-ffmpeg) ;;
+        binary=(--only-binary pillow --only-binary numpy --only-binary scipy --only-binary imageio-ffmpeg
+                --only-binary uharfbuzz --only-binary shapely) ;;
     *)
         echo "Ashen for Linux supports x86_64 and aarch64, not $machine." >&2
         exit 1 ;;
 esac
 
 env_dir=.venv-linux
-python="$env_dir/bin/python"
-if [[ ! -x "$python" ]] || ! cmp -s linux.lock "$env_dir/installed.lock"; then
-    export PATH="$PATH:$HOME/.local/bin:$HOME/.cargo/bin"
-    if ! command -v uv >/dev/null; then
-        echo "Install uv from https://docs.astral.sh/uv/ and run this command again." >&2
-        exit 1
-    fi
-    export UV_PYTHON_INSTALL_DIR="$PWD/.python"
-    if [[ ! -x "$python" ]]; then
-        if [[ -e "$env_dir" ]]; then
-            echo "$env_dir is incomplete. Move it aside before retrying setup." >&2
-            exit 1
-        fi
-        # A fixed uv release knows this exact Python even with an older host uv.
-        uv tool run --from uv==0.14.0 uv venv --managed-python --python 3.14.11 "$env_dir"
-    fi
-    uv pip install --python "$python" "${binary[@]}" --require-hashes -r linux.lock
-    cp linux.lock "$env_dir/installed.lock"
-fi
-
-mkdir -p .build takes
 library=.build/libashen_linux.so
 sources=(mac/metal/Cloth.cpp mac/metal/Clay.cpp linux/native/bend.cpp)
 headers=(linux/native/simd/simd.h linux/native/dispatch/dispatch.h)
 flags=(-std=c++17 -O3 -shared -fPIC -pthread -Wno-unknown-pragmas -Ilinux/native)
-key=$(printf '%s\n' "${flags[@]}" "$(sha256sum "${sources[@]}" "${headers[@]}")" | sha256sum)
-if [[ ! -f "$library" || ! -f .build/linux-compiler.key || "$key" != "$(cat .build/linux-compiler.key)" ]]; then
+native_key() { printf '%s\n' "${flags[@]}" "$(sha256sum "${sources[@]}" "${headers[@]}")" | sha256sum; }
+built() {
+    [[ -f "$library" && "$(native_key)" == "$(cat .build/linux-compiler.key 2>/dev/null)" ]]
+}
+build() {
+    local cxx temporary
     cxx=$(command -v g++ || command -v clang++ || true)
     if [[ -z "$cxx" ]]; then
         echo "Install g++ or clang++ to build the native Linux cloth, sculpt and skeletal library." >&2
-        exit 1
+        return 1
     fi
     echo "Building the native Linux cloth/sculpt/skeletal library…" >&2
-    temporary=$(mktemp -d "$PWD/.build/compile.XXXXXXXX")
-    trap 'rm -f "$temporary/libashen_linux.so"; rmdir "$temporary"' EXIT
-    "$cxx" "${flags[@]}" "${sources[@]}" -o "$temporary/libashen_linux.so"
-    mv "$temporary/libashen_linux.so" "$library"
-    rmdir "$temporary"
-    trap - EXIT
-    printf '%s\n' "$key" > .build/linux-compiler.key
-fi
+    temporary="$PWD/$fresh/libashen_linux.so"
+    "$cxx" "${flags[@]}" "${sources[@]}" -o "$temporary"
+    mv "$temporary" "$library"
+    native_key > .build/linux-compiler.key
+}
+lock=linux.lock
+source mac/setup.sh
+[[ $command != update ]] || exec "$python" -I -B mac/studio/update.py "${@:2}"
 exec "$python" -I -B linux/main.py "$@"

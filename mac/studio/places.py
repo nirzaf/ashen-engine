@@ -7,14 +7,15 @@ and `ready`. The engine reads the camera, the floor and the things by itself. An
 import json
 from pathlib import Path
 import re
-import shutil
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageOps
+from PIL import Image, ImageDraw
 from scipy.ndimage import binary_opening, gaussian_filter as blur
 
+from .pictures import kept, opened
 from .place import rounded, streaks, DOES, FINE, MOVES, Lens, Place, Room, _ready, notice, ready, stamp
 from .schema import Problem
+from .shared import alone, copied, font, local, put, read, said, slug
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME, SHIPPED = ROOT/"takes/places", ROOT/"examples/places"
@@ -68,7 +69,7 @@ def second(rgb, m, body, face):
 
 def draft(rgb, here):
     """What the picture shows, as far as the engine can tell by itself."""
-    h, w = rgb.shape[:2]; masks, seen = notice(rgb); far = level(rgb); meet = vanish(rgb); horizon = far if far is not None else meet if meet is not None else .45*h; fov = 2*np.degrees(np.arctan(h/2/(.98*max(h, w)))); things = {}; own = []
+    h, w = rgb.shape[:2]; masks, seen = notice(rgb); far = level(rgb); meet = vanish(rgb); horizon = far if far is not None else meet if meet is not None else .45*h; fov = max(7., 2*np.degrees(np.arctan(h/2/(.98*max(h, w))))); things = {}; own = []          # a long panorama would ask for a narrower lens than a scene takes
     for m in masks:
         whole = (m > .5).mean()
         if .002 < whole < .85 and binary_opening(m > .5, iterations=max(1, round(.003*max(h, w)))).any(): own.append(m)
@@ -167,34 +168,39 @@ def checks(place):
 
 def whole(file):
     """The picture in a file, turned the right way up and no larger than a place keeps."""
-    try: im = ImageOps.exif_transpose(Image.open(file)).convert("RGB")
+    try: return fitted(opened(file))
     except Exception: raise Problem("picture", f"{Path(file).name} is not a picture Ashen can read. Use PNG, JPEG or WebP") from None
-    im.thumbnail((MOST, MOST), Image.LANCZOS); return im
+
+
+def fitted(im): im = im.convert("RGB"); im.thumbnail((MOST, MOST), Image.LANCZOS); return im
 
 
 def take(file):
     """The place of a picture that a film uses, read and put right by the engine alone. The one an agent worked on is kept."""
-    im = whole(file); base = re.sub(r"[^a-z0-9_-]+", "-", Path(file).stem.lower()).strip("-_")[:40].strip("-_") or "picture"; name, n = base, 1
-    if any(p.is_symlink() for p in (HOME, HOME.parent)): raise Problem("place", "Use a local, unlinked takes/places directory")
-    while (HOME/name/"picture.png").is_file() and np.asarray(Image.open(HOME/name/"picture.png").convert("RGB")).tobytes() != np.asarray(im).tobytes(): n += 1; name = f"{base[:36]}-{n}"
-    here = HOME/name; here.mkdir(parents=True, exist_ok=True)
-    if not (here/"picture.png").is_file(): im.save(here/"picture.png")
-    if not (here/"reading.json").is_file():
-        rgb = np.asarray(im, float)/255; reading = draft(rgb, here); place = Place(reading, here)
-        for _ in range(3):
-            fix = {}; [fix.update(q) for _, q in checks(place)]
-            if not fix: break
-            place = Place(edit(reading, fix, im.size), here)
-        keep(here, reading)
+    im = whole(file); base = slug(Path(file).stem, "picture")
+    with alone(local(HOME/base)):                                            # another picture of the same name waits, and then gets the next
+        while True:
+            name = kept((HOME, SHIPPED), base, im); here = local(HOME/name)
+            with alone(here):
+                if name != kept((HOME, SHIPPED), base, im): continue      # one that is called so itself may have come first
+                if not (here/"reading.json").is_file():
+                    here.mkdir(parents=True, exist_ok=True); put(here/"picture.png", im); rgb = np.asarray(im, float)/255; reading = draft(rgb, here); place = Place(reading, here)
+                    for _ in range(3):
+                        fix = {}; [fix.update(q) for _, q in checks(place)]
+                        if not fix: break
+                        place = Place(edit(reading, fix, im.size), here)
+                    keep(here, reading)
+                break
     ready(here); return name
 
 
 def shot(name, camera=None, seconds=None, aspect=None):
     """The scene of a place for a film. Working out the path takes a moment, so it is kept."""
     from hashlib import sha1
-    here = folder(name); here = here if here.parent == HOME else (load(name), HOME/name)[1]; reading = json.loads((here/"reading.json").read_text()); q = {**(camera or {}), **({"aspect": aspect} if aspect else {})}
-    key = sha1(json.dumps([stamp(reading), sha1(Path(__file__).read_bytes()).hexdigest(), q, seconds], sort_keys=True).encode()).hexdigest()[:16]; file = here/"shots.json"; known = json.loads(file.read_text()) if file.is_file() else {}
-    if key not in known: known = {**dict(list(known.items())[-40:]), key: film(name, ready(here), q, seconds)}; new = here/f".shots-{key}.json"; new.write_text(json.dumps(known)); new.replace(file)
+    here = folder(name); here = here if here.parent == HOME else (load(name), HOME/name)[1]; q = {**(camera or {}), **({"aspect": aspect} if aspect else {})}
+    with alone(here):
+        key = sha1(json.dumps([stamp(said(here/"reading.json")), sha1(Path(__file__).read_bytes()).hexdigest(), q, seconds], sort_keys=True).encode()).hexdigest()[:16]; file = here/"shots.json"; known = read(file)
+        if key not in known: known = {**dict(list(known.items())[-40:]), key: film(name, ready(here), q, seconds)}; put(file, json.dumps(known))
     return known[key]
 
 
@@ -203,7 +209,7 @@ def direct(names, seconds=None):
     closer in the middle and leaves on a wide one."""
     out = []; moves = ("into", "orbit", "rise", "drift", "push", "orbit", "pull"); last = len(names)-1; side = 1
     for i, name in enumerate(names):
-        place = Place(json.loads((folder(name)/"reading.json").read_text()), folder(name)); lead, _ = place.subject(); head = place.things[lead].head() if lead else None; near = 2*head[1]/place.h if head is not None else 0
+        place = Place(said(folder(name)/"reading.json"), folder(name)); lead, _ = place.subject(); head = place.things[lead].head() if lead else None; near = 2*head[1]/place.h if head is not None else 0
         move = "push" if i == 0 else "pull" if i == last and i else "drift" if near > .34 else moves[(i-1) % len(moves)]
         if out and out[-1]["move"] == move: move = "orbit" if move != "orbit" else "rise"
         close = 0 if i in (0, last) or near > .34 else (0, .45, .2)[i % 3]; q = {"move": move, "strength": 1.2 if move in ("orbit", "drift", "rise") else 1.}
@@ -214,10 +220,9 @@ def direct(names, seconds=None):
 
 
 # ---- the sheets --------------------------------------------------------------------------------------
-def font(size): from .figures import font as one; return one(size)
 
 
-def note(d, xy, text, size=19, ink="white", anchor="lm"): d.text(xy, text, font=font(size), fill=ink, stroke_width=3, stroke_fill="black", anchor=anchor)
+def note(d, xy, text, size=19, ink="white", anchor="lm"): d.text(xy, text, font=font(size, str(text)), fill=ink, stroke_width=3, stroke_fill="black", anchor=anchor)
 
 
 def ruled(im, x0, y0, x1, y1):
@@ -266,19 +271,17 @@ def film(name, place, camera=None, seconds=None):
     q = {**place.reading.get("camera", {}), **(camera or {})}; own = place.w/place.h; aspect = q.get("aspect") or ("wide" if own > 1.2 else "portrait" if own < .8 else "square"); ratio = {"wide": 16/9, "square": 1, "portrait": 9/16}[aspect]; T = float(seconds or q.get("seconds", 6)); look = q.get("look") if q.get("look") in place.things else None
     n = int(np.clip(round(T*8), 24, 120)); u = np.linspace(0, 1, n+1); keys, fov, _ = place.path(q.get("move", "push"), ratio, look, float(q.get("strength", 1)), .5-np.cos(np.pi*u)/2, float(q.get("close", 0)))
     see = lambda i: [[round(float(s)*T, 4), [round(float(v), 5) for v in k[i]]] for s, k in zip(u, keys)]
-    return {"version": "1", "duration": T, "aspect": aspect, "ease": "linear", "camera": {"eye": see(0)[0][1], "target": see(1)[0][1], "fov": round(float(fov[0]), 3)}, "light": {"direction": [-.4, -.7, .8], "power": 1, "ambient": 1, "fog": 0},
+    return {"version": "1", "duration": T, "aspect": aspect, "ease": "linear", "camera": {"eye": see(0)[0][1], "target": see(1)[0][1], "fov": round(float(fov[0]), 3)}, "light": {**place.sunlight, "fog": 0},
             "materials": {"picture": {"color": "#ffffff"}}, "objects": {"place": {"shape": "place", "place": name, "material": "picture"}}, "tracks": {"camera.eye": see(0), "camera.target": see(1), **({"camera.fov": [[round(float(s)*T, 4), round(float(v), 4)] for s, v in zip(u, fov)]} if np.ptp(fov) > .05 else {})}}
 
 
-def views(name, place, draw_fn=None):
+def views(name, place):
     """The place from where the picture was taken and from the ends of its moves, drawn by the engine itself."""
-    from .render import render
+    from .render import glimpse
     from .scene import Shot
-    draw = draw_fn or render
     own = place.w/place.h; aspect = "wide" if own > 1.2 else "portrait" if own < .8 else "square"; out = []; size = {"wide": "960x540", "portrait": "540x960", "square": "720x720"}[aspect]
     for word, move, at in (("as it was taken", "still", 0), ("from the left", "orbit", 0), ("from the right", "orbit", 6), ("close", "push", 6)):
-        q = film(name, place, {"move": move, "aspect": aspect, "strength": 1, "look": place.reading.get("camera", {}).get("look")}, 6); q["duration"] = 6.05; take = draw(Shot(q), "preview", {"at": at, "size": size, "quality": "film"}, "0"*20); im = Image.open(take["file"]).convert("RGB"); note(ImageDraw.Draw(im), (im.width/2, im.height-20), word, 26, "white", "mm"); out.append(im)
-        shutil.rmtree(Path(take["file"]).parent, ignore_errors=True)
+        q = film(name, place, {"move": move, "aspect": aspect, "strength": 1, "look": place.reading.get("camera", {}).get("look")}, 6); q["duration"] = 6.05; im = glimpse(Shot(q), at=at, size=size, quality="film"); note(ImageDraw.Draw(im), (im.width/2, im.height-20), word, 26, "white", "mm"); out.append(im)
     shut = [q for q in place.layers if q.get("eye")]; faces = []
     for n in dict.fromkeys(q["part"] for q in shut):                       # and everyone with their eyes shut
         with Image.open(place.here/f"layer-{n}.png") as im: whole = im.convert("RGBA")
@@ -308,26 +311,30 @@ def folder(name):
 def load(name):
     """A place by its name, ready for a scene."""
     here = folder(name)
-    if here.parent == SHIPPED: mine = HOME/name; mine.mkdir(parents=True, exist_ok=True); [shutil.copyfile(p, mine/p.name) for p in here.iterdir() if p.is_file()]; here = mine
-    return ready(here)
+    return ready(here if here.parent == HOME else mine(name))
+
+
+def mine(name):
+    """The folder of a place that can be written to. One that comes with Ashen is copied first."""
+    with alone(HOME/name):
+        if not (HOME/name/"reading.json").is_file(): copied(folder(name), local(HOME/name), "reading.json")
+    return HOME/name
 
 
 def keep(here, reading):
-    import os
-    text = json.dumps({k: v for k, v in reading.items() if k != "things"}, separators=(", ", ": "))[:-1]+",\n \"things\": {\n"+",\n".join(f"  {json.dumps(n)}: {json.dumps(q)}" for n, q in reading["things"].items())+"\n }}\n"; new = here/".reading.json"; new.write_text(text); os.replace(new, here/"reading.json")
+    text = json.dumps({k: v for k, v in reading.items() if k != "things"}, separators=(", ", ": "))[:-1]+",\n \"things\": {\n"+",\n".join(f"  {json.dumps(n)}: {json.dumps(q)}" for n, q in reading["things"].items())+"\n }}\n"; put(here/"reading.json", text)
 
 
-def advance(source, change=None, way="cli", ask=None, fresh=None, near=None, draw_fn=None):
+def advance(source, change=None, way="cli", ask=None, fresh=None, near=None):
     """One step further with a picture as a place. `fresh` is the picture when it was just passed."""
-    name = source; here = HOME/name
-    if any(p.is_symlink() for p in (HOME, HOME.parent, here)): raise Problem("place", "Use a local, unlinked takes/places directory")
+    name = source; here = local(HOME/name)
     if fresh is not None:
-        im = fresh.convert("RGB"); im.thumbnail((MOST, MOST), Image.LANCZOS); here.mkdir(parents=True, exist_ok=True); old = here/"picture.png"
-        if not old.is_file() or np.asarray(Image.open(old).convert("RGB")).tobytes() != np.asarray(im).tobytes(): im.save(old); (here/"reading.json").unlink(missing_ok=True)
-    elif not (here/"reading.json").is_file(): shipped = folder(name); here.mkdir(parents=True, exist_ok=True); [shutil.copyfile(p, here/p.name) for p in shipped.iterdir() if p.is_file()]
+        here.mkdir(parents=True, exist_ok=True)
+        if not (here/"reading.json").is_file(): put(here/"picture.png", fitted(fresh))
+    else: mine(name)
     rgb = np.asarray(Image.open(here/"picture.png").convert("RGB"), float)/255; h, w = rgb.shape[:2]; new = not (here/"reading.json").is_file(); say = lambda **q: ask("bring", picture=name, **q); sheet = here/"sheet.png"
     if min(h, w) < 64 or np.ptp(blur(rgb[::4, ::4], (2, 2, 0)), axis=(0, 1)).max() < .04: raise Problem("picture", "There is nothing to see in this picture. Use one at least 600 pixels wide")
-    reading = draft(rgb, here) if new else json.loads((here/"reading.json").read_text()); reading = edit(reading, change or {}, (w, h)); place = Place(reading, here); keep(here, reading); things = place.things; first = next(iter(things), None)
+    reading = draft(rgb, here) if new else said(here/"reading.json"); reading = edit(reading, change or {}, (w, h)); place = Place(reading, here); keep(here, reading); things = place.things; first = next(iter(things), None)
     soft = f" It is only {w} by {h} pixels, so it will look soft up close. A larger picture makes it sharper." if max(h, w) < 1000 else ""
     answer = dict(place=name, look=str(sheet), view={k: reading[k] for k in VIEW if k in reading}, things={n: dict(away=round(t.away, 2), **({} if t.cut else {"tall": round(t.tall, 2)}), foot=[round(v) for v in t.foot], does=t.q.get("does", [])) for n, t in things.items()})
     example = {"horizon": reading["horizon"], "floor": reading["floor"]}
@@ -336,17 +343,17 @@ def advance(source, change=None, way="cli", ask=None, fresh=None, near=None, dra
             if near not in things: raise Problem("near", "Choose "+", ".join(things)+", or [x, y, width] in pixels of the picture")
             y0, y1, x0, x1 = things[near].box; near = ((x0+x1)/2, (y0+y1)/2, max(x1-x0, y1-y0)*1.15)
         elif len(near) not in (3, 4): raise Problem("near", "Give [x, y, width] in pixels of the picture")
-        chart(place, spot=tuple(near[:3])).save(sheet); return dict(step="a closer look", do="The right part of the sheet is the close-up, with a ruler in pixels of the whole picture. Send what you read off with `change`, or run `next` to go on.", change=say(set=example), next=say(), ready=False, **answer)
+        put(sheet, chart(place, spot=tuple(near[:3]))); return dict(step="a closer look", do="The right part of the sheet is the close-up, with a ruler in pixels of the whole picture. Send what you read off with `change`, or run `next` to go on.", change=say(set=example), next=say(), ready=False, **answer)
     blind = [n for n, t in things.items() if t.head() is not None and not t.q.get("eyes")]
     if new:
-        chart(place).save(sheet); found = "It found "+", ".join(things)+"." if things else "It found nothing that stands in front."
+        put(sheet, chart(place)); found = "It found "+", ".join(things)+"." if things else "It found nothing that stands in front."
         return dict(step="1 of 3: check the view", do=f"Look at the sheet. Left is the picture with a ruler in pixels, right is how far away everything is. {found} Check four things and send what is wrong with `change`. 1. The blue line is eye level: lines that run away from you meet on it. 2. {"No floor was seen, so everything behind hangs like a backdrop. That is right for a sky, a skyline or a close picture. If there is a floor to stand on, send `floor`" if place.room.flat else "The green line is where the floor ends and the wall starts. Give it a point at each corner of the room. Outdoors put it where the ground ends. No floor to see? Send backdrop, the metres to what is behind"}. 3. Each thing that stands in front needs a colored edge. Add one that is missing by drawing round it, as in `add_thing`: five points or more round a shape, which the engine then fits by color, or just the four corners of anything flat such as a sign or a screen. null removes one, and \"name\" renames it. 4. The dot under each thing is where it touches the floor, its foot. For a house, a wall or a car send a line along its base instead, with a point at each corner.{f' It did not find the eyes of {blind[0]}. For a blink read the two corners of each eye off the close-up on the right and send them as in `blink`.' if blind else ''}{soft} When it is right, run `next`.",
                     change=say(set=example), add_thing=say(set={"chair": [[round(w*.6), round(h*.6)], [round(w*.75), round(h*.6)], [round(w*.78), round(h*.72)], [round(w*.75), round(h*.85)], [round(w*.6), round(h*.85)]]}), closer=say(near=[round(w/2), round(h/2), round(w/4)]), **({"blink": say(set={blind[0]: {"does": ["breathe", "look", "blink"], "eyes": [[[round(things[blind[0]].head()[0][0]+d*things[blind[0]].head()[1]), round(things[blind[0]].head()[0][1])] for d in e] for e in ((-.5, -.2), (.2, .5))]}})} if blind else {}), **({"rename": say(set={first: {"name": "anna" if first.startswith("person") else "lamp"}})} if first else {}), other_kind=f"Only one person, animal or thing matters and it should walk about? Run this again with {'--kind' if way == 'cli' else 'kind'} person, animal or thing", next=say(), ready=False, **answer)
     wrong = checks(place)
     if wrong:
-        chart(place).save(sheet); fix = {}; [fix.update(q) for _, q in wrong]
+        put(sheet, chart(place)); fix = {}; [fix.update(q) for _, q in wrong]
         return dict(step="2 of 3: put these right", do="; ".join(q for q, _ in wrong[:4])+". Look at the sheet, then run `next` for the engine's own fix or send better values with `change`.", change=say(set=example), next=say(set=fix), ready=False, **answer)
-    place = ready(here); views(name, place, draw_fn=draw_fn).save(sheet)
+    place = ready(here); put(sheet, views(name, place))
     from .agent import save
     scene = save(film(name, place)); lead = next((n for n, t in things.items() if t.head() is not None), first); y0, y1, x0, x1 = things[lead].box if lead else (0, 1, 0, 1); blink = [n for n, t in things.items() if "blink" in t.q.get("does", [])]
     return dict(step="3 of 3: alive", do=f"Look at the sheet: the place as the picture shows it, from both sides and close. Next to a thing, a smear or a ghost means its outline misses a bit. Send a better outline, or \"halo\" with the pixels its glow reaches.{' Where eyes look wrong when shut, send their rims again as eyes or leave blink out of does.' if blink else ''} A bent wall means the floor line is off. Otherwise it is done, and `next` films it.{soft}",

@@ -130,6 +130,7 @@ class Found:
     lights: list = field(default_factory=list)
     unit: str = ""                                  # what a file without a unit was taken to be in
     closed: bool = True                             # pictures come from its own folder only
+    instances: dict = field(default_factory=dict)   # node to local translations, quaternions and scales
 
 
 def upright(above, order=0):

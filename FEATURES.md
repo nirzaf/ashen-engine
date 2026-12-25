@@ -6,7 +6,7 @@
 
 | The user wants | Use | Start with |
 | --- | --- | --- |
-| A scene built from shapes, camera moves or precise edits | JSON through the CLI or [17 MCP tools](STUDIO.md#all-17-tools) | [Minimal scene](examples/start.json) · [Animated scene](examples/halo.json) |
+| A scene built from shapes, camera moves or precise edits | JSON through the CLI or [18 MCP tools](STUDIO.md#all-18-tools) | [Minimal scene](examples/start.json) · [Animated scene](examples/halo.json) |
 | A whole film of several shots, with music, titles and copies to share | [One command, repeated](FILMS.md). It draws, joins, scores and watches the film, and says what a person would notice. | `./run.sh agent film lightkeeper` |
 | To know how a movie looks and sounds without playing it | [One picture of the whole movie, and what stands out](FILMS.md#watch-any-movie) | `./run.sh agent watch movie.mp4` |
 | A whole picture turned into a place the camera flies through, with the people in it breathing and blinking | [A picture as a place](PICTURES.md#a-whole-picture-as-a-place) | `./run.sh agent bring citadel` |
@@ -17,6 +17,7 @@
 | A finished, dressed person to begin with, and a face changed place by place | [Copy the traveler](SCULPTING.md#start-with-a-person), then [move the chin, eyes or lips by centimetres](SCULPTING.md#change-a-face-by-its-places) | `./run.sh agent sculpt mia --start traveler` |
 | A sculpted person who looks like the one in a picture | [Mark the same places on both, and Ashen shapes and colors it to fit](SCULPTING.md#make-it-look-like-a-picture) | `./run.sh agent sculpt sam --set '{"match": {"face": {"picture": "face.jpg"}}}'` |
 | The pose, build and clothes colors of a person in a picture | [Mark the joints and draw the outline, and the figure stands and fills out the same way](SCULPTING.md#the-whole-figure) | `./run.sh agent sculpt sam --set '{"match": {"body": {"picture": "standing.jpg"}}}'` |
+| A sculpture, a figure, a model or a scene in Blender, a game engine, a web page or on an iPhone, with its bones and moves | [One `.glb` or `.usdz` file](MODELS.md#open-it-somewhere-else) | `./run.sh agent export sam` |
 | A person, a portrait or a walk | [Procedural adult characters](CHARACTERS.md) through JSON, MCP or Python | [Editable person](examples/person.json) · `./run.sh agent board person` |
 | A directed walk with sound | [Walk, turn, climb, sit and stand](CHARACTERS.md#direct-a-route) | [Arrival](examples/arrival.json) · `./run.sh agent render arrival --footsteps` |
 | A hand gesture | [Direct individual fingers and palm rotation](CHARACTERS.md#inspect-a-hand) | `./run.sh agent call < examples/gesture.request.json` |
@@ -24,6 +25,7 @@
 | Match action across angles | [Cuts, lens breathing and focus](DIRECTING.md) | `./run.sh agent board reverse --quality film` |
 | Dark interior to sky at 4K60 | [SDR, HDR and geometry reuse](DIRECTING.md#preserve-detail-on-delivery) | `./run.sh agent board daybreak` |
 | Walk with a load and turn into wind | [Terrain, balance, hair and coat](MOVEMENT.md) | `./run.sh agent inspect windwalk --at 2.63` |
+| Hair and clothes that swing and blow | [They move by themselves, and `light.wind` blows them](SCULPTING.md#hair-and-clothes-that-move) | `./run.sh agent sculpt mei --move run` |
 | Speak, pause and smile | [Mouth keys and voice](PERFORMANCE.md) | `./run.sh agent render dialogue --size draft --mix @examples/dialogue.mix.json` |
 | Drop a prop on a table | [Gravity, bounce and impact sound](DYNAMICS.md) | `./run.sh agent render keyfall --impacts` |
 | Splash through water | [Wind, vegetation and spray](DYNAMICS.md#walk-into-shallow-water) | `./run.sh agent board shallows` |
@@ -31,6 +33,7 @@
 | Hear the floor change under a voice | [Footsteps, dialogue, room and ducking](SOUND.md#dialogue-and-room-sound) | `./run.sh agent call < examples/foley.request.json` |
 | Music, effects or sound changes on an existing film | CLI or MCP with a preset, timed cues or original notes | [Sound guide](SOUND.md) · [Editable theme](examples/ashen_theme.json) |
 | Original geometry, procedural motion, custom Metal or a custom audio callback | Trusted Python through the local CLI | [Short shot](STUDIO.md#python-shots) · [Complete film with music](examples/observatory.py) |
+| A row, grid, ring or fence of one thing, or an orbit in one line | [Copies, groups](STUDIO.md#copies-and-groups) and [ways to move](STUDIO.md#ways-to-move) in JSON | [Corridor](examples/halo.json) |
 | Thousands of moving copies, or cloth in the wind | [Swarms and cloth](STUDIO.md#swarms-and-cloth) in Python | [Standard](examples/standard.py) |
 | Words on the picture: a title, a name, a caption | [Titles](FILMS.md#titles) in a film, `s.title()` in Python | `./run.sh agent film lightkeeper` |
 | A sign, a logo, a poster or a screen that plays a movie | [Solid letters in any font, and pictures on panels](STUDIO.md#letters-and-pictures) in Python or JSON | [Titles](examples/titles.py) · `./run.sh shot examples/titles.py board --quality film` |
@@ -76,11 +79,11 @@ For [MCP over stdio](STUDIO.md#connecting-an-mcp-client), launch `./run.sh agent
 | Materials and water | Hex color, roughness, metallic, grain, emission, reflection, [transmission, thickness, brush](OPTICS.md) and shadow casting. Metal and glass show what is around them in every preset. Use `light.reflection_z` with a reflective surface or Python `s.water()` for one level of water or wet floor, sharp or blurred by its `roughness`. |
 | Lamps | Up to 64 bulbs, tubes and spotlights with soft traced shadows, beams in dusty air and bounced light. [`lamps`](STUDIO.md#lamps) in JSON or `s.lamp()` in Python. |
 | Atmosphere | Sun direction, color, power and softness, ambient fill, dust that shows shafts of light, distance fog, horizon and zenith colors, clouds and stars. |
-| Camera and motion | Eye, target, vertical field of view, XYZ translation, rotation and scale. [JSON tracks](STUDIO.md#scene-format) support linear or smooth interpolation for camera, light, transforms and numeric material fields. Python adds orbit, clipping planes and arbitrary per-frame logic. |
+| Camera and motion | Eye, target, vertical field of view, XYZ translation, rotation and scale. [JSON tracks](STUDIO.md#scene-format) support linear or smooth interpolation for camera, light, transforms and numeric material fields, and [orbit, follow or fly a path](STUDIO.md#ways-to-move) in one key. Python adds clipping planes and arbitrary per-frame logic. |
 | [Custom Metal](STUDIO.md#custom-metal) | `COMMON` for helpers, `SKY` for the background, `MOVE` to bend meshes on the GPU, `MATERIAL` for textures, see-through and unlit surfaces, `SURFACE` for tagged effects and `POST` for screen effects. Traced hits use Core materials. |
 | [Music and sound](SOUND.md) | Add `--soundtrack auto` on render. Use `agent sound` for a WAV or `agent score` to revise audio without redrawing. Compose with three synthesized voices, place 21 kinds of cues or use local clips. [Python shots](STUDIO.md#python-shots) can supply samples through `score(t)`. |
 
-JSON supports up to 60 seconds, 128 objects, 64 materials, 750,000 triangles, not counting models, and 1 MiB per scene. Python shots accept durations up to 3,600 seconds. A [film](FILMS.md) joins up to 200 shots. Rendering is offline. [Measured timings](MAC.md#performance-on-the-m5-max)
+JSON supports up to 60 seconds, 128 objects, 64 materials, 750,000 triangles, not counting models or copies, and 1 MiB per scene. Python shots accept durations up to 3,600 seconds. A [film](FILMS.md) joins up to 200 shots. Rendering is offline. [Measured timings](MAC.md#performance-on-the-m5-max)
 
 ## Direct, revise and deliver
 
@@ -89,9 +92,9 @@ The commands below follow `./run.sh agent`. Substitute a scene name, JSON file o
 | Goal | Action |
 | --- | --- |
 | Read, validate or [revise](STUDIO.md#edit-without-losing-a-take) | `read SCENE`, `validate SCENE`, `edit SCENE --patch @changes.json`. Keep the returned revision for the next call. |
-| Check composition | `inspect SCENE --at 1` projects bounds. `frame start --subject orb --fill .75` saves a static camera in a new revision. Inspect a still for occlusion. |
+| Check composition | `inspect SCENE --at 1` projects bounds, shows how much of each object is hidden and tells [what a viewer would notice](STUDIO.md#what-a-viewer-would-notice), such as a face behind a pillar. `frame start --subject orb --fill .75` saves a static camera in a new revision. |
 | Check motion and fine detail | `board SCENE` shows six moments. `preview SCENE --at 1 --size hd` shows one. Choose a time within the shot. Both are SDR. |
-| Control motion and focus | [Film](STUDIO.md#film-and-focus) defaults to four scene samples at 4K. Set shutter angle, lens opening, focus distance, bloom and detail. [Moving focus example](examples/escapement.py) |
+| Control motion and focus | [Film](STUDIO.md#film-and-focus) is the default at every size, with four scene samples per frame. Set shutter angle, lens opening, focus distance, bloom and detail. [Moving focus example](examples/escapement.py) |
 | [Smooth curves and round edges](STUDIO.md#automatic-geometry) | Applied automatically to Studio spheres, rings, boxes and cylinders. Use `--geometry original` for a faceted look. |
 | Choose [lighting and quality](STUDIO.md#choosing-render-quality) | `standard` for fast native raster. For ray reflections and one diffuse bounce choose `quick` (50% per axis with MetalFX), `cinema` (4 native samples) or `master` (8 native samples). |
 | Tune the image | [Override](STUDIO.md#overrides-and-planning) lighting, GI samples, spatial scaling, exposure and MSAA. Repeat quality flags on each draw. Check [which flags each action accepts](STUDIO.md#which-arguments-go-where). |

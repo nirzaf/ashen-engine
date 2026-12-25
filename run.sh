@@ -2,6 +2,24 @@
 # Build the Apple Silicon renderer locally. The installed app runs offline.
 set -euo pipefail
 cd "$(dirname "$0")"
+# What this says is another word after each update. A command that notices one begins again.
+ASHEN_STARTED=
+{ read -r ASHEN_STARTED < .build/engine.lock; } 2>/dev/null || true
+export ASHEN_STARTED
+# An update that was cut off is finished first, by the Python it brings or the one it has not yet replaced. One that is
+# still at work may take that Python away while it starts.
+if [[ -f .ashen-next/.ashen-update ]]; then
+    for try in 1 2 3 4 5; do
+        for python in {.ashen-next/,}.python/cpython/bin/python3.14 .venv-{metal,linux}/bin/python; do
+            if [[ -x $python ]]; then break; fi
+        done
+        "$python" -I -B mac/studio/update.py --finish 3>&2 2>/dev/null >&3 && exec "$BASH" run.sh "$@"
+        if [[ $? == 3 ]]; then exit 1; fi
+        sleep .3
+    done
+    echo "An update of this folder was cut off and no Python here can finish it. Open the Ashen app, which can." >&2
+    exit 1
+fi
 # Linux uses the headless OpenGL renderer in linux/. See LINUX.md.
 if [[ "$(uname -s)" == "Linux" ]]; then
     exec ./linux/run.sh "$@"
@@ -13,6 +31,9 @@ Ashen for Apple Silicon
 
   ./run.sh setup                             Install locally and build the Metal library
   ./run.sh agent preview start               Render a data-only scene
+  ./run.sh app                               Watch every take while it is being drawn, in a Mac app
+  ./run.sh show PICTURE                      Show the person at that app a picture
+  ./run.sh update                            Get the newest Ashen. Takes and your own files stay
 
 Optional Bridge demo (requires the full repository with artwork)
   ./run.sh photo                             Render the arch at full resolution
@@ -46,6 +67,7 @@ Studio, sound and Core
   ./run.sh agent bring robot.glb             Bring in a 3D model with its pictures, bones and clips
   ./run.sh agent bring fox                   Turn a drawing or photo into a figure that moves
   ./run.sh agent sculpt sam --start person   Make a person, a creature or anything from scratch
+  ./run.sh agent export sam                  Save it as a file for Blender, a game engine or an iPhone
   ./run.sh agent guide                       JSON scene and command guide
   ./run.sh agent board person                Direct a built-in animated character
   ./run.sh agent serve                       Local MCP over stdio
@@ -66,50 +88,43 @@ if [[ "$(uname -sm)" != "Darwin arm64" ]]; then
     exit 1
 fi
 
-env_dir=.venv-metal
-python="$env_dir/bin/python"
-if [[ ! -x "$python" ]] || ! cmp -s mac-arm64.lock "$env_dir/installed.lock"; then
-    export PATH="$PATH:$HOME/.local/bin:/opt/homebrew/bin"
-    if ! command -v uv >/dev/null; then
-        echo "Install uv from https://docs.astral.sh/uv/ and run this command again." >&2
-        exit 1
-    fi
-    export UV_PYTHON_INSTALL_DIR="$PWD/.python"
-    if [[ ! -x "$python" ]]; then
-        if [[ -e "$env_dir" ]]; then
-            echo "$env_dir is incomplete. Move it aside before retrying setup." >&2
-            exit 1
-        fi
-        # A fixed uv release knows this exact arm64 Python even with older host uv.
-        uv tool run --from uv==0.14.0 uv venv --managed-python --python 3.14.11 "$env_dir"
-    fi
-    uv pip install --python "$python" --only-binary :all: --require-hashes -r mac-arm64.lock
-    cp mac-arm64.lock "$env_dir/installed.lock"
+if [[ "${1-}" == "app" ]]; then
+    shift
+    # The engine that came with the app has it already.
+    if [[ $# == 0 && -f .ashen-app ]] && open -b io.github.embwl0x.ashen "$PWD" 2>/dev/null; then exit; fi
+    exec ./mac/app/build.sh "$@"
 fi
 
-mkdir -p .build takes
 library=.build/ashen.dylib
 # Include the compiler flags and the complete list of source files in the key.
 # Metal shading language source is compiled at runtime by the system Metal API.
 sources=(mac/metal/*.mm mac/metal/*.cpp)
 flags=(-std=c++17 -O3 -fobjc-arc -dynamiclib -framework Metal -weak_framework MetalFX -framework Foundation
        -framework Accelerate -framework QuartzCore -framework AVFoundation -framework CoreMedia -framework CoreVideo
-       -framework VideoToolbox -framework ImageIO -framework CoreGraphics -framework CoreText -framework CoreFoundation -framework Vision)
+       -framework VideoToolbox -framework ImageIO -framework CoreGraphics -framework CoreText -framework CoreFoundation -framework Vision -framework CoreML)
 shopt -s nullglob
 inputs=("${sources[@]}" mac/metal/*.h mac/metal/*.hpp)
+shopt -u nullglob
 key=$(printf '%s\n' "${flags[@]}" "$(shasum -a 256 "${inputs[@]}")" | shasum -a 256)
-if [[ ! -f "$library" || ! -f .build/compiler.key || "$key" != "$(cat .build/compiler.key)" ]]; then
+
+built() {
+    [[ -f "$library" && -f .build/compiler.key && "$key" == "$(cat .build/compiler.key)" ]]
+}
+
+build() {
     if ! xcrun --find clang++ >/dev/null 2>&1; then
-        echo "Install Apple Command Line Tools with xcode-select --install, then try again." >&2
-        exit 1
+        echo "Install Apple Command Line Tools with xcode-select --install first." >&2
+        return 1
     fi
     echo "Building the native Metal renderer…" >&2
-    temporary=$(mktemp -d "$PWD/.build/compile.XXXXXXXX")
-    trap 'rm -f "$temporary/ashen.dylib"; rmdir "$temporary"' EXIT
-    xcrun clang++ "${flags[@]}" "${sources[@]}" -o "$temporary/ashen.dylib"
-    mv "$temporary/ashen.dylib" "$library"
-    rmdir "$temporary"
-    trap - EXIT
+    xcrun clang++ "${flags[@]}" "${sources[@]}" -o "$fresh/ashen.dylib"
+    mv "$fresh/ashen.dylib" "$library"
     printf '%s\n' "$key" > .build/compiler.key
-fi
+}
+
+env_dir=.venv-metal
+lock=mac-arm64.lock
+binary=(--only-binary :all:)
+source mac/setup.sh
+[[ $command != update ]] || exec "$python" -I -B mac/studio/update.py "${@:2}"
 exec "$python" -I -B mac/main.py "$@"

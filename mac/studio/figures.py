@@ -13,14 +13,17 @@ import json
 from pathlib import Path
 import re
 import shlex
+from zipfile import is_zipfile
 
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageOps
+from PIL import Image, ImageDraw, ImageFont
 from scipy.ndimage import binary_dilation, binary_erosion, binary_opening, distance_transform_edt, gaussian_filter, label, map_coordinates
 from scipy.spatial import cKDTree
 
 from .bring import bring, cut_out, part_from
+from .pictures import kept, opened
 from .schema import Problem
+from .shared import alone, font, local, put, read, said, slug
 
 ROOT = Path(__file__).resolve().parents[2]
 HOME, SHIPPED = ROOT/"takes/figures", ROOT/"examples/figures"
@@ -282,9 +285,6 @@ def checks(reading, full, mask):
 
 
 # ---- the sheet --------------------------------------------------------------------------
-def font(size): return ImageFont.load_default(size)
-
-
 def chart(rgba, mask, parts, tall):
     """The picture with a ruler along its edges, the figure bright and every joint numbered."""
     h, w = rgba.shape[:2]; k = tall/h; wide = round(w*k); shown = rgba[..., :3]*(rgba[..., 3:]*.999+.001)*(.35+.65*(mask > .5))[..., None]; im = Image.fromarray((np.clip(shown, 0, 1)*255).astype("u1")).resize((wide, tall), Image.LANCZOS).convert("RGB"); d = ImageDraw.Draw(im, "RGBA")
@@ -297,7 +297,7 @@ def chart(rgba, mask, parts, tall):
         for x, y, r in c: d.ellipse([x-r, y-r, x+r, y+r], outline=ink+"b0", width=2)
         d.line([(x, y) for x, y, _ in c], fill=ink, width=4)
         for n, (x, y, _) in enumerate(c, 1): d.ellipse([x-9, y-9, x+9, y+9], fill=ink, outline="black"); d.text((x, y), str(n), font=font(14), fill="black", anchor="mm")
-        x, y, _ = c[len(c)//2] if len(c) > 2 else c[-1]; d.text((x+13, y), name, font=font(19), fill=ink, stroke_width=3, stroke_fill="black", anchor="lm")
+        x, y, _ = c[len(c)//2] if len(c) > 2 else c[-1]; d.text((x+13, y), name, font=font(19, name), fill=ink, stroke_width=3, stroke_fill="black", anchor="lm")
     return im
 
 
@@ -308,15 +308,14 @@ def stage(name, figure, spots, at=0., aspect="wide", duration=4.):
             "materials": {"floor": {"color": "#8f9c98", "roughness": .9}}, "objects": {"ground": {"shape": "box", "material": "floor", "position": [0, 0, -.1], "scale": [40, 40, .1]}, **objects}}
 
 
-def views(name, figure, moves, draw_fn=None):
+def views(name, figure, moves):
     """Four sides, then the moves, drawn by the engine itself."""
-    from .render import render
+    from .render import glimpse
     from .scene import Shot
-    draw = draw_fn or render
     out = []
     for spots, words, at in (([{"rotation": [0, 0, a], "life": 0} for a in (0, 45, 90, 180)], ("front", "turned", "side", "back"), 0), ([{"do": m, "position": (-figure.mover.at(m, .42)[1]*[1, 1, 0]).round(4).tolist()} for m in moves], moves, .42)):
-        take = draw(Shot(stage(name, figure, spots)), "preview", {"at": at, "size": "hd", "quality": "film"}, "0"*20); im = Image.open(take["file"]).convert("RGB"); d = ImageDraw.Draw(im)
-        for i, word in enumerate(words): d.text((im.width*(i+.5)/len(words), im.height-16), word, font=font(26), fill="white", stroke_width=3, stroke_fill="black", anchor="mb")
+        im = glimpse(Shot(stage(name, figure, spots)), at=at, size="hd", quality="film"); d = ImageDraw.Draw(im)
+        for i, word in enumerate(words): d.text((im.width*(i+.5)/len(words), im.height-16), word, font=font(26, word), fill="white", stroke_width=3, stroke_fill="black", anchor="mb")
         out.append(im)
     return out
 
@@ -335,11 +334,12 @@ def names():
 
 def load(name):
     """A figure by its name, ready for a scene."""
-    here = folder(name); reading = json.loads((here/"reading.json").read_text())
-    if "around" in reading: return worn(str(here), (here/"reading.json").stat().st_mtime_ns)
-    ready = here/"built.json"
-    if ready.is_file() and (saved := json.loads(ready.read_text()))["from"] == reading: return bring(dict(saved["full"], **files(here)))
-    return build(here, reading, *measure(reading, picture(here)))
+    folder(name)
+    with alone(HOME/name):
+        here = folder(name); reading = said(here/"reading.json")
+        if "around" in reading: mended(here); return worn(str(here), (here/"reading.json").stat().st_mtime_ns)
+        if (saved := read(here/"built.json")).get("from") == reading: return bring(dict(saved["full"], **files(here)))
+        return build(here, reading, *measure(reading, picture(here)))
 
 
 @lru_cache(maxsize=4)
@@ -348,11 +348,16 @@ def worn(here, _):
     here = Path(here); return load(here, json.loads((here/"reading.json").read_text()))
 
 
+def mended(here):
+    """A coat that was cut off while it was written goes, so it is made again."""
+    if (here/"worn.npz").is_file() and not is_zipfile(here/"worn.npz"): (here/"worn.npz").unlink()
+
+
 def files(here): return {"picture": str(here/"picture.png"), "cut": str(here/"cut.png")}
 
 
 def build(here, reading, full, mask):
-    Image.fromarray((mask*255).round().astype("u1")).save(here/"cut.png"); (here/"built.json").write_text(json.dumps({"from": reading, "full": full})); return bring(dict(full, **files(here)))
+    (here/"built.json").unlink(missing_ok=True); put(here/"cut.png", Image.fromarray((mask*255).round().astype("u1"))); put(here/"built.json", json.dumps({"from": reading, "full": full})); return bring(dict(full, **files(here)))
 
 
 def picture(here):
@@ -361,40 +366,53 @@ def picture(here):
 
 def write(file, reading):
     rows = ",\n".join(f"  {json.dumps(n)}: {json.dumps(q)}" for n, q in reading["parts"].items()); head = "".join(f" {json.dumps(k)}: {json.dumps(v)},\n" for k, v in reading.items() if k != "parts")
-    file.write_text("{\n"+head+" \"parts\": {\n"+rows+"\n }\n}\n")
+    put(file, "{\n"+head+" \"parts\": {\n"+rows+"\n }\n}\n")
 
 
-def advance(source, change=None, kind=None, height=None, way="cli", near=None, draw_fn=None):
+def advance(source, change=None, kind=None, height=None, way="cli", near=None):
     """Take a picture or a figure one step further and say what comes next, as a line to run, a JSON request or an MCP call."""
-    path = Path(source).expanduser(); fresh = path.is_file() or path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"); name = re.sub(r"[^a-z0-9_-]+", "-", path.stem.lower()).strip("-_")[:40] or "figure"; here = HOME/name
-    if HOME.is_symlink() or HOME.parent.is_symlink() or here.is_symlink(): raise Problem("figure", "Use a local, unlinked takes/figures directory")
+    path = Path(source).expanduser(); fresh = path.is_file() or path.suffix.lower() in (".png", ".jpg", ".jpeg", ".webp"); name = slug(path.stem, "figure"); here = HOME/name
+    local(here)
     def ask(action, **q):
         if way == "mcp": return {"tool": "ashen_"+action, "arguments": q}
         if way == "call": return {"action": action, **q}
-        first, *rest = q.items(); return f"./run.sh agent {action} {first[1]}"+"".join(f" --{k} {shlex.quote(v if isinstance(v, str) else json.dumps(v))}" for k, v in rest)
-    say = lambda **q: ask("bring", picture=name, **q)
-    if path.is_dir() or not fresh and (HOME/source/"reading.json").is_file() and "around" in json.loads((HOME/source/"reading.json").read_text()):
+        first, *rest = q.items(); return f"./run.sh agent {action} {shlex.quote(str(first[1]))}"+"".join(f" --{k} {shlex.quote(v if isinstance(v, str) else json.dumps(v))}" for k, v in rest)
+    patience = 30 if way == "mcp" else 600
+    if path.is_dir() or not fresh and (HOME/source/"reading.json").is_file() and "around" in said(HOME/source/"reading.json"):
         from .sides import advance
-        return advance(source, change, height, way, ask)
+        here = HOME/slug(path.resolve().name, "figure") if path.is_dir() else HOME/source
+        with alone(local(here), patience): mended(here); return advance(source, change, height, way, ask)
     if fresh and not path.is_file(): raise Problem("picture", f"No picture at {source}")
     from . import places                                              # a whole scene becomes a place, one plain figure a figure
+    whole = im = None
     if fresh:
-        try: whole = ImageOps.exif_transpose(Image.open(path)).convert("RGBA")
+        try: whole = opened(path).convert("RGBA")
         except Exception: raise Problem("picture", f"{path.name} is not a picture Ashen can read. Use PNG, JPEG or WebP") from None
-    room, own = places.HOME/name/"reading.json", here/"reading.json"; known = [p.stat().st_mtime if p.is_file() else 0 for p in (room, own)]
-    if kind == "place" or not kind and (known[0] > known[1] if any(known) and not fresh else not any(known) and name in places.names() if not fresh else known[0] > known[1] or not any(known) and not places.plain(np.asarray(whole, float)/255)):
+        im = whole.copy(); im.thumbnail((MOST, MOST), Image.LANCZOS)
+    elif name not in places.names() and not (here/"picture.png").is_file(): folder(name)
+    with alone(here, patience), alone(places.HOME/name, patience):    # another picture of the same name waits, and then gets the next
+        free = lambda: (kept((HOME, SHIPPED), name, im), kept((places.HOME, places.SHIPPED), name, places.fitted(whole))) if fresh else (name, name)
+        while True:
+            one, room = free()
+            with alone(local(HOME/one), patience), alone(local(places.HOME/room), patience):
+                if (one, room) == free(): return step(one, room, whole, im, change, kind, height, way, near, ask)      # a picture called fox-2.png may have come first
+
+
+def step(name, room, whole, im, change, kind, height, way, near, ask):
+    """The step itself, while nobody else works on this name."""
+    from . import places
+    fresh = whole is not None; here = HOME/name; say = lambda **q: ask("bring", picture=name, **q)
+    own = here/"reading.json"; known = [p.stat().st_mtime if p.is_file() else 0 for p in (places.HOME/room/"reading.json", own)]
+    if kind == "place" or not kind and (known[0] > known[1] if any(known) else not places.plain(np.asarray(whole, float)/255) if fresh else name in places.names()):     # what it was before, and a new picture says so itself
         if not fresh and not (places.HOME/name/"picture.png").is_file() and name not in places.names() and (here/"picture.png").is_file(): fresh, whole = True, Image.open(here/"picture.png")
         if height: raise Problem("height", "A place takes its scale from set eye, the metres from the floor to the camera")
-        return places.advance(name, change, way, ask, whole if fresh else None, near, draw_fn=draw_fn)
+        return places.advance(room, change, way, ask, whole if fresh else None, near)
     if near is not None: raise Problem("near", "Only a place and a sculpture have a closer look")
-    if not fresh and not (here/"reading.json").is_file(): shipped = folder(name); here.mkdir(parents=True, exist_ok=True); [(here/k).write_bytes((shipped/k).read_bytes()) for k in ("picture.png", "reading.json")]
-    if fresh:
-        im = whole; im.thumbnail((MOST, MOST), Image.LANCZOS); same = lambda p: np.asarray(Image.open(p).convert("RGBA")).tobytes() == np.asarray(im).tobytes(); base, n = name, 1
-        while (here/"picture.png").is_file() and not same(here/"picture.png"): n += 1; name = f"{base[:36]}-{n}"; here = HOME/name      # another picture keeps its own figure
-        if not (here/"picture.png").is_file(): stands_out(np.asarray(im, float)/255); here.mkdir(parents=True, exist_ok=True); im.save(here/"picture.png")
-    rgba, file = picture(here), here/"reading.json"; new = not file.is_file() or kind and json.loads(file.read_text()).get("kind") != kind
+    if not fresh and not (here/"reading.json").is_file(): shipped = folder(name); here.mkdir(parents=True, exist_ok=True); [put(here/k, (shipped/k).read_bytes()) for k in ("picture.png", "reading.json")]
+    if fresh and not own.is_file(): stands_out(np.asarray(im, float)/255); here.mkdir(parents=True, exist_ok=True); put(here/"picture.png", im)
+    rgba, file = picture(here), here/"reading.json"; new = not file.is_file() or kind and said(file).get("kind") != kind
     if kind and kind not in KINDS: raise Problem("kind", "Choose "+", ".join(KINDS))
-    reading = draft(rgba, kind) if new else json.loads(file.read_text())
+    reading = draft(rgba, kind) if new else said(file)
     if height: reading["height"] = height
     for part, q in (change or {}).items():
         if part == "background":
@@ -409,16 +427,16 @@ def advance(source, change=None, kind=None, height=None, way="cli", near=None, d
     tall = int(np.ptp(np.where(mask.max(1) > .5)[0])) if mask.max() > .5 else 0; soft = f" The figure is only {tall} pixels tall in this picture, so it will look soft up close. A larger picture makes it sharper." if tall < 400 else ""
     answer = dict(figure=name, look=str(sheet), kind=reading["kind"], points=points); example = next((n for n in points if n != "body"), "body")
     if new:
-        chart(rgba, mask, full["parts"], 1100).save(sheet); other = " or ".join(k for k in KINDS if k != reading["kind"])
+        put(sheet, chart(rgba, mask, full["parts"], 1100)); other = " or ".join(k for k in KINDS if k != reading["kind"])
         return dict(step="1 of 3: check the joints", do=f"Look at the sheet. Every numbered dot is a joint the engine placed on this {reading['kind']}, and the ruler gives pixels. For each part that sits wrong, send its points again with `change`, null to remove it. Rename any extra_ part to what it is. When the dots are right, run `next`.{soft}",
                     change=say(set={example: points[example]}), other_kind=f"Not a {reading['kind']}? Run this again with {'--kind' if way == 'cli' else 'kind'} {other}, or place for a whole scene a camera flies through", next=say(), ready=False, **answer)
     wrong = checks(reading, full, mask)
     if wrong:
-        chart(rgba, mask, full["parts"], 1100).save(sheet); fix = {}; [fix.update(q["set"]) for q in wrong]
+        put(sheet, chart(rgba, mask, full["parts"], 1100)); fix = {}; [fix.update(q["set"]) for q in wrong]
         spots = [q["spot"] for q in wrong if "spot" in q]; ground = dict(not_the_figure=say(set={"background": spots})) if spots else {}
         return dict(step="2 of 3: put these right", do="; ".join(q["say"] for q in wrong[:4])+". Look at the sheet, then run `next` for the engine's own fix or send better points with `change`."+(" If an uncovered spot is background, run `not_the_figure` instead." if spots else ""), change=say(set={example: points[example]}), **ground, next=say(set=fix), ready=False, **answer)
     figure = build(here, reading, full, mask); can = figure.mover.can(); liked = [m for m in ("wave", "walk", "hop", "dance", "look", "sway", "turn") if m in can][:4]
-    sides, moving = views(name, figure, liked, draw_fn=draw_fn); left = chart(rgba, mask, full["parts"], sides.height+moving.height); page = Image.new("RGB", (left.width+sides.width, left.height)); page.paste(left, (0, 0)); page.paste(sides, (left.width, 0)); page.paste(moving, (left.width, sides.height)); page.save(sheet)
+    sides, moving = views(name, figure, liked); left = chart(rgba, mask, full["parts"], sides.height+moving.height); page = Image.new("RGB", (left.width+sides.width, left.height)); page.paste(left, (0, 0)); page.paste(sides, (left.width, 0)); page.paste(moving, (left.width, sides.height)); put(sheet, page)
     from .agent import save
     lead = liked[0]; scene = save(dict(stage(name, figure, [{"do": [{"move": lead, "from": .5, "to": 3.5}]}], aspect="square"), duration=4)); notes = figure.report["notes"]
     return dict(step="3 of 3: alive", do=f"Look at the sheet: the figure from four sides and in motion. If a limb looks wrong, send its points with `change`. Otherwise it is done, and `next` films it.{' Worth a look: '+'; '.join(notes[:3])+'.' if notes else ''}{soft}",

@@ -24,10 +24,13 @@ def sphere():
     return grid(p, p)
 
 
+TILE = 128          # the cells along a side of the terrain, whose top comes first in its mesh
+
+
 def terrain(rng):
     from scipy.ndimage import zoom
     # Ridged noise on a two-metre tile. Leave a valley along its centre.
-    n = 129
+    n = TILE + 1
     x, y = np.meshgrid(*[np.linspace(-1, 1, n)] * 2)
     noise = sum(zoom(rng.normal(size=(q, q)), n/q) * .53**i
                 for i, q in enumerate((5, 10, 20, 40, 80)))
@@ -35,7 +38,16 @@ def terrain(rng):
     dy, dx = np.gradient(z, 2/(n-1))
     normals = np.stack([-dx, -dy, np.ones_like(x)], axis=-1)
     normals /= np.linalg.norm(normals, axis=2, keepdims=True)
-    return grid(np.stack([x, y, z], axis=-1), normals)
+    points = np.stack([x, y, z], axis=-1)
+    top = grid(points, normals)
+    # Straight sides and a flat bottom close it, a little below the lowest point so that nothing coincides with the valley.
+    rim = np.concatenate([points[0, :-1], points[:-1, -1], points[-1, :0:-1], points[:0:-1, 0]])
+    after, deep = np.roll(rim, -1, 0), np.array([1, 1, 0.])
+    floor = [0, 0, min(0, z.min()) - .01]
+    sides = np.stack([rim*deep+floor, after*deep+floor, after, rim*deep+floor, after, rim], 1)
+    below = np.stack([after*deep, rim*deep, 0*rim], 1) + floor
+    return Mesh(np.concatenate([top.positions, sides.reshape(-1, 3), below.reshape(-1, 3)]),
+                np.concatenate([top.normals, np.repeat(np.cross(after*deep-rim*deep, [0, 0, 1.])*(n-1)/2, 6, 0), np.tile([0, 0, -1.], (3*len(rim), 1))]))
 
 
 def city(rng, count):

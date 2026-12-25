@@ -22,7 +22,7 @@ class HeadlessStudio:
                     suggested_render={"quality": "standard", "codec": "h264"})
 
     def guide(self, base):
-        guide = {k: v for k, v in base.items() if k not in ("film", "direct")}
+        guide = {k: v for k, v in base.items() if k not in ("direct", "model", "picture", "sculpture", *(() if self.films else ("movie",)))}
         guide.update(example={"tool": "ashen_preview", "arguments": {"scene": "start", "at": 1.5}},
                      quality="Standard SDR at native resolution. Use 1, 2 or 4 samples. Export H.264 or ProRes.",
                      custom=self.custom)

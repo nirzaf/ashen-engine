@@ -2,12 +2,13 @@
 from hashlib import sha256
 from pathlib import Path
 from threading import Lock
+from types import SimpleNamespace
 
 import numpy as np
 import warp as wp
 
 from ashen_core.scene import unit, vector
-from studio.flatten import flatten
+from studio.flatten import flatten, material_row, swarm_materials
 import kernels
 import film
 
@@ -91,6 +92,60 @@ def jitter(i, count, samples):
     return wp.vec2(*(sign*r*(2*np.mod((i//2+1)*np.array([.75487767, .56984029]), 1.)-1.)))
 
 
+def _placements(objects):
+    """Collect placement views. Snapshot only when storing a new device mesh."""
+    parts = []
+    for item in objects:
+        m = item.mesh
+        if (any(hasattr(m, k) for k in ("surface", "smoke", "paint", "rest"))
+                or getattr(m, "corners", None) is not None
+                or m.positions.flags.writeable or m.normals.flags.writeable):
+            return None
+        if hasattr(item, "records"):
+            if item.records.shape != (item.count, 32):
+                return None
+            # The last column of each normal row holds material values.
+            position = item.records[:, :12]
+            transform = item.records[:, 12:24].reshape(-1, 3, 4)[:, :, :3]
+        else:
+            position, transform = np.asarray(item.position), np.asarray(item.transform)
+        parts.append(SimpleNamespace(points=m.positions, normals=m.normals, casts=item.casts_shadow,
+                                     position=position, transform=transform))
+    return parts or None
+
+
+def _same_placements(parts, old):
+    if parts is None or old is None or len(parts) != len(old):
+        return False
+    for a, b in zip(parts, old):
+        if a.points is not b.points or a.normals is not b.normals or a.casts != b.casts:
+            return False
+        for x, y in ((a.position, b.position), (a.transform, b.transform)):
+            if x.dtype != y.dtype or not np.array_equal(x, y):
+                return False
+    return True
+
+
+def _materials(objects):
+    """Repack only the nine shading values per triangle in scene order."""
+    sizes = [len(item.mesh.positions)//3 * getattr(item, "count", 1) for item in objects]
+    rows = np.empty((sum(sizes), 9), "f4")
+    start = 0
+    for item, size in zip(objects, sizes):
+        if not size:
+            continue
+        out = rows[start:start+size]
+        if hasattr(item, "records"):
+            swarm_materials(out.reshape(item.count, -1, 9), item.records)
+        else:
+            out[:] = material_row(item.material)
+        # Only the first triangle of each copy needs validation.
+        if not np.isfinite(out[::len(item.mesh.positions)//3]).all():
+            raise ValueError("Expected finite geometry and materials")
+        start += size
+    return rows.reshape(-1, 3, 3)
+
+
 class Renderer:
     """One BVH per live scene. Only Studio's immutable geometry token permits reuse."""
 
@@ -98,7 +153,7 @@ class Renderer:
                  source=None, device="cuda:0", lighting="direct", subframes=1,
                  aperture=0, focus=None, exposure=0, bloom=0, detail=0, tone_map="classic",
                  gi_samples=0, ray_depth=0, bounces=1, adaptive=0, denoise=0,
-                 memory_mb=None, hdr=False, bit_depth=8, film_mode=False):
+                 memory_mb=None, hdr=False, bit_depth=8, film_mode=False, reuse_meshes=False):
         if source is not None:
             raise ValueError("Custom Metal shaders require the Metal or OpenGL launcher")
         if not all(type(n) is int and 0 < n <= 16384 for n in (width, height, shadow_size)):
@@ -132,10 +187,11 @@ class Renderer:
         self.enhanced = bool(film_mode or lighting != "direct" or ray_depth or subframes > 1 or
                              hdr or exposure or bloom or detail or tone_map == "aces" or denoise)
         self._lock = Lock()
+        self._reuse_meshes = reuse_meshes
         self._device = device_for(device)
         self.shader_sha256 = sha256(b"".join(Path(module.__file__).read_bytes() for module in (kernels, film))).hexdigest()
         self._geometry = None
-        self._token = None
+        self._token = self._parts = None
         self._focus_m = None
         self._focus_samples = []
         self._stats = dict(geometry_packs=0, geometry_reuses=0, geometry_refits=0, ray_pass_frames=0)
@@ -177,14 +233,24 @@ class Renderer:
         self.close()
 
     def close(self):
-        with self._lock:
-            self._pixels = self._linear = self._geometry = self._token = None
+        with self._lock, wp.ScopedDevice(self._device):
+            self._pixels = self._linear = self._geometry = self._token = self._parts = None
 
     def _world(self, scene, shadows, token):
         if token is not None and token is self._token and shadows == self._shadows:
             self._stats["geometry_reuses"] += 1
             return self._geometry
-        self._token = None
+        parts = None
+        if self._reuse_meshes and not self.enhanced and getattr(scene, "_static_token", None) is None:
+            parts = _placements(scene.objects)
+            if self._geometry and shadows == self._shadows and _same_placements(parts, self._parts):
+                # Material tracks leave the mesh and its acceleration structure intact.
+                if self._geometry[1] is not None:
+                    self._geometry[0].materials = wp.array(_materials(scene.objects), dtype=wp.vec3)
+                self._token = token
+                self._stats["geometry_reuses"] += 1
+                return self._geometry
+        self._token = self._parts = None
         self._stats["geometry_packs"] += 1
         counts = [len(o.mesh.corners if getattr(o.mesh, "corners", None) is not None else o.mesh.positions)//3 * getattr(o, "count", 1)
                   for o in scene.objects]
@@ -237,6 +303,10 @@ class Renderer:
         # Mesh IDs alone don't hold references. Keep the meshes and their backing arrays live.
         self._geometry = world, geometry, shadow, optics, translucent
         self._token, self._shadows = token, shadows
+        if parts is not None:
+            for part in parts:                           # the scene may move them in place later
+                part.position, part.transform = part.position.copy(), part.transform.copy()
+        self._parts = parts
         return self._geometry
 
     def _sample(self, scene, camera, shadows, i, static):

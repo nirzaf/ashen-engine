@@ -156,19 +156,24 @@ def solid(text, font=FONT, depth=.12, bevel=.012, align="center", spacing=0, lin
 
 
 def cover(text, font, align, spacing, line, high):
-    """How much of each pixel flat words cover, for capitals `high` pixels tall."""
+    """How much of each pixel flat words cover, for capitals `high` pixels tall, and how many pixels below its top the
+    first and the last line of letters stand."""
     mesh = solid(text, font=font, depth=.1, bevel=0, align=align, spacing=spacing, line=line)
     p, n = np.asarray(mesh.positions), np.asarray(mesh.normals)
     faces = np.asarray(mesh.corners).reshape(-1, 3)
     faces = faces[(n[faces][:, :, 1] < -.99).all(1)]
-    flat = p[:, (0, 2)]*high*FINE
-    low, top = np.floor(flat.min(0)/FINE)-1, np.ceil(flat.max(0)/FINE)+1
-    w, h = (top-low).astype(int)
-    if w*h*FINE*FINE > 4e8:
+    flat = p[:, (0, 2)]*high
+    low, top = np.floor(flat.min(0))-1, np.ceil(flat.max(0))+1
+    w, h = (int(v) for v in top-low)
+    fine = next((k for k in (FINE, 2, 1) if w*h*k*k <= 4e8), None)      # large words need fewer dots for a smooth edge
+    if not fine:
         raise ValueError("These words are larger than any screen. Choose a smaller size")
-    sheet = Image.new("1", (int(w*FINE), int(h*FINE)))
+    sheet = Image.new("1", (w*fine, h*fine))
     draw = ImageDraw.Draw(sheet)
-    at = np.column_stack((flat[:, 0]-low[0]*FINE, top[1]*FINE-flat[:, 1]))
+    at = np.column_stack((flat[:, 0]-low[0], top[1]-flat[:, 1]))*fine
     for corner in at[faces].reshape(-1, 6).tolist():
         draw.polygon(corner, fill=1)
-    return np.asarray(sheet, "f4").reshape(h, FINE, w, FINE).mean((1, 3))
+    ink = np.asarray(sheet).reshape(h, fine, w, fine).mean((1, 3), dtype="f4")
+    lines = [k for k, words in enumerate(text.split("\n")) if words.strip()] or [0]
+    first, last = (top[1]+k*line*face(font)[1]*high for k in (lines[0], lines[-1]))
+    return ink, first, last

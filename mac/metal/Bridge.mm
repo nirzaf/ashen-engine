@@ -2,6 +2,7 @@
 // Adapted from passes.py and ambient.py, Copyright 2026 Nick (Apache-2.0).
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
+#include "Turns.h"
 #include <simd/simd.h>
 #include <algorithm>
 #include <cmath>
@@ -155,8 +156,10 @@ struct Bridge {
         return cmd;
     }
     void finish(Cmd cmd) {
+        const int turn = ashen::Turns::shared().take();
         [cmd commit];
         [cmd waitUntilCompleted];
+        ashen::Turns::shared().give(turn);
         require(cmd.status==MTLCommandBufferStatusCompleted,"Metal command failed",cmd.error);
         lastGPU=cmd.GPUEndTime-cmd.GPUStartTime;
     }

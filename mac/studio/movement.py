@@ -2,9 +2,11 @@
 from functools import lru_cache
 from math import cos, exp, pi, sin
 import numpy as np
+from scipy.ndimage import map_coordinates
 
 from .schema import Problem
-from .sculpt import FABRIC, HAIR, LEATHER, Sculpt, norm, rotate, xyz
+from .sculpt import FABRIC, HAIR, LEATHER, Sculpt, norm, profile, rotate, xyz
+from .world import TILE
 
 
 class Footing:
@@ -14,8 +16,8 @@ class Footing:
         if (np.linalg.norm(matrix[:2,2])>1e-6 or matrix[2,2]<=0 or
                 np.linalg.norm(rotation[:2,2])>1e-6 or rotation[2,2]<=0):
             raise Problem("person.ground","Keep terrain and character upright. Rotate about Z only")
-        side = int(round((len(mesh.positions)/6)**.5))
-        self.cells = mesh.positions.reshape(side,side,6,3)[:,:,:,2]
+        side = TILE
+        self.cells = mesh.positions[:6*side*side].reshape(side,side,6,3)[:,:,:,2]
         model = rotation*np.asarray(scale)*unit
         self.offset = np.asarray(position)+model@origin-offset
         self.xy = np.linalg.solve(matrix[:2,:2],np.column_stack(((model@facing)[:2,:2],self.offset[:2])))
@@ -79,19 +81,29 @@ def response(events, t, mass, rotation):
     return np.clip(rotation[:2,:2].T@offset,-76,76)
 
 
-def pack(shape, chest, orientation, cloth, build, mass):
+def pack(shape, chest, orientation, cloth, jacket, levels, mass):
     piece = Sculpt()
     depth = 51+mass*.9
-    center = np.array([0,105*build+depth-10,-143])
+    # Everything rests on the jacket as this body fills it.
+    jacket = (jacket-chest)@orientation
+    faces = norm(np.cross(np.gradient(jacket,axis=1),np.gradient(jacket,axis=0)))
+    def on(grid, turn, level):
+        spot = np.interp(level,levels,np.arange(len(levels))),(turn/(2*pi)+.5)*(grid.shape[1]-1)
+        return np.stack([map_coordinates(grid[...,i],spot,order=1) for i in range(3)],-1)
+    center = np.array([0,on(jacket,np.array([pi]),np.array([-143.]))[0,1]+depth-26,-143])
     trim = cloth*.31
     piece.oval(center,(135,depth,183),trim,FABRIC,steps=28)
     piece.oval(center+[0,depth*.75,-41],(112,depth*.46,96),cloth*.5,FABRIC,steps=20)
     piece.oval(center+[0,depth*.64,68],(129,depth*.53,76),cloth*.53,LEATHER,steps=20)
+    # Down from the back over the shoulder, along the chest and under the arm.
+    turn,level = profile([(2.66,-37),(2.5,6),(pi/2,37),(.72,9),(.62,-40),(.63,-95),(.85,-165),
+                          (1.6,-222),(2.25,-246)],6)
     for side in (-1,1):
-        piece.tube([(side*87,108*build,-37),(side*91,55*build,10),(side*93,0,31),
-                    (side*99,-76*build,9),(side*104,-122*build,-85),
-                    (side*122,-107*build,-169),(side*147,0,-236),(side*115,103*build,-257)],
-                   [(16,7)]*8,trim,LEATHER,12)
+        face = on(faces,side*turn,level)
+        strap = on(jacket,side*turn,level)+face*3
+        ends = [center+[side*84,0,z] for z in (102,-108)]
+        strap = np.concatenate((ends[:1],strap,ends[1:]))
+        piece.tube(strap,[(7,16)]*len(strap),trim,LEATHER,12,np.concatenate((face[:1],face,face[-1:])))
     shape.place(piece,chest,orientation)
     return chest+orientation@center
 
@@ -134,12 +146,74 @@ def flow(t, wind, frame, route, pose, speed, hips):
     return np.clip(air+[0,speed],-12,12),lag
 
 
-def skirt(shape, edge, knees, cloth, length, seated, t, air, lag, build, hips, muscle):
+class Girth:
+    """How far the clothed body reaches at each height, for arms that have to pass it."""
+    def __init__(self, rings):
+        order = np.argsort(rings[...,2].mean(1))
+        rings = rings[order]
+        a = np.linspace(0,2*pi,49)[:-1]
+        self.way = np.column_stack((np.cos(a),np.sin(a)))
+        self.level = rings[...,2].mean(1)
+        self.middle = rings[:,:-1,:2].mean(1)
+        self.reach = (rings[...,:2]@self.way.T).max(1)
+
+    def at(self, z, table):
+        return np.array([np.interp(z,self.level,v) for v in table.T])
+
+    def beside(self, point, radius, across):
+        """How far a swinging hand moves out to pass the hip. It may cross in front of the body."""
+        reach = self.at(point[2],self.reach)
+        from_middle = point[:2]-self.at(point[2],self.middle)
+        side,ahead = reach[(self.way@across).argmax()],np.array([across[1],-across[0]])
+        if ahead[1]>0:
+            ahead = -ahead
+        front = reach[(self.way@ahead).argmax()]-self.at(point[2],self.middle)@ahead
+        u = np.clip((2.4-from_middle@ahead/front)/1.9,0,1)
+        return max(0.,side+radius-point[:2]@across)*u*u*(3-2*u)
+
+
+def drape(cloth, legs):
+    """Lay hanging cloth over the legs. Rows run from the waist down and columns around the body.
+
+    At each height the cloth is stretched round the body and both legs like a band. It falls straight
+    from the widest place above, and each column keeps the length it has at rest."""
+    centers,wide,deep = legs
+    columns = cloth.shape[1]
+    top = cloth[0,:,2]
+    level = np.arange(top.max(),cloth[-1,:,2].min()-6,-6.)
+    # Cut the cloth at rest into level rings. The hem is seldom level itself.
+    rest = np.stack([np.stack([np.interp(-level,-cloth[:,j,2],cloth[:,j,k]) for j in range(columns)],1)
+                     for k in range(2)],-1)
+    middle = rest[:,:-1].mean(1)
+    out = rest-middle[:,None]
+    a = np.linspace(0,2*pi,97)[:-1]
+    way = np.array([np.cos(a),np.sin(a)])
+    body = (out@way).max(1)
+    out = out/np.maximum(np.linalg.norm(out,axis=-1),1e-6)[...,None]
+    # A leg is a row of ellipsoids. Each one shows an ellipse at the height of the ring.
+    cut = np.sqrt(np.maximum(0,1-((level[:,None]-centers[:,2])/deep)**2))
+    leg = (centers[:,:2]@way)-(middle@way)[:,None]+cut[...,None]*np.hypot(wide[:,None]*way[0],deep[:,None]*way[1])
+    leg[cut==0] = -1e6
+    facing = np.maximum(out@way,1e-3)
+    push = ((np.maximum(body,leg.max(1))[:,None]/facing).min(-1)-(body[:,None]/facing).min(-1))
+    push = np.maximum.accumulate(push*(level[:,None]<top),axis=0)
+    laid = np.dstack((rest+push[...,None]*out,np.minimum(level[:,None],top)))
+    def along(p):
+        return np.concatenate((np.zeros((1,columns)),np.cumsum(np.linalg.norm(np.diff(p,axis=0),axis=-1),0)))
+    want,have = along(cloth),along(laid)
+    result = cloth.copy()
+    for j in np.flatnonzero(push[-1]>1e-3):
+        for k in range(3):
+            result[:,j,k] = np.interp(want[:,j],have[:,j],laid[:,j,k])
+    return result,int((np.linalg.norm(result-cloth,axis=-1)>1).sum())
+
+
+def skirt(shape, edge, legs, cloth, length, seated, t, air, lag):
     # Attach the top ring to the moving jacket hem. The lower rings flare,
-    # twist and trail, with radial clearance for the animated thighs.
+    # twist and trail, then lie over the animated legs.
     u = np.linspace(0,1,19)[:,None]
     a = np.linspace(-pi,pi,len(edge))
-    span = (78+236*length)*(1-.86*seated)
+    span = (78+236*length)*(1-.86*seated*np.clip(1-1.25*np.cos(a),0,1))
     angle = a-lag*u**1.45*.68
     normal = xyz(np.sin(angle),-np.cos(angle),0)
     flap = np.sin(9*a+3*u+3.1*t)*3.8+np.cos(14*a-4*u+4*t)*2.1
@@ -148,33 +222,11 @@ def skirt(shape, edge, knees, cloth, length, seated, t, air, lag, build, hips, m
     grid[...,2] -= u*span
     grid[...,2] += u**2*(6*np.sin(6*a-4*t)+np.linalg.norm(air)*1.3)
     grid[...,0] += 117*lag*u**2*np.cos(a)
-    # Use a projected capsule around each thigh. Maintain ring order by
-    # pushing along the outward direction instead of flipping front panels.
-    count = 0
-    for hip,knee in knees:
-        f = np.clip((hip[2]-grid[...,2])/max(1.,hip[2]-knee[2]),0,1)
-        center = hip+f[...,None]*(knee-hip)
-        # Project an elliptical trouser section into the horizontal
-        # plane. A bent or advancing leg needs extra room along its slope.
-        slope = (knee[:2]-hip[:2])/max(240.,hip[2]-knee[2])
-        volume = 1+.24*muscle*np.exp(-((f-.37)/.35)**2)
-        radii = np.stack(((98-28*f)*hips**.55,(125-49*f)*build**.6),axis=2)
-        radii *= volume[...,None]*np.sqrt(1+slope**2)
-        delta = (grid[...,:2]-center[...,:2])/radii
-        v = normal[...,:2]/radii
-        speed = np.linalg.norm(v,axis=2)
-        v = v/speed[...,None]
-        along = np.sum(delta*v,axis=2)
-        perp2 = np.maximum(0,np.sum(delta**2,axis=2)-along**2)
-        depth = np.sqrt(np.maximum(0,1-perp2))-along
-        push = np.where((perp2<1)&(along>-.85),np.maximum(depth,0)/speed,0)
-        push *= np.minimum(u*12,1)
-        count += int((push>0).sum())
-        grid += push[...,None]*normal
+    grid,count = drape(grid,legs)
     # Orient the strip from hem to waist for outward normals.
     shape.patch(grid[::-1],cloth,FABRIC,loop=True,uv=(a*175,u[::-1]*span))
     shape.tube(grid[-1],np.full(len(edge),3),cloth*.6,LEATHER,8,(0,0,1))
-    return grid[-1,0],count
+    return grid,count
 
 
 def locks(shape, head, rot, chest, color, length, t, air, lag, build, pack_center):

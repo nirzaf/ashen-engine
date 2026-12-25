@@ -30,7 +30,10 @@ OPTIONS.update({
                 "shutter sampling. Quick uses half-size screen GI. High uses native screen GI. Cinema and Master trace world-space rays."},
     "lighting": {**choice("raster", "reflections", "gi", "ray"), "description":
                  "Raster, screen reflections, screen GI or triangle BVH rays with indirect lighting."},
-    "subframes": {**number(1,128,"integer"), "description":"Full scene samples per frame in linear light"},
+    "subframes": {**number(1,128,"integer"), "description":"Scene samples per frame, combined in linear light. From 12 up each needs one sample a pixel and they smooth the edges together."},
+    "samples": {**OPTIONS["samples"], "description": "Raster samples per pixel. The GPU can round up. Deferred lighting uses one sample "
+                "per pixel and smooths edges across subframes."},
+    "gi_samples": {**number(1,64,"integer"), "description": "Bounce rays per pixel and subframe"},
     "focus": {**number(.001,10000), "description":"Override scene focus in metres. Falls back to camera target."},
     "bounces": {**number(1,4,"integer"), "description":"Diffuse segments for world-space rays"},
     "ray_depth": {**number(1,6,"integer"), "description":"Specular segments for world-space rays"},
@@ -44,12 +47,13 @@ EXPORT = {"encoder": choice("software","nvenc"), "crf": number(1,51,"integer"),
 
 
 def feature_report():
+    from .cloth import linux_status
     codecs = available_codecs()
     return {**capabilities(), "codecs": codecs, "hdr_10bit": "hdr" in codecs,
-            "scales": list(SCALES), "cloth": True, "bring": True, "sculpt": True,
+            "scales": list(SCALES), "cloth": linux_status(), "bring": True, "sculpt": True,
             "smoke": True, "smoke_blending": "alpha", "living_shaders": True,
             "contact_shadows": True, "max_lamps": 64, "gi_bounces": 2,
-            "optics": ["transmission", "brush", "thickness", "dispersion"], "nvenc": available_codecs("nvenc"),
+            "optics": ["transmission", "brush", "thickness"], "nvenc": available_codecs("nvenc"),
             "presets": list(PRESETS), "preset_settings": PRESETS, "frame_rates": list(STUDIO_FPS),
             "suggested_render": {"quality": "high", "codec": "h264"},
             "suggested_4k": {"quality":"film","size":"4k","fps":60,"codec":"h264"},
@@ -85,7 +89,7 @@ def resolve(args, action, size, w, h, frames, fps):
         raise Problem("tone_map", "SDR tone maps do not apply to linear HDR. Select an SDR codec or omit tone_map")
     film = "subframes" in preset or codec == "hdr" or any(
         k in args for k in ("subframes", "shutter", "aperture", "focus", "bloom", "detail", "tone_map"))
-    aperture = args.get("aperture", 0)
+    aperture = args.get("aperture")  # None lets the scene open its lens. Zero forces a pinhole.
     if "focus" in args and not aperture:
         raise Problem("focus", "Choose a positive aperture in mm to use a focus distance")
     subframes = args.get("subframes", 8 if aperture else preset.get("subframes", 4 if args.get("shutter") else 1))
@@ -94,8 +98,8 @@ def resolve(args, action, size, w, h, frames, fps):
         raise Problem("subframes", "Choose at least 2 subframes for shutter motion or lens blur")
     default = 1 if lighting != "raster" or size == "draft" or subframes >= 12 else preset.get("samples", 4)
     samples = args.get("samples", default)
-    if lighting != "raster" and samples != 1:
-        raise Problem("samples", "Deferred lighting uses one depth per pixel. Use samples=1 and raise subframes")
+    if lighting != "raster":
+        samples = 1  # The screen passes read one depth and normal per pixel.
     if samples not in caps["samples"]:
         if "samples" in args:
             raise Problem("samples", "Unsupported MSAA sample count on this device")
@@ -127,7 +131,7 @@ def resolve(args, action, size, w, h, frames, fps):
     if lighting == "gi":
         plan["bounces"] = 2 if plan["gi_samples"] >= 8 else 1
     plan.update(subframes=subframes, scene_samples=frames*subframes, shutter=shutter,
-                shutter_seconds=shutter/(360*fps), sampling_fps=fps, focus=settings.get("focus") or "target")
+                shutter_seconds=shutter/(360*fps), sampling_fps=fps, aperture=aperture or 0, focus=settings.get("focus") or "target")
     if codec:
         try:
             encoding = encoding_plan(codec, w, h, fps, **{k: args[k] for k in EXPORT if k in args})

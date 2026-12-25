@@ -7,7 +7,7 @@ PRESETS = {
     "standard": dict(lighting="raster", scale="native", codec="h264"),
     "film": dict(lighting="raster", scale="native", codec="h264", subframes=4,
                  shutter=180, bloom=.085, detail=.16),
-    "quick": dict(lighting="gi", gi_samples=2, scale="performance", samples=1, codec="h264"),
+    "quick": dict(lighting="gi", gi_samples=2, scale="performance", samples=2, codec="h264"),
     "cinema": dict(lighting="gi", gi_samples=8, scale="native", codec="hdr",
                    subframes=4, shutter=0, bloom=.075, detail=.12),
     "master": dict(lighting="gi", gi_samples=24, scale="native", codec="hdr",
@@ -50,7 +50,7 @@ def resolve(args, action, size, w, h, frames, fps):
     quality = args.get("quality", "film")
     preset = PRESETS[quality]
     film = "subframes" in preset or any(k in args for k in ("subframes","shutter","aperture","focus","bloom","detail"))
-    aperture = args.get("aperture",0)
+    aperture = args.get("aperture")         # without one the scene opens its lens, and zero keeps it a pinhole
     if "focus" in args and not aperture:
         raise Problem("focus","Choose a positive aperture in mm to use a focus distance")
     subframes = args.get("subframes", 8 if aperture else preset.get("subframes",4 if args.get("shutter") else 1))
@@ -74,7 +74,7 @@ def resolve(args, action, size, w, h, frames, fps):
     factor = {"native":1, "quality":.75, "performance":.5}[scale]
     settings = dict(lighting=lighting, scale=scale, exposure=args.get("exposure", 0),
                     gi_samples=args.get("gi_samples", preset.get("gi_samples", 8)) if lighting == "gi" else 0,
-                    samples=args.get("samples", preset.get("samples", 1 if size == "draft" or subframes >= 12 else 4)))   # a long exposure smooths its own edges
+                    samples=args.get("samples", preset.get("samples", 1 if size == "draft" or subframes > 8 else 4)))   # a long exposure smooths its own edges
     if film:
         settings.update(subframes=subframes, aperture=aperture, focus=args.get("focus"),
                         bloom=args.get("bloom",preset.get("bloom",.06)),
@@ -86,7 +86,7 @@ def resolve(args, action, size, w, h, frames, fps):
         plan.update(fps=fps, codec=codec)
     if film:
         plan.update(shutter=shutter, shutter_seconds=shutter/(360*fps), scene_samples=frames*subframes,
-                    sampling_fps=fps, focus=settings["focus"] or "target")
+                    sampling_fps=fps, aperture=aperture or 0, focus=settings["focus"] or "target")
     if not settings["gi_samples"]:
         del settings["gi_samples"]
     return plan, dict(**settings, hdr=codec == "hdr")

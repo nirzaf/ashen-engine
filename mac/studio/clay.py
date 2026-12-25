@@ -27,6 +27,7 @@ from scipy.ndimage import gaussian_filter1d
 from ashen_core import Material
 from .cloth import LIBRARY
 from .sculpt import INK, LEATHER, Figure, rotate
+from .shared import trim
 
 SHAPES = ("ball", "limb", "block", "loft", "plate", "wrap", "plane", "web")
 VERBS = {"add": 0, "cut": 1, "keep": 2, "swell": 3, "crease": 3, "rough": 4, "paint": 5}
@@ -85,9 +86,11 @@ def spread(strokes):
             for q in spread(s["strokes"]):
                 if "on" in q: raise ValueError("Inside a group give points in full instead of on")
                 q = dict(q, soft=q.get("soft", 0)*k) if "soft" in q else dict(q); own = frame(q.get("turn"))
-                if "paths" in q: q["paths"] = [[(M @ (R @ (np.array(p[:3], float)*k)+o)).tolist() for p in line] for line in q["paths"]]
-                elif "path" in q: q["path"] = [[*(M @ (R @ (np.array(p[:3], float)*k)+o)), *([p[3]*k, *p[4:]] if len(p) > 3 else [])] for p in q["path"]]
-                else: q["at"] = M @ (R @ (np.asarray(q.get("at", (0, 0, 0)), float)*k)+o); q["turn"] = M @ R @ own @ (M if left else np.eye(3))
+                line = "path" in q or "paths" in q; placed = not line or "at" in q or "turn" in q      # a line without a place of its own is moved point by point
+                point = lambda p: (M @ (np.array(p[:3], float)*k if placed else R @ (np.array(p[:3], float)*k)+o)).tolist()
+                if "paths" in q: q["paths"] = [[point(p) for p in l] for l in q["paths"]]
+                elif "path" in q: q["path"] = [[*point(p), *([p[3]*k, *p[4:]] if len(p) > 3 else [])] for p in q["path"]]
+                if placed: q["at"] = M @ (R @ (np.asarray(q.get("at", (0, 0, 0)), float)*k)+o); q["turn"] = M @ R @ own @ (M if left else np.eye(3))
                 for n in ("size", "radius", "width", "thick", "round", "out", "swell", "crease", "rough", "grain", "bend"):
                     if n in q and not isinstance(q[n], bool): q[n] = (np.asarray(q[n], float)*k).tolist()
                 if "outline" in q: v = np.asarray(q["outline"], float)*k; q["outline"] = v*[-1, 1] if left else v
@@ -97,6 +100,7 @@ def spread(strokes):
     return out
 
 
+CUT = hashlib.sha1(Path(__file__).read_bytes()).hexdigest()
 KEPT = Path(tempfile.gettempdir())/"ashen-clay"                         # sculpted parts that have not changed are read back from here
 
 
@@ -110,16 +114,18 @@ def held(name):
 
 def keep(folder, arrays):
     """Write arrays whole or not at all, and drop what was used longest ago once they fill an eighth of the free disk, 4 to 40 gigabytes."""
+    new = None
     try:
         KEPT.mkdir(exist_ok=True); new = Path(tempfile.mkdtemp(dir=KEPT, prefix="new-"))
         for k, a in arrays.items(): np.save(new/f"{k}.npy", a)
-        try: new.rename(folder)
-        except OSError: shutil.rmtree(new, ignore_errors=True)
-        size, room = 0, min(max(shutil.disk_usage(KEPT).free/8, 4e9), 4e10)
-        for old in sorted(KEPT.iterdir(), key=lambda q: -q.stat().st_mtime):
-            size += sum(q.stat().st_size for q in old.iterdir())
-            if size > room: shutil.rmtree(old, ignore_errors=True)
-    except OSError: pass
+        if folder.exists(): shutil.rmtree(folder)                       # it was asked for before, so what is there is broken
+        new.rename(folder); trim(KEPT, min(max(shutil.disk_usage(KEPT).free/8, 4e9), 4e10))
+    except OSError: new and shutil.rmtree(new, ignore_errors=True)      # the disk is full, or another run was quicker
+
+
+def read(file):
+    """A kept array. It stays in its file until something looks at it, and then all who use it share it."""
+    return np.asarray(np.load(file, mmap_mode="r"))
 
 
 class Clay:
@@ -153,7 +159,9 @@ class Clay:
         for n in self.names: visit(n)
         for n in order:
             q = parts[n]; self.bases[n] = np.r_[self.tint(q.get("color", "#b8b0a8")), self.finish(q)].astype("f4")
-            for k, s in enumerate(spread(q["strokes"])):
+            try: opened = spread(q["strokes"])
+            except (KeyError, TypeError, IndexError) as e: raise ValueError(f"{n}: a group of strokes is missing or misreads {e}") from e
+            for k, s in enumerate(opened):
                 called = s.get("name", f"stroke {k+1}")
                 try: self.stroke(n, s)
                 except (KeyError, TypeError, IndexError) as e: raise ValueError(f"{n}, {called}: {json.dumps(s, default=str)[:160]} is missing or misreads {e}") from e
@@ -209,7 +217,8 @@ class Clay:
                 R = np.column_stack((across, up, np.cross(across, up))); q = q-mid
             thick = .2 if thick is None else thick; a[:3] = thick/2, min(s.get("round", thick/2*.9 if mode < 3 and not view else 0), thick/2), 1/s["bend"] if s.get("bend") else 0; data = q; least = max(a[1], .3*thick) if mode < 3 else 1e9
             lo, hi = np.r_[q.min(0), -thick/2], np.r_[q.max(0), thick/2]
-            if a[2]: lo[2] -= np.abs(q).max(); hi[2] += np.abs(q).max()
+            if a[2]:                                                    # round an axis `bend` away. It opens on the far side from its middle
+                far = abs(s["bend"]); w = np.linspace(lo[0], hi[0], 65)/far; a[3] = (w[0]+w[-1])/2; r = np.array([[max(far-thick/2, 0)], [far+thick/2]]); x, z = r*np.sin(w), (far-r*np.cos(w))*np.sign(a[2]); lo[[0, 2]], hi[[0, 2]] = (x.min(), z.min()), (x.max(), z.max())
             around = np.array([lo, hi])
         elif shape == "web":                                            # a skin over two or more lines, hollowed between them by sag
             lines = []; n, between = 16, 6
@@ -225,7 +234,9 @@ class Clay:
         else:                                                           # a flat cut: everything below it stays with keep and goes with cut
             least = 1e9
             if "away" in s:                                             # the way its open side faces
-                w = np.asarray(s["away"], float); w = w/np.linalg.norm(w); u = np.cross(w, [0, 0, 1] if abs(w[2]) < .9 else [1, 0, 0]); u /= np.linalg.norm(u); R = np.column_stack((u, np.cross(w, u), w))
+                w = np.asarray(s["away"], float)
+                if w.shape != (3,) or not w.any(): raise ValueError("away is the way the open side faces, such as [0, 0, 1]")
+                w = w/np.linalg.norm(w); u = np.cross(w, [0, 0, 1] if abs(w[2]) < .9 else [1, 0, 0]); u /= np.linalg.norm(u); R = np.column_stack((u, np.cross(w, u), w))
         width = float(s.get("width", soft or 1.)); amount = float(s[verb]) if verb in ("swell", "crease", "rough") else float(s.get("strength", 1))
         if verb == "crease": amount = -amount
         if mode == 4:
@@ -239,12 +250,18 @@ class Clay:
             row["tint"] = 1; row["look"] = [*(self.tint(s["color"] if "color" in s else s["paint"] if mode == 5 and isinstance(s["paint"], str) else self.bases[part][:3])), *(self.finish(s) if "look" in s else self.bases[part][3:])]
         if s.get("own"): row["tint"] = 2; row["look"] = self.bases[part]
         row["start"], row["count"] = self.size, len(data)
+        if mode == 2 and mirror:                                        # two sides that never meet would leave nothing between them, so what is in either one stays
+            if shape == "plane": row["sharp"] = np.hypot(*R[1:, 2]) < 1e-6 and at[0]*R[0, 2] <= 0
+            elif around is not None: half = (around[1]-around[0])/2*R[0]; row["sharp"] = abs((around[0]+around[1])/2 @ R[0]+at[0]) >= (np.linalg.norm(half) if shape == "ball" else np.abs(half).sum())
+            mirror = not row["sharp"]
         for left in ((False, True) if mirror else (False,)):
             w = row.copy(); Q, o = (flip(R), at*[-1, 1, 1]) if left else (R, at); b = around; d = np.asarray(data, "f4")
             if left: d = d.copy(); w["start"] = self.size;
             if left and shape in ("limb", "plate", "web"): d[:, 0] *= -1; b = np.array([[-around[1, 0], *around[0, 1:]], [-around[0, 0], *around[1, 1:]]])
             if left and shape == "loft": d[:, 3] *= -1; b = np.array([[-around[1, 0], *around[0, 1:]], [-around[0, 0], *around[1, 1:]]])
-            w["m"] = np.column_stack((Q.T, -Q.T @ o)).ravel(); w["a"] = a; self.rows.append(w); self.data.append(d.ravel()); self.size += d.size
+            w["m"] = np.column_stack((Q.T, -Q.T @ o)).ravel(); w["a"] = a
+            if left and shape == "plate": w["a"][3] *= -1
+            self.rows.append(w); self.data.append(d.ravel()); self.size += d.size
             if mode == 0:
                 box = self.boxes[part]
                 if shape == "wrap": c = self.boxes[s["of"]]; lo, hi = c[0]-a[0], c[1]+a[0]
@@ -364,13 +381,88 @@ def told(pores=.35, lines=.25, *, oil=1., size=1., freckles=0., age=0., seed=0):
     return 4*(step(oil, 2)+16*step(size, 2)+256*step(freckles, 1))+np.clip(pores, 0, 1.9), 4*(step(age, 1)+16*(int(seed) % 64))+np.clip(lines, 0, 1.9)
 
 
-def coat(p, q, s, i, cut=None, scale=.01):
-    """A mesh the engine can draw, in metres, with coordinates that ride on its surface. `cut` is where cloth lay before it hung."""
+def coat(p, s, cut=None):
+    """How each point of a solid part looks, with coordinates that ride on its surface. `cut` is where cloth lay before it hung."""
     s = s.copy(); own = (s[:, 5] < 0) & (s[:, 5] != LOOKS["eye"]); c = p if cut is None else cut
     skin = own & (s[:, 5] > -9.6)                                        # skin finds its own place. A creature's is alike all over, a person's comes with what each place is like
     if skin.any() and not s[skin, 3].any(): s[skin, 3], s[skin, 4] = told()
     own &= ~skin
-    s[own, 3], s[own, 4] = 10*(c[own, 0]+.37*c[own, 1]), 10*(c[own, 2]-.57*c[own, 1])
-    out = Figure(p*np.float32(scale), q, s, i); kind = -float(s[0, 5])
-    if kind > 8.5: out.alive = 9 if kind < 9.6 else round(kind)
-    return out
+    s[own, 3], s[own, 4] = 10*(c[own, 0]+.37*c[own, 1]), 10*(c[own, 2]-.57*c[own, 1]); return s
+
+
+# ---- as many points as a picture can show ---------------------------------------------------
+FINEST = 6e-4                                                            # metres of it in one dot of a picture. Closer than this all of it is drawn
+
+
+class Skin(Figure):
+    """A finished part, in metres and `lift` centimetres higher. Its points are made when something asks for all of them. From
+    far away a picture gets the same shape in fewer points."""
+
+    def __init__(self, p, q, s, i, cut, lift, hair, ends):
+        self.raw, self.normals, self.look, self.corners, self.cut, self.lift = p, q, s, i, cut if len(cut) else None, lift; kind = 11. if hair else -float(s[0, 5])
+        if kind > 8.5: self.alive = 9 if kind < 9.6 else round(kind)
+        self.hair = hair; self.ends = tuple(map(self.placed, ends))
+        if not np.isfinite(self.ends).all(): raise ValueError("Figure vertices must be finite")
+        for a in (q, i): a.setflags(write=False)
+
+    def placed(self, p): return ((p+self.lift)*np.float32(.01)).astype("f4") if self.hair else p*np.float32(.01)+(self.lift*.01).astype("f4")
+
+    def __getattr__(self, k):
+        if k == "positions": v = self.placed(self.raw)
+        elif k == "surface": v = self.look if self.hair else coat(self.raw, self.look, self.cut)
+        elif k == "bind" and "tie" in self.__dict__: v = self.tie(slice(None))
+        else: raise AttributeError(k)
+        v.setflags(write=False); self.__dict__[k] = v; return v
+
+    def seen(self, dot):
+        """This part for a picture that shows `dot` metres of it in one dot."""
+        each = 2 if self.hair else 1; k = min(int(np.floor(each*np.log2(max(dot, 1e-9)/FINEST))), 9*each); made = self.__dict__.setdefault("made", {})
+        if k < 0: return self
+        if k not in made: had = set(self.__dict__); made[k] = self.fewer(FINEST*2**(k/each)); [self.__dict__.pop(q) for q in ("positions", "surface") if q not in had and q in self.__dict__]
+        return made[k]
+
+    def fewer(self, dot):
+        """Its points for dots of this size. Those of a solid part are kept."""
+        if self.hair: q = strands(self, dot)
+        else:
+            h = hashlib.sha1(repr((dot, self.lift.tolist(), CUT)).encode())
+            for a in (self.raw, self.normals, self.look, self.corners, *(() if self.cut is None else (self.cut,))): h.update(np.ascontiguousarray(a))
+            kept = held(h.hexdigest()[:20])
+            try: q = tuple(read(kept/f"{k}.npy") for k in "pnsio")
+            except (OSError, ValueError, EOFError): q = merged(self, dot); keep(kept, dict(zip("pnsio", q)))
+        if q is None: return self
+        out = Figure(*q[:4]); out.own = q[4]
+        for a in q: a.setflags(write=False)
+        if "alive" in self.__dict__: out.alive = self.alive
+        return out
+
+
+def strands(f, dot):
+    """Fewer strands with as few points as their bends need, each as much wider as it takes to cover the same. The renderer never draws one finer than a good
+    part of a dot, so the width does not show."""
+    s = f.look; step = int(np.argmax(s[2::2, 3] == 0)+1)*2; n = len(s)//step; wide = np.quantile(np.abs(s[:n*step, 4]).reshape(n, step).max(1), .9)
+    if not wide: return None
+    k = max(1, int(.115*dot/wide)); K = step//2; rings = np.arange(K); some = np.arange(0, n, max(1, n//3000)); line = f.raw[(some[:, None]*step+np.arange(0, step, 2)).ravel()].reshape(-1, K, 3)*.01
+    for skip in (8, 4, 2):
+        r = np.unique(np.r_[np.arange(0, K, skip), K-1]); a = np.clip(np.searchsorted(r, rings, "right")-1, 0, len(r)-2); u = ((rings-r[a])/(r[a+1]-r[a]))[:, None]
+        if np.quantile(np.linalg.norm(line[:, r[a]]*(1-u)+line[:, r[a+1]]*u-line, axis=2).max(1), .9) < .3*dot: rings = r; break
+    if k == 1 and len(rings) == K: return None
+    broad = np.abs(s[some[:, None]*step+np.arange(0, step, 2), 4]).mean(0); lost = np.trapezoid(broad)/np.trapezoid(broad[rings], rings)
+    m = len(rings); own = (np.arange(0, n, k)[:, None, None]*step+rings[:, None]*2+[0, 1]).reshape(-1, m, 2); s = s[own.ravel()]; s[:, 4] *= k*lost; i = np.arange(own.size).reshape(own.shape); a, b, c, d = i[:, :-1, 0], i[:, :-1, 1], i[:, 1:, 0], i[:, 1:, 1]; own = own.ravel()
+    return f.placed(f.raw[own]), f.normals[own], s, np.stack((a, b, c, c, b, d), -1).astype("u4").ravel(), own
+
+
+def merged(f, dot):
+    """One point for all that lie in half a dot, and for all of a larger patch where it is flat and of one colour."""
+    p, n, s, count = f.positions, f.normals, f.surface, 0; low = p.min(0); group, left = np.full(len(p), -1), np.arange(len(p))
+    for size in dot*np.array([8, 4, 2, 1, .5]):
+        m, last = n[left], size < dot; a = ((p[left]-low)/np.float32(size)).astype("i8"); way = np.abs(m).argmax(1)
+        side = way*2+(m[np.arange(len(m)), way] > 0) if last else 0      # the two sides of a thin thing stay apart
+        k = np.unique(a[:, 0] << 43 | a[:, 1] << 23 | a[:, 2] << 3 | side, return_inverse=True)[1]; many = np.bincount(k); mean = lambda v: np.stack([np.bincount(k, w) for w in v.T], 1)/many[:, None]
+        if last: good = np.ones(len(many), bool)
+        else: bend = np.sqrt(np.maximum(1-(mean(m)**2).sum(1), 0)); x = s[left]; spread = mean(x*x)-mean(x)**2; good = (bend < .04) & (bend*size < .2*dot) & (spread[:, :3].max(1) < 1.5e-4) & (spread[:, 5] < 1e-6)
+        new = np.full(len(many), -1); new[good] = count+np.arange(good.sum()); count += int(good.sum()); group[left] = new[k]; left = left[group[left] < 0]
+        if not len(left): break
+    many = np.bincount(group)[:, None]; mean = lambda v: np.stack([np.bincount(group, w) for w in v.T], 1)/many; far = ((p-mean(p)[group])**2).sum(1); order = np.lexsort((far, group)); own = order[np.searchsorted(group[order], np.arange(count))]      # the one nearest the middle stands for all of them
+    c = group[f.corners.reshape(-1, 3)]; c = c[(c[:, 0] != c[:, 1]) & (c[:, 1] != c[:, 2]) & (c[:, 2] != c[:, 0])]; m = mean(n); look = s[own].copy(); look[:, :3] = mean(s[:, :3])
+    return p[own], (m/np.maximum(np.linalg.norm(m, axis=1, keepdims=True), 1e-9)).astype("f4"), look, c.astype("u4").ravel(), own

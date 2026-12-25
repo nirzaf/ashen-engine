@@ -15,7 +15,10 @@ from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import shutil
+from zipfile import BadZipFile
 
 import numpy as np
 from PIL import Image
@@ -25,7 +28,9 @@ from scipy.spatial import cKDTree
 from ashen_core import Material
 from .bones import BIND, SPAN, Bent, Limb, Skeleton, outer, smooth, told
 from .likeness import Lens, Light, Place, Warp, agree, borders, edge, fit, seen
+from .pictures import narrow
 from .sculpt import Figure
+from .shared import said, trim, whole
 
 PICTURE = -8                                     # the surface in Core.metal that shows its colour as it is
 STORE = Path(__file__).resolve().parents[2]/".build/brought"
@@ -130,8 +135,7 @@ class Brought(Skeleton):
 
     def __init__(self, reading, base=Path(".")):
         reading = dict(reading)
-        self.file = Path(base)/reading["picture"]; image = Image.open(self.file)
-        self.rgba = np.asarray(image.convert("RGBA"), float)/255; self.tall, self.wide = self.rgba.shape[:2]
+        self.file = Path(base)/reading["picture"]; self.rgba = np.asarray(narrow(Image.open(self.file)).convert("RGBA"), float)/255; self.tall, self.wide = self.rgba.shape[:2]
         self.height, self.parts = float(reading.get("height", 1.7)), self.check(reading.get("parts", {}))
         self.reading = reading; self.mask, self.linear = np.asarray(Image.open(Path(base)/reading["cut"]).convert("L"), float)/255 if "cut" in reading else cut_out(self.rgba, self.parts), self.rgba[..., :3]**2.2
         rows = np.flatnonzero((self.mask > .5).sum(1) > 1); cols = np.flatnonzero((self.mask > .5).sum(0) > 1)
@@ -198,14 +202,20 @@ class Brought(Skeleton):
     def build(self):
         text = json.dumps(self.parts, sort_keys=True)+str((self.height, self.reading.get("mirror")))+sha256(self.mask.tobytes()).hexdigest()
         key = sha256(text.encode()+self.file.read_bytes()+Path(__file__).read_bytes()).hexdigest()[:16]; file = STORE/f"{key}.npz"; keep = ("p", "n", "f", "who", "colour", "plain", "bones", "weights"); self.skins = []
-        if file.exists():
-            with np.load(file) as d: self.skins = [{k: d[f"{k}{i}"] for k in keep} for i in (0, 1)]; self.report = json.loads(str(d["report"]))
-            return
+        try:                                                             # looking it up counts as using it. A broken one is made again
+            os.utime(file)
+            with np.load(file) as d: skins, self.report = [{k: d[f"{k}{i}"] for k in keep} for i in (0, 1)], json.loads(str(d["report"]))
+            self.skins = skins; return
+        except (OSError, ValueError, EOFError, KeyError, BadZipFile): pass
         warps = self.pull()
         for step in (1.6*max(1, self.k_tall/900), 3.4*max(1, self.k_tall/900)):                 # one skin for close shots, one for crowds and drafts
             self.skin(step*self.k, warps); self.paint(); self.tie(); self.skins.append({k: getattr(self, k) for k in keep})
             if len(self.skins) == 1: self.report = self.judge()
-        STORE.mkdir(parents=True, exist_ok=True); np.savez(file, report=json.dumps(self.report), **{f"{k}{i}": v for i, q in enumerate(self.skins) for k, v in q.items()})
+        try:                                                             # a full disk only means it is made again next time
+            STORE.mkdir(parents=True, exist_ok=True)
+            with whole(file) as new: np.savez(new, report=json.dumps(self.report), **{f"{k}{i}": v for i, q in enumerate(self.skins) for k, v in q.items()})
+            trim(STORE, min(shutil.disk_usage(STORE).free/8, 4e9))
+        except OSError: pass
 
     def pull(self):
         """Move the body until its outline is the picture's."""
@@ -340,7 +350,7 @@ class Brought(Skeleton):
             rest = Figure(p, skin["n"], s, skin["f"].reshape(-1).astype("u4")); [q.setflags(write=False) for q in (rest.positions, rest.normals, s, rest.corners)]; self.ready[coarse, lit] = rest, bind, outer(p, bind, self.start[-1])
         return self.ready[coarse, lit]
 
-    def mesh(self, pose=None, t=0., life=0., lit=False, do=(), coarse=False, heading=None):
+    def mesh(self, pose=None, t=0., life=0., lit=False, do=(), coarse=False, heading=None, wind=None, carry=None):
         """The figure at time t: awake, doing its moves, its joints turned by `pose`."""
         rest, bind, some = self.rested(bool(coarse), bool(lit)); R, T = self.standing(t, do, pose, life, heading); trunk = self.order[0]; swell = np.zeros(len(R)); swell[self.start[trunk]:self.start[trunk+1]] = .003*self.height*life*(.5+.5*np.sin(1.9*t))/max(np.median(self.limbs[trunk].wide), 1e-6)
         out = Bent(rest, bind, told(R, T, swell=swell), some); out.joints = self.places(R, T); return out
@@ -355,5 +365,5 @@ def bring(reading):
     """A figure from a reading: a dictionary, or the path of a .json file beside its picture."""
     base = Path(".")
     if isinstance(reading, (str, Path)):
-        file = Path(reading); base, reading = file.resolve().parent, json.loads(file.read_text())
+        file = Path(reading); base, reading = file.resolve().parent, said(file)
     return _brought(json.dumps(reading), str(base))

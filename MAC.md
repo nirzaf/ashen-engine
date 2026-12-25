@@ -119,8 +119,10 @@ The two 30 fps runs used identical time and subpixel samples and the same genera
 | Symptom | Next step |
 | --- | --- |
 | Launcher reports the wrong architecture or missing tools | Follow the [native Mac checks](ONBOARDING.md). If a GUI agent cannot find a command, compare its PATH with the shell where the command works. |
-| Incomplete `.venv-metal` or a package hash error | Preserve the checkout and takes. Check disk space, internet access and the lockfile. Use a separate clean checkout for recovery if needed. Leave hash verification enabled. |
+| Setup did not finish | Read the reason above that line. Mostly it is the internet connection or disk space: the first setup needs about 450 MB. Then run the same command again. It keeps what is already downloaded. |
+| Packages are damaged, or a file is missing in `.venv-metal` | Run `./run.sh setup`. It checks the packages and makes them new if they do not open. Takes are not touched. Leave hash verification enabled. |
 | `agent`, `halo` or `person` is unknown | Check the repository URL and branch. The current fork includes `mac/studio/quality.py` and `examples/person.json`. Restart the MCP process after updating its checkout. |
+| An update did not finish | Nothing of yours is lost. Read the reason, then run `./run.sh update` again or press **Try Again** in the app. If the computer stopped halfway, the next command in the folder finishes the update first. [What an update keeps](ONBOARDING.md#stay-up-to-date) |
 | An action rejects a flag | [Check the action’s arguments](STUDIO.md#which-arguments-go-where). In particular, omit `--size` and `--codec` on a storyboard. |
 | A scene revision is unavailable | Check which checkout the agent or MCP client uses. For JSON, pass the earlier take’s `scene.json` in the CLI or its contents as the MCP `scene`. For Python use the original script and assets. |
 | Ray tracing, MetalFX or HEVC is unavailable | Read `./run.sh agent capabilities`. Apply the suggested settings when they satisfy the brief. For a basic preview use `./run.sh agent preview start` with default settings. Disclose any requested feature that cannot run. |
@@ -133,6 +135,7 @@ The two 30 fps runs used identical time and subpixel samples and the same genera
 
 - [Core](mac/ashen_core/renderer.py) sends meshes and object records to [Metal scene rendering](mac/metal/Core.mm), including slope-corrected shadows, sky, water reflections and multisample resolve.
 - [Bridge](mac/flight.py) builds the original scene and camera constants. [Bridge.mm](mac/metal/Bridge.mm) submits the visibility bake, shadows, scene, effects, grading and final RGB resolve. [Bridge.metal](mac/metal/Bridge.metal) contains the shader code.
+- [Turns](mac/metal/Turns.h) lets every Ashen process on a Mac share the graphics chip with the screen. Each stretch of drawing holds one of six turns until the chip has finished it, and a process that ends gives its turns back.
 - [Agent commands](mac/studio/agent.py) share [quality settings](mac/studio/quality.py) and [render planning](mac/studio/render.py) with Python shots.
 - [Core shaders](mac/metal/Core.metal) handle direct and indirect light, reflections, grading and PQ conversion. [Core.mm](mac/metal/Core.mm) keeps meshes on the GPU, builds acceleration structures and runs MetalFX.
 - [Sound](mac/studio/sound.py) combines [instruments](mac/studio/orchestra.py), [effects](mac/studio/effects.py) and recordings, then exports a WAV or scores a movie.

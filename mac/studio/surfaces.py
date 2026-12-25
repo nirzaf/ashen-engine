@@ -1,10 +1,12 @@
 """Bounded, shot-stable refinement of Studio primitives before Metal upload."""
+from copy import copy
 from functools import lru_cache
 import math
 
 import numpy as np
 from ashen_core import Mesh
 from .sculpt import triangle_count
+from . import ways
 from .world import grid, settle
 
 
@@ -96,19 +98,23 @@ def extent(data, key, height):
     camera = data["camera"]
     eye = values("camera.eye", camera["eye"])
     pos = values(prefix+"position", item.get("position", (0,0,0)))
-    gap = np.maximum(0, np.maximum(eye.min(0)-pos.max(0), pos.min(0)-eye.max(0)))
+    low, high = pos.min(0), pos.max(0)
     size = values(prefix+"scale", item.get("scale", (1,1,1))).max(0)
+    if key in data.get("layout", {}):                                      # every copy by its own distance
+        from .scene import pose
+        low, high, size = ways.reaches(data, key, pose)
+    gap = np.maximum(0, np.maximum(eye.min(0)-high, low-eye.max(0)))
     fov = values("camera.fov", camera.get("fov",45)).min()
     for name,view in data.get("views",{}).items():
         eye = np.vstack((eye,values(f"views.{name}.eye",view["eye"])))
         fov = min(fov,values(f"views.{name}.fov",view.get("fov",45)).min())
     if data.get("views"):
-        gap = np.maximum(0,np.maximum(eye.min(0)-pos.max(0),pos.min(0)-eye.max(0)))
+        gap = np.maximum(0,np.maximum(eye.min(0)-high,low-eye.max(0)))
     radius = max(size)
     if item["shape"] == "cylinder":
         radius = max(size[:2])*.5
     focal = height*.5/math.tan(math.radians(fov*.5))
-    return focal*radius/max(.01, np.linalg.norm(gap)-radius)
+    return focal*radius/np.maximum(.01, np.linalg.norm(gap, axis=-1)-radius)
 
 
 def segments(pixels):
@@ -116,7 +122,27 @@ def segments(pixels):
     return min(256, max(48, 8*math.ceil(math.sqrt(42*pixels)/8)))
 
 
+def level(kind, tube, pixels):
+    """How finely a shape is cut for its size on screen."""
+    count = segments(pixels)
+    if kind == "box":
+        return 0, 2 if pixels < 120 else 3 if pixels < 500 else 5
+    if kind == "cylinder":
+        return max(80, count), 2 if pixels < 120 else 3 if pixels < 500 else 5
+    if kind == "sphere":
+        return max(80, count), max(80, count)//2
+    return max(144, count), min(64, max(16, 4*math.ceil(math.sqrt(42*pixels*tube)/4)))
+
+
+def cost(kind, count, steps):
+    """The triangles of a shape cut this finely."""
+    return (12*(2*steps+1)**2 if kind=="box" else
+            4*count*(steps+1) if kind=="cylinder" else 2*count*steps)
+
+
 class Refinement:
+    CROWD = 250000                                  # triangles that finer cuts may add to one swarm. Ray tracing slows with each
+
     def __init__(self, data, height):
         self.objects = data.get("objects")
         self.radii = {} if not self.objects else {
@@ -125,45 +151,79 @@ class Refinement:
         # Arbitrary Python animation has no enumerable camera tracks. Use
         # the target size for a stable detail level without running it ahead.
         self.height = height
+        # Copies near the camera are cut finer than those far away.
+        self.levels = {}
+        for key, pixels in self.radii.items():
+            if np.size(pixels) > 1:
+                item, groups = self.objects[key], {}
+                for i in np.argsort(-pixels, kind="stable"):
+                    groups.setdefault(level(item["shape"], item.get("tube",.035), pixels[i]), []).append(int(i))
+                self.levels[key] = [(cut, np.sort(some)) for cut, some in groups.items()]
 
     def apply(self, scene, names):
         original = sum(triangle_count(obj.mesh) for obj in scene.objects)
         remaining = max(0, 750000-original)
         refined = limited = 0
-        for key, obj in zip(names if self.objects else range(len(scene.objects)), scene.objects):
+        many = lambda obj: getattr(obj, "count", 1)                             # the receipt counts every copy
+        base = sum(triangle_count(obj.mesh)*many(obj) for obj in scene.objects)
+        for place, (key, obj) in enumerate(zip(names if self.objects else range(len(scene.objects)), list(scene.objects))):
             if self.objects:
                 item = self.objects[key]
                 kind, tube = item["shape"], item.get("tube",.035)
             else:
                 kind, tube = getattr(obj,"studio_primitive",(None,None))
-            if kind not in ("ring","cylinder","sphere","box"):
+            if kind not in ("ring","cylinder","sphere","box") or not many(obj):
                 continue
-            pixels = self.radii.get(key, self.height*.45)
-            count = segments(pixels)
-            scale = ()
+            scale, crowd = (), not self.objects and hasattr(obj, "records")
             if kind in ("box","cylinder"):
                 size = np.linalg.norm(obj.transform, axis=0)
                 scale = tuple(np.round(size/size.min(), 7))
-                steps = 2 if pixels < 120 else 3 if pixels < 500 else 5
-                if kind == "box":
-                    count = 0
-                else:
-                    count = max(80, count)
-            elif kind == "sphere":
-                count = max(80, count)
-                steps = count//2
+                if crowd:                                                      # one cut has to suit them all
+                    size = np.linalg.norm(obj.records[:,:12].reshape(-1,3,4)[:,:,:3], axis=1)
+                    scale = tuple(np.round(np.median(size/size.min(1, keepdims=True), axis=0), 2))
+            if crowd:
+                # The finest cut that many copies can bear, by their number alone so that it holds for the whole shot.
+                cuts = [level(kind, tube, self.height*.45), level(kind, tube, 0), *{"box":[(0,1)], "cylinder":[(48,1)]}.get(kind, ())]
+                fits = [c for c in cuts if (cost(kind, *c)-triangle_count(obj.mesh))*many(obj) <= self.CROWD]
+                if not fits:
+                    limited += many(obj)
+                    continue
+                cuts = [(fits[0], obj)]
+            elif key not in self.levels:
+                cuts = [(level(kind, tube, float(np.max(self.radii.get(key, self.height*.45)))), obj)]
             else:
-                count = max(144, count)
-                steps = min(64, max(16, 4*math.ceil(math.sqrt(42*pixels*tube)/4)))
-            base = len(obj.mesh.positions)//3
-            # Reserve every remaining object's base cost. Avoid an allocation
-            # if the requested level would exceed the scene triangle budget.
-            cost = (12*(2*steps+1)**2 if kind=="box" else
-                    4*count*(steps+1) if kind=="cylinder" else 2*count*steps)
-            if cost-base > remaining:
-                limited += 1
+                cuts = [(cut, obj.subset(some)) for cut, some in self.levels[key]] if len(self.levels[key]) > 1 else [(self.levels[key][0][0], obj)]
+                scene.objects[place] = cuts[0][1]
+                scene.objects += [part for _, part in cuts[1:]]
+            for (count, steps), obj in cuts:
+                done, spent = self.cut(obj, kind, tube, scale, count, steps, remaining, many(obj))
+                refined, limited, remaining = refined+done*many(obj), limited+(not done)*many(obj), remaining-spent
+        return dict(base_triangles=base, refined=refined, budget_limited=limited)
+
+    def seen(self, scene, camera, chosen):
+        """Sculptures in as many points as this camera can show. `chosen` keeps what was picked for one frame, so all its poses match."""
+        m = camera.matrix(1.)
+        across, depth = np.linalg.norm(m[1, :3])*self.height/2, m[3]
+        for k, obj in enumerate(scene.objects):
+            if not hasattr(obj.mesh, "seen"):
                 continue
-            obj.mesh = settle(surface(kind,tube,scale,count,steps))
-            remaining -= cost-base
-            refined += 1
-        return dict(base_triangles=original, refined=refined, budget_limited=limited)
+            if k not in chosen:
+                box = np.stack(obj.mesh.ends)[[[0,0,0],[0,0,1],[0,1,0],[0,1,1],[1,0,0],[1,0,1],[1,1,0],[1,1,1]],[0,1,2]]
+                M = obj.records[:,:12].reshape(-1,3,4) if hasattr(obj, "records") else np.column_stack((obj.transform, obj.position))[None]
+                near = ((box @ M[:,:,:3].transpose(0,2,1)+M[:,None,:,3]) @ depth[:3]+depth[3]).min(1)
+                chosen[k] = float((np.maximum(near, 0)/np.linalg.norm(M[:,:,:3], axis=1).max(1)).min(initial=np.inf)/across)
+            mesh = obj.mesh.seen(chosen[k])
+            if mesh is not obj.mesh:
+                obj = scene.objects[k] = copy(obj)
+                obj.mesh = mesh
+
+    @staticmethod
+    def cut(obj, kind, tube, scale, count, steps, remaining, many):
+        """Give one object, or the copies of one, its finer mesh. Says whether it did and how many triangles that took."""
+        # Reserve every remaining object's base cost. Avoid an allocation
+        # if the requested level would exceed the scene triangle budget.
+        extra = (cost(kind,count,steps)-len(obj.mesh.positions)//3)*many
+        if extra > remaining:
+            return False, 0
+        obj.mesh = settle(surface(kind,tube,scale,count,steps))
+        return True, extra

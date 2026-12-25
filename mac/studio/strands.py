@@ -18,10 +18,14 @@ def slope(clay, part, p, e=.06):
     d = clay.distance(part, q, 2.).reshape(-1, 4); return norm((d[..., None]*T).sum(1)), d.mean(1)
 
 
+BARE = "There is no place here for it to grow. Hair, brows, lashes and beards belong on a person, a part with from: body. Cover anything else with fur"
+
+
 def scatter(mesh, count, rng, pick=None):
     """Points spread evenly over a mesh (vertices, normals, looks, corners), only where pick says so."""
     p, n, _, i = mesh; t = i.reshape(-1, 3)
     if pick is not None: t = t[pick(p[t].mean(1))]
+    if not len(t): raise ValueError(BARE)
     a, b, c = p[t[:, 0]], p[t[:, 1]], p[t[:, 2]]; area = np.linalg.norm(np.cross(b-a, c-a), axis=1); area = np.cumsum(area)
     k = np.searchsorted(area, rng.random(count)*area[-1]); k = np.minimum(k, len(t)-1); u, v = rng.random((2, count, 1)); over = (u+v > 1)[:, 0]; u[over], v[over] = 1-u[over], 1-v[over]
     t = t[k]; return p[t[:, 0]]+u*(p[t[:, 1]]-p[t[:, 0]])+v*(p[t[:, 2]]-p[t[:, 0]]), norm(n[t[:, 0]])
@@ -81,8 +85,8 @@ def shades(color, n, rng, spread=.16, light=.06):
 def fur(clay, mesh, part, color=None, *, length=2., lie=(0, 1, -.35), count=None, width=.02, spread=.35, curl=0., bare=None, seed=11):
     """Short hair over a whole part. It lies along a direction, takes the colours painted under it and thins to nothing beside whatever `bare` says is near."""
     rng = np.random.default_rng(seed); p, _, s, i = mesh; t = i.reshape(-1, 3); area = np.linalg.norm(np.cross(p[t[:, 1]]-p[t[:, 0]], p[t[:, 2]]-p[t[:, 0]]), axis=1).sum()/2
-    count = int(min(count or 240000, 240000, 90*area)); r, n = scatter(mesh, count, rng); K = 7; u = np.linspace(0, 1, K)[None, :, None]; lie = np.asarray(lie, float); way = norm(lie-(n @ lie)[:, None]*n+rng.normal(0, spread*.5, (count, 3)))
-    clump = r[rng.integers(0, count, count//14)]; near = clump[cKDTree(clump).query(r, workers=-1)[1]]-r; long = length*rng.uniform(.65, 1.1, (count, 1, 1))
+    count = max(1, int(min(count or 240000, 240000, 90*area))); r, n = scatter(mesh, count, rng); K = 7; u = np.linspace(0, 1, K)[None, :, None]; lie = np.asarray(lie, float); way = norm(lie-(n @ lie)[:, None]*n+rng.normal(0, spread*.5, (count, 3)))
+    clump = r[rng.integers(0, count, max(1, count//14))]; near = clump[cKDTree(clump).query(r, workers=-1)[1]]-r; long = length*rng.uniform(.65, 1.1, (count, 1, 1))
     if bare: long *= np.clip(bare(r)/(1.05*length), .1, 1)[:, None, None]
     path = r[:, None]+long*(way[:, None]*(.80*u+.12*u*u)+n[:, None]*(.52*u-.34*u*u))+near[:, None]*.45*u**1.5
     if curl: a = np.cross(way, n); turn = 6.283*u*curl+rng.uniform(0, 6.283, (count, 1, 1)); path = path+(a[:, None]*np.sin(turn)+n[:, None]*np.cos(turn))*u*length*.12

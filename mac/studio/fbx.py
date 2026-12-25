@@ -151,7 +151,7 @@ def text(data):
     while True:
         m = TOKEN.match(data, at)
         if not m:
-            if data[at:].strip():
+            if re.sub(rb";[^\n]*", b"", data[at:]).strip():
                 line = data.count(b"\n", 0, at)+1
                 raise Broken(f"The file is damaged near line {line}")
             break
@@ -626,7 +626,7 @@ def tree(file, models):
         k = i
         while k >= 0 and not seen[k]:
             seen[k], k = 1, above[k]
-    turned = np.array([bool(m.get("RotationActive", [0])[0]) if "RotationActive" in m.own else "PreRotation" in m.own or "PostRotation" in m.own for m in models], bool)
+    turned = np.array([bool(m.real("RotationActive")) or "RotationActive" not in m.own and ("PreRotation" in m.own or "PostRotation" in m.own) for m in models], bool)
     three = lambda name, other=(0, 0, 0): np.array([m.three(name, other) for m in models]).reshape(-1, 3)
     enum = lambda name, most: np.array([int(m.real(name, 0)) if 0 <= m.real(name, 0) <= most else 0 for m in models], int)
     return dict(above=above, order=enum("RotationOrder", 5)*turned, how=enum("InheritType", 2), T=three("Lcl Translation"), R=three("Lcl Rotation"), S=three("Lcl Scaling", (1, 1, 1)),
@@ -634,14 +634,18 @@ def tree(file, models):
 
 
 def axes(file):
-    """What takes the file's own units and directions to metres with Z up and the front at -Y."""
+    """What takes the file's own units and directions to metres with Z up and the front at -Y.
+    A file that says all its directions is taken at its word, also when they are left-handed as in DirectX.
+    What it leaves out is chosen so that left stays left."""
+    said = lambda name: int(np.sign(file.setting(name+"Sign", 0)))
+    up, front = (int(file.setting(k, -1)) for k in ("UpAxis", "FrontAxis"))
+    up = up if up in (0, 1, 2) else 1
+    if front not in (0, 1, 2) or front == up:
+        front = 2 if up == 1 else 1
     B = np.zeros((3, 3))
-    for row, axis, sign, other in ((0, "CoordAxis", 1, 0), (1, "FrontAxis", -1, 2), (2, "UpAxis", 1, 1)):
-        k = int(file.setting(axis, other))
-        s = file.setting(axis+"Sign", 1)
-        B[row, k if 0 <= k < 3 else other] = sign*(-1 if s < 0 else 1)
-    if abs(np.linalg.det(B)) < .5:
-        B = np.array([[1., 0, 0], [0, 0, -1], [0, 1, 0]])
+    B[0, 3-up-front], B[1, front], B[2, up] = said("CoordAxis") or 1, -(said("FrontAxis") or 1), said("UpAxis") or 1
+    if np.linalg.det(B) < 0 and not (said("FrontAxis") and said("CoordAxis")):
+        B[0 if said("FrontAxis") else 1] *= -1
     size = file.setting("UnitScaleFactor", 1.)
     A = np.eye(4)
     A[:3, :3] = B*(size if size > 0 else 1.)/100

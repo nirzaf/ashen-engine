@@ -47,8 +47,40 @@ long long count(AVAssetTrack *video) {
     return 1 + [[video makeSampleCursorAtFirstSampleInDecodeOrder] stepInDecodeOrderByCount:INT32_MAX];
 }
 
+// How many of them are on screen during a part of the file.
+long long shown(AVAssetTrack *video, CMTimeRange part, long long all) {
+    auto left = [&](CMTime from) {
+        return [[video makeSampleCursorWithPresentationTimeStamp:from] stepInPresentationOrderByCount:INT32_MAX];
+    };
+    const auto end = CMTimeSubtract(CMTimeRangeGetEnd(part), CMTimeMake(1, 90000));
+    return all < 2 ? all : left(part.start) - left(end) + 1;
+}
+
 // How long one frame stays. A movie of a single frame says so only in its length.
 CMTime step(AVAssetTrack *video) { return count(video) == 1 ? video.timeRange.duration : video.minFrameDuration; }
+
+// The part of a track that plays: from where in the file, and when it starts. A trimmed movie still holds frames
+// from before its first one, and a movie can start late.
+CMTimeMapping played(AVAssetTrack *t) {
+    CMTimeMapping all{t.timeRange, t.timeRange};
+    bool found = false;
+    for (AVAssetTrackSegment *s in t.segments) {
+        if (s.empty) continue;
+        const auto m = s.timeMapping;
+        all.source = found ? CMTimeRangeGetUnion(all.source, m.source) : m.source;
+        all.target = found ? CMTimeRangeGetUnion(all.target, m.target) : m.target;
+        found = true;
+    }
+    return all;
+}
+
+// A gap before both the picture and the sound is not part of the movie. Its time counts from the first of them.
+CMTime gap(AVAsset *asset) {
+    auto video = track(asset, AVMediaTypeVideo), sound = track(asset, AVMediaTypeAudio);
+    if (!video) return kCMTimeZero;
+    const auto start = played(video).target.start;
+    return sound ? CMTimeMinimum(start, played(sound).target.start) : start;
+}
 
 AVAssetReader *reader(AVAsset *asset, AVAssetReaderTrackOutput *output, CMTime start, NSString *__strong *why) {
     NSError *error = nil;
@@ -90,6 +122,7 @@ struct Frames {
     AVAssetReader *reader;
     AVAssetReaderTrackOutput *output;
     CMSampleBufferRef frame = nullptr, later = nullptr;
+    double gap;
     bool gray;
     CMSampleBufferRef decode() {
         while (auto sample = [output copyNextSampleBuffer]) {
@@ -116,7 +149,8 @@ extern "C" int ashen_media_info(const char *path, MovieInfo *info, char *error, 
         if (!main || !format(main)) return fail(error, capacity, nil);
         *info = {};
         info->sound = sound != nil;
-        info->seconds = CMTimeGetSeconds(CMTimeRangeGetEnd(main.timeRange));
+        const double before = CMTimeGetSeconds(gap(asset));
+        info->seconds = CMTimeGetSeconds(CMTimeRangeGetEnd(main.timeRange)) - before;
         const auto code = CMFormatDescriptionGetMediaSubType(format(main));
         const char letters[5] = {char(code >> 24), char(code >> 16), char(code >> 8), char(code), 0};
         std::snprintf(info->codec, sizeof info->codec, "%s", letters);
@@ -125,12 +159,17 @@ extern "C" int ashen_media_info(const char *path, MovieInfo *info, char *error, 
         info->height = std::lround(video.naturalSize.height);
         const auto t = video.preferredTransform;
         info->turn = (int(std::lround(std::atan2(t.b, t.a) / M_PI_2)) + 4) % 4;
-        info->frames = count(video);
-        info->fps = info->frames / CMTimeGetSeconds(video.timeRange.duration);
-        const double steady = 1 / CMTimeGetSeconds(step(video));
-        if (std::abs(steady / info->fps - 1) < .002) {
+        const auto part = played(video);
+        const long long all = count(video);
+        info->frames = shown(video, part.source, all);
+        const double lasts = CMTimeGetSeconds(part.target.duration), steady = 1 / CMTimeGetSeconds(step(video));
+        info->fps = info->frames / lasts;
+        if (info->frames < all) {
+            // The first and the last frame of a trimmed movie may show for a part of their time.
+            if (std::abs(info->frames - lasts * steady) < 2) info->fps = steady;
+        } else if (std::abs(steady / info->fps - 1) < .002) {
             info->fps = steady;
-            info->seconds = CMTimeGetSeconds(video.timeRange.start) + info->frames / steady;
+            info->seconds = CMTimeGetSeconds(part.target.start) - before + info->frames / steady;
         }
         return 0;
     }
@@ -141,6 +180,7 @@ extern "C" Frames *ashen_media_open(const char *path, int gray, char *error, siz
         auto f = new Frames;
         f->asset = open(path);
         f->video = track(f->asset, AVMediaTypeVideo);
+        f->gap = CMTimeGetSeconds(gap(f->asset));
         f->gray = gray;
         if (f->video) return f;
         delete f;
@@ -155,16 +195,21 @@ extern "C" void ashen_media_close(Frames *f) { @autoreleasepool { delete f; } }
 extern "C" int ashen_media_seek(Frames *f, double seconds, char *error, size_t capacity) {
     @autoreleasepool {
         f->clear();
+        // HDR and wide colour come out as an ordinary screen shows them. The curve of Rec.709 is a camera's: it lifts
+        // the shadows of a PQ film, which already says how bright each pixel looks.
+        auto shade = AVVideoTransferFunction_ITU_R_709_2;
+        auto curve = (__bridge NSString *)CMFormatDescriptionGetExtension(format(f->video), kCVImageBufferTransferFunctionKey);
+        if (@available(macOS 15, *))
+            if ([curve isEqual:AVVideoTransferFunction_SMPTE_ST_2084_PQ]) shade = (__bridge NSString *)kCVImageBufferTransferFunction_sRGB;
         f->output = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:f->video outputSettings:@{
             (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey:
                 @(f->gray ? kCVPixelFormatType_420YpCbCr8BiPlanarFullRange : kCVPixelFormatType_32BGRA),
-            // HDR and wide colour come out as an ordinary screen shows them.
             AVVideoColorPropertiesKey: @{
                 AVVideoColorPrimariesKey: AVVideoColorPrimaries_ITU_R_709_2,
-                AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                AVVideoTransferFunctionKey: shade,
                 AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_709_2}}];
         NSString *why = nil;
-        f->reader = reader(f->asset, f->output, CMTimeMakeWithSeconds(seconds, 90000), &why);
+        f->reader = reader(f->asset, f->output, CMTimeMakeWithSeconds(seconds + f->gap, 90000), &why);
         if (!f->reader) return fail(error, capacity, why);
         f->later = f->decode();
         return 0;
@@ -182,8 +227,8 @@ extern "C" int ashen_media_next(Frames *f, double *start, double *end, char *err
         if (f->frame) CFRelease(f->frame);
         f->frame = f->later;
         f->later = f->decode();
-        *start = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(f->frame));
-        *end = f->later ? CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(f->later)) : INFINITY;
+        *start = CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(f->frame)) - f->gap;
+        *end = f->later ? CMTimeGetSeconds(CMSampleBufferGetPresentationTimeStamp(f->later)) - f->gap : INFINITY;
         return 1;
     }
 }
@@ -217,6 +262,42 @@ extern "C" void ashen_media_draw(Frames *f, int width, int height, unsigned char
     CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
 }
 
+// The same frame of a movie opened in grey, small and in colour.
+extern "C" void ashen_media_colour(Frames *f, int width, int height, unsigned char *out) {
+    auto pixels = CMSampleBufferGetImageBuffer(f->frame);
+    CVPixelBufferLockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+    std::vector<float> small[2];
+    for (int plane = 0; plane < 2; ++plane) {
+        const int parts = plane + 1;
+        const auto *base = static_cast<const unsigned char *>(CVPixelBufferGetBaseAddressOfPlane(pixels, plane));
+        const size_t stride = CVPixelBufferGetBytesPerRowOfPlane(pixels, plane);
+        const Cover across(int(CVPixelBufferGetWidthOfPlane(pixels, plane)), width);
+        const Cover down(int(CVPixelBufferGetHeightOfPlane(pixels, plane)), height);
+        small[plane].resize(size_t(width) * height * parts);
+        float *to = small[plane].data();
+        const Cover *cx = &across, *cy = &down;
+        dispatch_apply(height, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t y) {
+            for (int x = 0; x < width; ++x)
+                for (int c = 0; c < parts; ++c) {
+                    float sum = 0;
+                    for (size_t j = 0; j < cy->weight[y].size(); ++j) {
+                        const auto *src = base + (cy->first[y] + j) * stride + size_t(cx->first[x]) * parts + c;
+                        float row = 0;
+                        for (float weight : cx->weight[x]) { row += weight * *src; src += parts; }
+                        sum += cy->weight[y][j] * row;
+                    }
+                    to[(y * width + x) * parts + c] = sum;
+                }
+        });
+    }
+    CVPixelBufferUnlockBaseAddress(pixels, kCVPixelBufferLock_ReadOnly);
+    for (size_t i = 0; i < small[0].size(); ++i) {
+        const float y = small[0][i], b = small[1][2 * i] - 128, r = small[1][2 * i + 1] - 128;
+        const float rgb[3] = {y + 1.5748f * r, y - .1873f * b - .4681f * r, y + 1.8556f * b};
+        for (float v : rgb) *out++ = (unsigned char)std::clamp(v + .5f, 0.f, 255.f);
+    }
+}
+
 // Decode `seconds` of sound from `start` at the file's own rate, then copy it out with ashen_media_take.
 extern "C" std::vector<float> *ashen_media_sound(const char *path, double start, double seconds, double *rated,
                                                  char *error, size_t capacity) {
@@ -236,7 +317,7 @@ extern "C" std::vector<float> *ashen_media_sound(const char *path, double start,
         auto r = reader(asset, output, kCMTimeZero, &why);
         if (!r) { fail(error, capacity, why); return nullptr; }
         // Read from the beginning even for a late start: compressed sound is only exact that way.
-        const long long first = std::llround(start * rate), last = first + std::llround(std::min(seconds, 1e6) * rate);
+        const long long first = std::llround((start + CMTimeGetSeconds(gap(asset))) * rate), last = first + std::llround(std::min(seconds, 1e6) * rate);
         auto samples = new std::vector<float>;
         long long at = 0;
         while (at < last) {
@@ -317,7 +398,7 @@ struct Reel {
     AVAssetReader *reader = nil;
     AVAssetReaderTrackOutput *output = nil;
     CMFormatDescriptionRef kind = nullptr;
-    CMTime rate, start = kCMTimeZero, end = kCMTimeZero, first = kCMTimeInvalid, decoded = kCMTimeNegativeInfinity;
+    CMTime rate, start = kCMTimeZero, end = kCMTimeZero, first = kCMTimeInvalid, last, decoded = kCMTimeNegativeInfinity;
     bool alone = false;
     NSString *why = nil;
 
@@ -344,10 +425,16 @@ struct Reel {
                 output = [AVAssetReaderTrackOutput assetReaderTrackOutputWithTrack:video outputSettings:nil];
                 reader = ::reader(asset, output, kCMTimeZero, &why);
                 if (!reader) return nullptr;
-                alone = ::count(video) == 1;
+                const auto part = played(video);
+                const auto late = CMTimeSubtract(part.target.start, gap(asset));
+                const auto all = ::count(video);
+                const bool trimmed = shown(video, part.source, all) < all;
+                alone = all == 1;
                 ++piece;
-                start = end;
-                first = kCMTimeInvalid;
+                start = CMTimeCompare(late, kCMTimeZero) > 0 ? CMTimeAdd(end, late) : end;
+                // What was trimmed away comes along, since later frames build on it, and lies before the start.
+                first = trimmed ? part.source.start : kCMTimeInvalid;
+                last = trimmed ? CMTimeAdd(start, part.source.duration) : kCMTimePositiveInfinity;
             }
             auto sample = [output copyNextSampleBuffer];
             if (!sample) {
@@ -370,7 +457,7 @@ struct Reel {
                     if (CMTimeCompare(t.decodeTimeStamp, decoded) <= 0) why = differ;
                     decoded = t.decodeTimeStamp;
                 }
-                end = CMTimeMaximum(end, CMTimeAdd(t.presentationTimeStamp, t.duration));
+                end = CMTimeMaximum(end, CMTimeMinimum(last, CMTimeAdd(t.presentationTimeStamp, t.duration)));
             }
             CMSampleBufferRef moved = nullptr;
             CMSampleBufferCreateCopyWithNewTiming(nullptr, sample, n, times.data(), &moved);
@@ -381,15 +468,21 @@ struct Reel {
         }
         return nullptr;
     }
+    // The next frame to write, or null after the last one.
+    CMSampleBufferRef frame = nullptr;
+    CMSampleBufferRef advance() {
+        if (frame) CFRelease(frame);
+        return frame = next();
+    }
     ~Reel() {
+        if (frame) CFRelease(frame);
         [reader cancelReading];
         if (kind) CFRelease(kind);
     }
 };
 
 NSString *join(AVAssetWriter *writer, Reel &reel, NextSound next) {
-    auto frame = reel.next();
-    if (!frame) return reel.why ?: @"There are no frames to join.";
+    if (!reel.advance()) return reel.why ?: @"There are no frames to join.";
     auto asset = open(reel.paths[0]);
     auto video = track(asset, AVMediaTypeVideo);
     auto picture = [AVAssetWriterInput assetWriterInputWithMediaType:AVMediaTypeVideo outputSettings:nil sourceFormatHint:reel.kind];
@@ -400,30 +493,27 @@ NSString *join(AVAssetWriter *writer, Reel &reel, NextSound next) {
     auto sound = next ? aac(2, 320000) : nil;
     if (sound) [writer addInput:sound];
     writer.shouldOptimizeForNetworkUse = YES;
-    if (![writer startWriting]) { CFRelease(frame); return reason(writer.error, @"The movie could not be started."); }
+    if (![writer startWriting]) return reason(writer.error, @"The movie could not be started.");
     [writer startSessionAtSourceTime:kCMTimeZero];
     const float *samples = nullptr;
     int count = 0;
     long long at = 0;
     if (sound) samples = next(&count);
     double shown = 0, waiting = NSProcessInfo.processInfo.systemUptime;
-    while (frame || samples) {
+    while (reel.frame || samples) {
         @autoreleasepool {
             // Feed whichever is behind, so the two lie close together in the file.
-            const bool v = frame && picture.readyForMoreMediaData, a = samples && sound.readyForMoreMediaData;
+            const bool v = reel.frame && picture.readyForMoreMediaData, a = samples && sound.readyForMoreMediaData;
             const double now = NSProcessInfo.processInfo.systemUptime;
             if (v && (!a || shown <= at / 48000.)) {
-                const bool ok = [picture appendSampleBuffer:frame];
-                CFRelease(frame);
-                frame = nullptr;
-                if (!ok) return reason(writer.error, @"A frame could not be written.");
+                if (![picture appendSampleBuffer:reel.frame]) return reason(writer.error, @"A frame could not be written.");
                 shown = CMTimeGetSeconds(reel.end);
-                frame = reel.next();
+                reel.advance();
                 if (reel.why) return reel.why;
-                if (!frame) [picture markAsFinished];
+                if (!reel.frame) [picture markAsFinished];
             } else if (a) {
                 // Sound stops with the picture.
-                if (!frame) count = std::min<long long>(count, std::llround(CMTimeGetSeconds(reel.end) * 48000) - at);
+                if (!reel.frame) count = std::min<long long>(count, std::llround(CMTimeGetSeconds(reel.end) * 48000) - at);
                 if (count > 0) {
                     auto buffer = block(samples, count, at);
                     const bool ok = buffer && [sound appendSampleBuffer:buffer];

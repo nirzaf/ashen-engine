@@ -17,7 +17,7 @@ To make a draft and widen just the second angle, send one request. Use the same 
 printf '%s\n' '{"action":"render","scene":"reverse","size":"draft","fps":24,"quality":"film","patch":{"views":{"detail":{"fov":32}}}}' | ./run.sh agent call
 ```
 
-For a revision, use the returned `revision` as the scene. Keep the delivery flags. Replace the whole track if one controls the property you want. A failed request reports `path` and `message`. Ask for one field with `./run.sh agent describe material transmission`, for example, then correct the patch against the last good revision. See [editing](STUDIO.md#edit-without-losing-a-take).
+For a revision, use the returned `revision` as the scene. Keep the delivery flags. If a track controls the property you want, change [one key by its second](STUDIO.md#edit-without-losing-a-take) or replace the whole track. A failed request reports `path` and `message`. Ask for one field with `./run.sh agent describe material transmission`, for example, then correct the patch against the last good revision. See [editing](STUDIO.md#edit-without-losing-a-take).
 
 ## Keep one clock across shots
 
@@ -34,7 +34,7 @@ Use a single set of objects, tracks and character seeds. Add this fragment to a 
 
 - Define up to 24 additional cameras with their own eye and target. List up to 128 cuts in increasing seconds, each before the end. Use `camera` to return to the main view. A cut selects the new view at its exact time. Shutter samples stay on the selected side of the cut.
 - Key `camera.eye`, `camera.target`, `camera.fov` or `views.NAME.eye` and equivalents in absolute scene seconds. Motion and sound continue through cuts. Smooth easing slows to a stop at each key. Omit it for linear movement.
-- `focus` is distance in metres. A scene with lens focus defaults to a 6 mm aperture and eight samples per frame. Unkeyed cameras without focus use the target distance. Use `--aperture 0` for a pinhole or a positive aperture with `--focus` to override focus for all views. Allow at least two subframes for blur.
+- `focus` is a distance in metres, a name such as `"hero"` or `"hero.left_hand"`, `"auto"` for whoever speaks or acts, or `false` to keep everything sharp. A scene with lens focus defaults to a 6 mm aperture and eight samples per frame, except with `--quality standard` or one subframe, which stay sharp. Unkeyed cameras without focus use the target distance. Use `--aperture 0` for a pinhole or a positive aperture with `--focus` to override focus for all views. Allow at least two subframes for blur.
 - `breathing` changes focal length with camera focus. A value of 0.02 adds 2% at 1 m and 1% at 2 m. The effect stops increasing below 0.5 m. Breathing follows the scene distance, even when a render flag overrides the blur.
 - Inspect `view`, `focus_m` and `framing` on each side. A null focus means the target. `agent frame` fits a single static camera from the selected angle and removes all cuts and view tracks in the new revision.
 

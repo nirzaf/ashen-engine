@@ -44,8 +44,8 @@ def notes(parts, seconds):
     return events
 
 
-def phrase(length, style, seed, music, effects, index, events, offset):
-    """One stereo movement. Score in seconds and change the tempo, never the sample rate."""
+def phrase(length, style, seed, music, effects, index, events, offset, whole):
+    """One stereo movement of `whole` seconds. Score in seconds and change the tempo, never the sample rate."""
     from scipy.signal import butter, sosfilt, fftconvolve
     from numpy import sin, exp, sqrt, clip, log2
     rng = np.random.default_rng(seed+index)
@@ -103,6 +103,7 @@ def phrase(length, style, seed, music, effects, index, events, offset):
         sl, x = span(at,duration)
         if len(x) < 2 or not music:
             return
+        slide = .0023*min(1,duration/.8)                       # a quick note has no time to slide up to its pitch
         players = 7 if voice!='horn' else 5
         for row, note in enumerate(pitches):
             freq = 440*2**((note-69)/12)
@@ -119,7 +120,7 @@ def phrase(length, style, seed, music, effects, index, events, offset):
                 amp *= (.49+.51*bloom)*(.91+.09*sin(age*6.3*bow+phase))
                 detune = rng.normal(0,.0035 if voice=='air' else .0024)
                 pulse = rng.uniform(4.23,5.72)
-                pitch = age*(1+detune)-.0023*(1-exp(-age*13))
+                pitch = age*(1+detune)-slide*(1-exp(-age*13))
                 pitch += .00019*sin(3.7*age+phase)+.00011*sin(tau*pulse*age+phase)*ramp(age/.5)
                 idx = ((freq*pitch+rng.random())%1)*4096
                 ix = idx.astype(np.int32)
@@ -293,7 +294,10 @@ def phrase(length, style, seed, music, effects, index, events, offset):
         clock = time/scale
         hush = 1-.986*ramp((clock-12.09)/.17)*ramp((12.505-clock)/.028)
         mix *= hush[:,None]
-    mix *= (ramp(time/min(.16,duration*.1))*ramp((duration-time)/min(.79,duration*.25)))[:,None]
+    # Only the ends of the whole piece fade. In between, one movement passes into the next.
+    ends = whole if style != "astra" else offset+duration
+    since = time+(offset if style != "astra" else 0)
+    mix *= (ramp(since/min(.16,duration*.1))*ramp((ends-offset-time)/min(.79,duration*.25)))[:,None]
     mix = band(mix,24,17200)
     # Linked stereo gain keeps low impacts centred and gives the AAC encoder headroom.
     from scipy.ndimage import maximum_filter1d, uniform_filter1d
@@ -303,7 +307,7 @@ def phrase(length, style, seed, music, effects, index, events, offset):
     ride = np.interp(time/scale, [0,.22,.7,2.9,3.5,4.2,6.5,8.,9.5,10.1,12.1,12.5,14.4,17.5],
                      [.60,.82,.49,.61,.94,.70,.97,.72,.92,.66,.93,1.12,1.,.76])
     if style != "astra":
-        ride = .60+.37*ramp(time/duration)
+        ride = .60+.37*ramp(since/whole)
     gain = uniform_filter1d(1/np.maximum(.94,peak),size=2401)
     return .94*np.tanh(mix*(gain*ride)[:,None]*1.26)
 
@@ -315,13 +319,13 @@ def movements(samples, style, seed, music, effects, events):
             yield np.zeros((min(12*RATE,samples-pos),2))
         return
     count = ceil(samples/(23*RATE))
-    overlap = RATE
+    overlap = {"astra":1,"ambient":3}.get(style,2)*RATE
     tail = None
     for i in range(count):
         start = i*samples//count
         end = (i+1)*samples//count
         n = end-start+(overlap if i<count-1 else 0)
-        y = phrase(n,style,seed,music,effects,i,events,start/RATE)
+        y = phrase(n,style,seed,music,effects,i,events,start/RATE,samples/RATE)
         if tail is not None:
             f = np.linspace(0,pi/2,overlap)[:,None]
             y[:overlap] = np.cos(f)*tail+np.sin(f)*y[:overlap]

@@ -119,7 +119,11 @@ for (int i=0; i<20; ++i) {
     bloom += c*smoothstep(.76,1.,max(c.r,c.b));
 }
 color += bloom*.029;
-color = pow(saturate(color),float3(1.07,1.04,.98))*(1.-.74*dot(uv-.5,uv-.5));
+float3 shine = float3(0);
+#if defined(ASHEN_PQ) && ASHEN_PQ
+shine = .8*(1.-exp(-max(color-1.,float3(0))));    // an HDR film goes on past white
+#endif
+color = pow(saturate(color)+shine,float3(1.07,1.04,.98))*(1.-.74*dot(uv-.5,uv-.5));
 color += (studioHash(float3(float2(xy),t))-.5)*.021;
 """
 

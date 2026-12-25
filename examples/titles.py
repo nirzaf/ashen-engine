@@ -19,6 +19,8 @@ def build(s, t):
     s.light((-.3, -.8, .5), power=.7, ambient=.3, horizon=(.16, .2, .28), zenith=(.02, .03, .06))
     s.add("box", "#0b0d11", (0, 0, -.2), (40, 40, .2), roughness=.22, reflection=.5, shadow=False)
     s.lamp((-5+2.6*max(t-2.2, 0), -1.5, 2.6), "#ffdcae", 26, .12)
+    # Polished metal shows what is around it, so a wide panel slides in behind the camera, as in a photo studio.
+    s.add("box", "#ffe2b8", (-13+14.5*ease((t-1.6)/4), -13, 2.6), (6.5, .05, 2.6), emission=2.4, shadow=False)
 
     letters = s.text(TITLE, (0, 0, .55), 1.05, font="Futura Bold", depth=.22, bevel=.03, spacing=.1,
                      color="#d8b06a", metallic=1, roughness=.2, letters=True)

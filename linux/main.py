@@ -53,7 +53,9 @@ def main(args):
     if not (sys.flags.isolated and sys.dont_write_bytecode and sys.platform == "linux"
             and sys.version_info[:3] == (3, 14, 11)):
         raise SystemExit("Launch the project using ./run.sh on Linux.")
-    command, *rest = args or ["photo"]
+    if not args:  # The Linux engine archive comes without the Bridge artwork.
+        args = ["photo"] if PACK.is_dir() else ["agent", "preview", "start"]
+    command, *rest = args
     sys.path.insert(0, str(LINUX))
     import gl
     gl.install()
@@ -65,6 +67,8 @@ def main(args):
         sys.path[1:1] = [str(LINUX / "lib"), str(PACK)]
     # Shared Mac modules such as frame_rates come last, so linux/ wins on names both have.
     sys.path.append(str(MAC))
+    from studio.update import use
+    engine = None if args[:2] == ["agent", "serve"] else use(args)  # That one waits for questions most of the time and takes it for each.
     if command in ("agent", "shot", "doctor", "setup", "test"):
         import encode
         try:
@@ -113,7 +117,7 @@ def main(args):
         raise SystemExit("Bridge needs the full repository with its terrain and artwork: "
                          "https://github.com/embwl0x/ashen-engine")
     from bridge import main as bridge
-    return bridge(args or ["photo"])
+    return bridge(args)
 
 
 if __name__ == "__main__":

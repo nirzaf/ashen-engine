@@ -41,6 +41,123 @@ class HeadlessTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "closed"):
             r.render(s, cam)
 
+    def test_frozen_geometry_tracks_camera_light_and_shadows(self):
+        from copy import copy
+        scene = Scene()
+        scene.add(box(9, 9, .2), Material("#927b60"), (0, 0, -.2), casts_shadow=False)
+        scene.add(box(2, 2, 2), Material("#af8058"))
+        camera = Camera.look_at((5, -7, 4), (0, 0, 1))
+        other = Camera.look_at((6, -4, 5), (0, 0, 1))
+        later = copy(scene)
+        later.ambient = .12
+        with self.renderer(96, 54, samples=1) as r:
+            first = r.render(scene, camera)
+            moved = r.render(later, other)
+            unshadowed = r.render(later, other, shadows=False)
+            self.assertFalse(np.array_equal(first, moved))
+            self.assertFalse(np.array_equal(moved, unshadowed))
+            scene._static_token = later._static_token = object()
+            with patch.object(backend, "mesh", wraps=backend.mesh) as build:
+                np.testing.assert_array_equal(r.render(scene, camera), first)
+                np.testing.assert_array_equal(r.render(later, other), moved)
+                self.assertEqual(build.call_count, 2)  # geometry and the one caster
+                np.testing.assert_array_equal(r.render(later, other, shadows=False), unshadowed)
+                self.assertEqual(build.call_count, 3)
+                np.testing.assert_array_equal(r.render(scene, camera), first)
+                self.assertEqual(build.call_count, 5)
+                empty = Scene()
+                empty._static_token = object()
+                sky = r.render(empty, camera)
+                self.assertFalse(np.array_equal(first, sky))
+                np.testing.assert_array_equal(r.render(scene, camera), first)
+                self.assertEqual(build.call_count, 7)
+        self.assertIsNone(r._geometry)
+
+    def test_material_tracks_refresh_without_rebuilding_fixed_meshes(self):
+        from studio.scene import Shot
+        data = dict(version="1", duration=1, camera=dict(eye=[2,-6,3], target=[0,0,0], fov=40),
+                    materials=dict(gold=dict(color="#fa8030"), blue=dict(color="#1266aa")),
+                    objects=dict(a=dict(shape="box", material="gold", position=[-.8,0,0]),
+                                 b=dict(shape="box", material="blue", position=[.8,0,0])),
+                    tracks={"materials.gold.emission": [[0,0], [1,2]],
+                            "materials.blue.roughness": [[0,.1], [1,.9]]})
+        shot = Shot(data)
+        self.assertFalse(shot.static)
+        frames = [shot.frame(t) for t in (0, .5, 1, 0)]
+        studio = WarpStudio(self.device)
+        with self.renderer(96,54,samples=1) as fresh:
+            expected = [fresh.render(*frame) for frame in frames]
+        self.assertFalse(np.array_equal(expected[0], expected[2]))
+        for reuse in (True, False):
+            _, settings = studio.resolve(dict(reuse=reuse, samples=1), "render", "draft", 96,54,4,24)
+            settings["bit_depth"] = 8  # movies use RGB16
+            with self.renderer(96,54,**settings) as r, patch.object(backend, "mesh", wraps=backend.mesh) as build:
+                for frame, pixels in zip(frames, expected):
+                    np.testing.assert_array_equal(r.render(*frame), pixels)
+                self.assertEqual(build.call_count, 1 if reuse else 4)
+
+    def test_mesh_reuse_checks_placement_order_and_shadow_membership(self):
+        from studio.world import settle
+        scene = Scene()
+        cam = Camera.look_at((1,-6,3), (0,0,0))
+        shape = settle(box(1,1,1))
+        a = scene.add(shape, Material("#fa8030"), (-1,0,0))
+        scene.add(shape, Material("#1266aa"), (1,0,0))
+        with self.renderer(80,48,reuse_meshes=True) as r, patch.object(backend, "flatten", wraps=backend.flatten) as pack:
+            first = r.render(scene, cam)
+            a.position[2] += .5
+            moved = r.render(scene, cam)
+            self.assertFalse(np.array_equal(first, moved))
+            a.transform[0,0] *= .5
+            r.render(scene, cam)
+            scene.objects.reverse()
+            r.render(scene, cam)
+            a.casts_shadow = False
+            r.render(scene, cam)
+            self.assertEqual(pack.call_count, 5)
+            a.mesh = box(1,1,1)
+            r.render(scene, cam)
+            r.render(scene, cam)
+            self.assertEqual(pack.call_count, 7)
+
+    def test_swarm_material_changes_and_in_place_motion(self):
+        from studio.swarm import Swarm
+        from studio.world import settle
+        cam = Camera.look_at((0,-5,2), (0,0,.3))
+        scene = Scene()
+        shape = settle(box(.4,.4,.4))
+        scene.add(shape, Material("#1266aa"), (1.5,0,.4), casts_shadow=False)
+        crowd = Swarm(shape, [[-1,0,.4],[0,0,.4]], color="#ee5500")
+        scene.objects.extend([Swarm(shape, []), crowd])
+        with self.renderer(96,54,samples=1) as fresh, self.renderer(96,54,samples=1,reuse_meshes=True) as r:
+            def check():
+                expected = fresh.render(scene, cam)
+                with patch.object(backend, "mesh", wraps=backend.mesh) as build:
+                    np.testing.assert_array_equal(r.render(scene, cam), expected)
+                    return build.call_count, expected
+
+            count, first = check()
+            self.assertEqual(count, 2)
+            crowd.records[0,24:27] = (0,1,0)
+            crowd.records[1,19] = .8
+            crowd.records[1,28:31] = (.2,.8,.1)
+            count, lit = check()
+            self.assertFalse(np.array_equal(first, lit))
+            self.assertEqual(count, 0)
+            crowd.records[1,19] = np.nan
+            with self.assertRaisesRegex(ValueError, "finite"):
+                r.render(scene, cam)
+            crowd.records[1,19] = .8
+            self.assertEqual(check()[0], 0)
+            crowd.records[1,3] += .4
+            self.assertEqual(check()[0], 2)
+            crowd.records[0,12] *= -1
+            self.assertEqual(check()[0], 2)
+            crowd.casts_shadow = False
+            self.assertEqual(check()[0], 1)
+            scene.objects[-1] = crowd.subset([1])
+            self.assertEqual(check()[0], 1)
+
     def test_device_and_shader_boundaries(self):
         with self.assertRaisesRegex(RuntimeError, "unavailable"):
             backend.device_for("cuda:999999")

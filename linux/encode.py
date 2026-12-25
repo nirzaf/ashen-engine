@@ -4,9 +4,9 @@ The launcher checks ASHEN_FFMPEG, the pinned imageio-ffmpeg build and the system
 """
 from concurrent.futures import ThreadPoolExecutor
 import argparse
+from fractions import Fraction
 from functools import cache
 from hashlib import sha256
-from itertools import chain
 import json
 import os
 from pathlib import Path
@@ -18,7 +18,8 @@ import numpy as np
 from PIL import Image
 
 ROOT = Path(__file__).resolve().parents[1]
-BIN = ROOT / ".build" / "linux-bin"
+# A folder with a colon in its name cannot be on PATH.
+BIN = (Path.home() / ".cache/ashen" if os.pathsep in str(ROOT) else ROOT / ".build") / "linux-bin"
 CHECKPOINTS = ROOT / ".build" / "checkpoints"
 
 
@@ -208,12 +209,14 @@ def supports_hdr():
     return "hdr" in available_codecs()
 
 
-def command(destination, fps, width, height, codec="h264", pix_fmt=None, *, rgb8=True, **options):
+def command(destination, fps, width, height, codec="h264", pix_fmt=None, plan=None, *, rgb8=True, **options):
     """FFmpeg command for a raw RGB pipe. HDR takes pre-converted PQ RGB48 here."""
     if pix_fmt is not None:
         if pix_fmt not in ("rgb24", "rgb48le"):
             raise ValueError("Expected rgb24 or rgb48le input")
         rgb8 = pix_fmt == "rgb24"
+    if plan is not None:
+        return _command(destination, fps, width, height, plan, rgb8)
     plan = encoding_plan(codec, width, height, fps, **options)
     if rgb8 and codec in ("hdr", "png16", "prores_hq"):
         raise ValueError(f"{codec} needs high precision input")
@@ -242,6 +245,50 @@ def pq_rgb(linear):
         pq = ((3424/4096 + (2413/128)*m)/(1 + (2392/128)*m))**(2523/32)
         out[y:y+64] = np.rint(pq*65535)
     return out
+
+
+def _diagnostic(errors):
+    """Read the final diagnostic without loading a long log into memory."""
+    errors.seek(max(0, errors.tell() - 8192))
+    return errors.read(8192).decode(errors="replace").strip()
+
+
+def _verify(path, count, fps, width, height, codec):
+    """Check the staged video packets without decoding or retaining a frame index."""
+    args = [ffmpeg(), "-nostdin", "-v", "error", "-xerror", "-protocol_whitelist", "file,pipe",
+            "-copyts", "-i", str(path.absolute()), "-map", "0:V:0", "-c:v", "copy", "-f", "framecrc", "-"]
+    actual = 0
+    step = dimensions = encoded = None
+    mistimed = None
+    # These encoders write one packet per frame in presentation order (no B-frames).
+    with tempfile.TemporaryFile(dir=path.parent) as errors, subprocess.Popen(
+            args, stdout=subprocess.PIPE, stderr=errors) as probe:
+        for line in probe.stdout:
+            if line.startswith(b"#tb 0:"):
+                up, down = map(int, line.split()[-1].split(b"/"))
+                step = down / (up * float(Fraction(str(fps))))
+            elif line.startswith(b"#dimensions 0:"):
+                dimensions = line.split()[-1].decode()
+            elif line.startswith(b"#codec_id 0:"):
+                encoded = line.split()[-1].decode()
+            elif line.startswith(b"0,"):
+                pts, duration = map(int, line.split(b",", 4)[2:4])
+                # Allow one tick of rounding, never an entire frame.
+                if mistimed is None:
+                    tolerance = min(1, step/2) if step else 0
+                    if (not step or duration <= 0 or abs(pts - actual*step) > tolerance
+                            or abs(pts+duration - (actual+1)*step) > tolerance):
+                        mistimed = actual
+                actual += 1
+        if probe.wait():
+            raise RuntimeError(f"FFmpeg could not verify the movie. {_diagnostic(errors)}".strip())
+    if actual != count:
+        raise RuntimeError(f"FFmpeg wrote {actual} of {count} video frames.")
+    if mistimed is not None:
+        raise RuntimeError(f"Unexpected timing at video frame {mistimed}. Expected {fps} fps.")
+    codec = {"hdr": "hevc", "prores_hq": "prores"}.get(codec, codec)
+    if dimensions != f"{width}x{height}" or encoded != codec:
+        raise RuntimeError(f"Expected {width}x{height} {codec} video, got {dimensions} {encoded}.")
 
 
 def write(destination, frames, fps, width, height, codec="h264", *, encoding=None, **options):
@@ -280,32 +327,40 @@ def write(destination, frames, fps, width, height, codec="h264", *, encoding=Non
         temp = Path(staging) / destination.name
         if codec == "png16":
             temp.mkdir()
-        args = _command(temp, fps, width, height, plan, rgb8)
+        args = command(temp, fps, width, height, codec, "rgb24" if rgb8 else "rgb48le", plan)
         # Divert diagnostics to a file. A full stderr pipe would deadlock a long render.
-        with tempfile.TemporaryFile() as errors, subprocess.Popen(args, stdin=subprocess.PIPE, stderr=errors) as process:
+        with tempfile.TemporaryFile(dir=staging) as errors, subprocess.Popen(
+                args, stdin=subprocess.PIPE, stderr=errors) as process:
             def send(frame):
+                """Convert and pipe one frame. False once the encoder takes no more."""
                 if codec == "hdr" and not pq_input:
                     frame = pq_rgb(frame)
                 elif not rgb8:
                     frame = frame.astype("<u2", copy=False)
-                process.stdin.write(memoryview(frame).cast("B"))
+                try:
+                    process.stdin.write(memoryview(frame).cast("B"))
+                except BrokenPipeError:
+                    return False
+                return True
 
+            count = 0
             broken = False
             try:
                 with ThreadPoolExecutor(max_workers=1) as worker:
                     pending = None
-                    for rgb in chain((first,), frames):
-                        first = None
+                    rgb, first = first, None
+                    while rgb is not None and not broken:
                         if rgb.shape != (height, width, 3) or rgb.dtype != dtype:
                             raise ValueError("Expected matching RGB frames at the requested dimensions")
                         if pending:
-                            pending.result()
+                            broken = not pending.result()
                         # A renderer may recycle or mutate its output buffer on the next draw.
                         pending = worker.submit(send, rgb.copy(order="C") if rgb.flags.writeable
                                                 else np.ascontiguousarray(rgb))
-                    pending.result()
-            except BrokenPipeError:
-                broken = True
+                        count += 1
+                        del rgb  # Release before requesting the next draw.
+                        rgb = None if broken else next(frames, None)
+                    broken = not pending.result() or broken
             except BaseException:
                 process.kill()
                 raise
@@ -316,15 +371,19 @@ def write(destination, frames, fps, width, height, codec="h264", *, encoding=Non
                 except BrokenPipeError:
                     broken = True
             if process.wait() or broken:
-                errors.seek(0)
-                raise RuntimeError(f"FFmpeg could not write the movie. {errors.read().decode(errors='replace')[-1000:]}")
+                detail = _diagnostic(errors)
+                if broken and not detail:
+                    detail = "The encoder stopped accepting frames early."
+                raise RuntimeError(f"FFmpeg could not write the movie. {detail}".strip())
         if codec == "png16":
-            if not (temp / "00000000.png").is_file() or os.path.lexists(destination):
+            if len(list(temp.glob("*.png"))) != count or os.path.lexists(destination):
                 raise RuntimeError("Could not publish PNG sequence")
             temp.rename(destination)
         else:
             if not temp.is_file() or not temp.stat().st_size:
                 raise RuntimeError("FFmpeg did not produce a movie")
+            _verify(temp, count, fps, width, height, codec)
+            # Same filesystem. Never replace a movie that appeared during encoding.
             os.link(temp, destination)
     return destination
 
@@ -438,6 +497,8 @@ def from_take(directory: Path) -> Path:
     if not _plain(receipt) or os.path.lexists(directory / "Incomplete.html"):
         raise ValueError("Choose a complete take with an unlinked receipt.json.")
     data = json.loads(receipt.read_bytes())
+    if "mode" not in data:
+        raise ValueError("This is not a Bridge take. A Studio render writes its movie itself.")
     if data.get("denied") != [] or not data.get("resources"):
         raise ValueError("Missing or failed resource audit.")
     mode, fps = data["mode"], data["fps"]
@@ -461,7 +522,7 @@ def from_take(directory: Path) -> Path:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser = argparse.ArgumentParser(prog="./run.sh encode", description="Make the MP4 of a completed Ashen Bridge take from its pictures. A Studio render writes its movie itself.")
     parser.add_argument("directory", type=Path, help="A completed Bridge take containing receipt.json")
     args = parser.parse_args()
     try:

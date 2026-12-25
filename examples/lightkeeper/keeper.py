@@ -5,7 +5,7 @@ DURATION = 4.5
 
 
 def build(s, t):
-    s.camera((-2.75+.13*t, -4.45+.03*t, 24.72), (-.50, -1.35, 24.93), 40, focus=2.95)
+    s.camera((-2.75+.13*t, -4.45+.03*t, 24.72), (-.50, -1.35, 24.93), 40)
     night(s, t)
     s.add(rock(), "#3c3b3d", (0, 0, -.6), roughness=.8, grain=.5, name="rock")
     tower(s)

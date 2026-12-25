@@ -128,4 +128,5 @@ class WarpStudio(HeadlessStudio):
             if settings["hdr"]:
                 plan["tone_map"] = "PQ"
         plan["output_precision"] = "linear FP32" if settings.get("hdr") else "RGB16" if action == "render" else "RGB8"
+        settings["reuse_meshes"] = args.get("reuse", True)
         return plan, settings

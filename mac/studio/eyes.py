@@ -124,7 +124,7 @@ def agree(doc, pictures, rounds=6, tell=None):
     say = tell or (lambda *a: None); bare = json.loads(json.dumps({k: v for k, v in doc.items() if k not in ("match", "spots")})); bare["parts"] = {k: v for k, v in bare["parts"].items() if v.get("from") == "body" or v.get("grow") in ("brows", "lashes") or "eye" in v}
     faces, sides, lost = {}, {}, []
     for n, q in pictures.items():
-        im = sc.ImageOps.exif_transpose(Image.open(sc.Path(q["picture"]).expanduser())).convert("RGB"); turn = SIDE.get(q.get("from"), q.get("from") if isinstance(q.get("from"), (int, float)) else 0)
+        im = sc.opened(sc.Path(q["picture"]).expanduser()).convert("RGB"); turn = SIDE.get(q.get("from"), q.get("from") if isinstance(q.get("from"), (int, float)) else 0)
         if abs(turn) > 65: sides[n] = im, turn; continue
         at = head_of(im); L = at and face(im, *at)
         if L is None: lost.append(n); continue

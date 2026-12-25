@@ -155,9 +155,12 @@ def layer(blocks, cues, level, seed, total):
             lo,hi = max(offset,start),min(end,start+n)
             fx = synth(cue,seed+1777+i)
             data = fx[lo-start:hi-start]
+            # A sound cut off by either end of the film fades there instead of clicking.
+            fade = min(len(data),int(.021*RATE))
             if hi==total:
-                fade = min(len(data),int(.021*RATE))
                 data[-fade:] *= np.linspace(1,0,fade)[:,None]
+            if start<0==lo:
+                data[:fade] *= np.linspace(0,1,fade)[:,None]
             block[lo-offset:hi-offset] += data*level
         for start,n,cue,i in events:
             if cue["kind"]!="hush" or start>=end or start+n<=offset or not level:

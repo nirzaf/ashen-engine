@@ -27,7 +27,7 @@ def shrink(found, dest, height, megabytes, encode):
     wide = round(found["width"]*high/found["height"]/2)*2
     limit = megabytes*1e6
     total = .98*8*limit/found["seconds"]
-    audio = int(min(max(.1*total,48000),192000)) if found["sound"] else 0
+    audio = int(min(max(.1*total,64000),192000)) if found["sound"] else 0  # Apple's encoder takes no less for stereo.
     # Past this rate the eye gains nothing, however much room there is.
     video = min(total-audio, 8*wide*high*found["fps"]/33)
 

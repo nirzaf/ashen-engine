@@ -4,11 +4,12 @@ from functools import lru_cache, partial
 
 import numpy as np
 from ashen_core import Mesh
+from scipy.spatial.transform import Rotation
 
 from .sculpt import Sculpt, Figure, triangle_count, SKIN, FABRIC, LEATHER, pigment, rotate, norm, profile, xyz
 from .portrait import portrait
 from .locomotion import cycle_seconds, plan_route
-from .grasp import grip_center, reach as reach_handle, wrap_angles
+from .grasp import Arm, Asked, bent, grip_center, reach as reach_handle, stance, turning, wrap_angles
 from . import movement
 from .anatomy import neck as shaped_neck
 
@@ -19,8 +20,8 @@ def hinge(a, b, pole, upper, lower):
     r = max(np.linalg.norm(d), .01)
     axis = d/r
     bend = norm(pole-axis*np.dot(pole, axis))
-    if np.linalg.norm(bend) < .5:
-        bend = norm(np.cross(axis, [1,0,0]))
+    if np.linalg.norm(bend) < .5:                # the pole lies along the limb
+        bend = norm(np.cross(axis, [0,0,1] if abs(axis[0])>.9 else [1,0,0]))
     along = (upper**2-lower**2+r*r)/(2*r)
     return a + axis*along + bend*sqrt(max(0, upper**2-along**2))
 
@@ -189,6 +190,18 @@ def soft_min(a, b, width):
     return min(a,b)-max(0.,width-abs(a-b))**2/(4*width)
 
 
+def outside(points, centers, radii, frame, above, amount):
+    """Move cloth out of a row of ellipsoids, each point out of the one it is deepest in and toward the side it lies on."""
+    away = ((points[...,None,:]-centers)@frame)/radii
+    k = np.linalg.norm(away,axis=-1).argmin(-1)
+    away = np.take_along_axis(away,k[...,None,None],-2)[...,0,:]
+    inside = np.maximum(0,1-(away**2).sum(-1))
+    way = norm(away+above[k]@frame+1e-6)
+    along = (away*way).sum(-1)
+    step = np.where(inside>0,np.sqrt(along**2+inside)-along,0)
+    return points+amount*(step[...,None]*way*radii[k])@frame.T
+
+
 def rides(joint):
     """The part of the body a joint turns with."""
     if joint in ("head","eyes"):
@@ -251,7 +264,7 @@ class Person:
         self.color = color
 
     def build(self, time, opts, holds=None, *, wind=(0,0), ground=None,
-              position=(0,0,0), rotation=None, scale=1):
+              position=(0,0,0), rotation=None, scale=1, grip=None):
         s = Sculpt()
         get = opts.get
         style = get("style", 0)
@@ -330,10 +343,44 @@ class Person:
             footing = movement.Footing(ground,position,rotation,scale,facing,origin,height)
             root_z = footing.root_height()
             origin = origin+np.array([0.,0.,root_z])
+        torso = (464-leg_delta)/464
+        rise = np.array([-12*weight, -lean*7.1*torso, (464-leg_delta)*cos(np.radians(lean))+3*breath])
+        rise[:2] += .82*displacement
+        chest_rot = rotate(lean-.10*displacement[1], 1.7*weight+.10*displacement[0], turn+twist)
+        # Let the shoulder girdle follow a reaching hand.
+        shifts,folds,stoop = {},0.,0.
+        trunk = bow = np.eye(3)
+        for side,label in ((-1,"right"),(1,"left")):
+            hold = holds.get(label) if holds else None
+            extension = .38*seated
+            if hold:
+                local_goal = facing.T @ (hold.center/height-origin)
+                extension += hold.reach*np.clip((pelvis[1]+rise[1]-local_goal[1])/480,0,1)
+            elif get(label+"_wrist") is not None:
+                extension = np.clip(-get(label+"_wrist")[1]/.55,0,1)
+            shifts[label] = np.array([-side*10.,-32.,8.])*extension
+        sockets = {label:chest_rot @ (np.array([side*177*shoulder*(.78+.22*build+.055*muscle),0,-62 if tailored else -35])+shifts[label])
+                   for side,label in ((-1,"right"),(1,"left"))}
+        if holds:
+            # Lean, turn and sink to what the hands are after.
+            arms = {label:Arm(hold,1 if label=="left" else -1,pelvis,origin,facing,height,rise+sockets[label])
+                    for label,hold in holds.items()}
+            if grip is None:
+                raise Asked(arms,seated)
+            body = stance(grip,time,holds,arms,seated)
+            (trunk,),(hips_to,) = bent(body[None],seated)
+            pelvis = pelvis+hips_to
+            hip_rot = turning(body[:3]*[.55,.4,.35])@hip_rot
+            bow = turning(body[:3]*[.72,.5,.9])
+            stoop = np.clip((body[0]+.11*body[3])/45,0,1)
+            folds = stoop*stoop*(3-2*stoop)
+            stoop = folds*(1-seated)
         # Solve both planted and swinging feet before placing the spine. Lower
         # the shared pelvis when a long stride would straighten either knee.
         legs, contacts = {}, {}
         reach = 872*leg_scale
+        # A moving leg straightens over a few frames. Standing keeps its height.
+        settle = 15+15*(pose.activity if pose else moving)
         for side,label in ((-1,"right"),(1,"left")):
             offset = hip_rot @ [side*91*hips,0,0]
             phase = (cycle + (.5 if side<0 else 0))%1
@@ -348,12 +395,27 @@ class Person:
                 ankle,foot_rot,marks = footing.plant(ankle,foot_rot,marks,root_z,movement.sole_grid(outsole))
             delta = (pelvis+offset-ankle)[:2]
             limit = ankle[2]-offset[2]+sqrt(max(0,reach**2-delta@delta))
-            pelvis[2] = soft_min(pelvis[2],limit,15)
+            pelvis[2] = soft_min(pelvis[2],limit,settle)
             legs[label] = offset,ankle,foot_rot,marks
-        torso = (464-leg_delta)/464
-        chest = pelvis + [-12*weight, -lean*7.1*torso, (464-leg_delta)*cos(np.radians(lean))+3*breath]
-        chest[:2] += .82*displacement
-        chest_rot = rotate(lean-.10*displacement[1], 1.7*weight+.10*displacement[0], turn+twist)
+        chest = pelvis + trunk @ rise
+        chest_rot = trunk @ chest_rot
+        # Bend the legs first. The jacket and coat lie over them.
+        k,w,h = np.array([(0,70,84),(.12,85,107),(.28,83,98),(.5,77,86),(.76,64,70),
+                          (.91,59,61),(.98,57,62),(1.06,57,56),(1.26,60,67),(1.45,58,60),
+                          (1.68,49,48),(1.86,46,43),(1.92,49,47),(1.97,48,46),(2.04,39,37)]).T
+        volume = 1+muscle*(.24*np.exp(-((k-.37)/.35)**2)+.30*np.exp(-((k-1.34)/.23)**2))
+        volume *= 1-.13*np.exp(-(k/.18)**2)
+        trousers = np.column_stack((k,w*hips**.55*volume,h*build**.6*volume))
+        knees, bulk = {}, []
+        along = np.linspace(.04,1.8,60)
+        wide,deep = (np.interp(along,k,v)+8 for v in trousers.T[1:])
+        for side,label in ((-1,"right"),(1,"left")):
+            offset,ankle,*_ = legs[label]
+            hip = pelvis+offset
+            knee = knees[label] = hinge(hip,ankle,np.array([side*(.10+.45*stoop),-1,0]),445*leg_scale,430*leg_scale)
+            f = along[:,None]
+            bulk.append(np.where(f<1,hip+f*(knee-hip),knee+(f-1)*(ankle-knee)))
+        bulk = np.concatenate(bulk),np.tile(wide,2),np.tile(deep,2)
         # Pelvis and a shaped long-sleeved jacket with a raised collar.
         s.oval(pelvis+[0,9,-9], ((157+7*seated)*hips,(112+6*seated)*build,106), pants, FABRIC, hip_rot, 32)
         upper = [(-20,199*shoulder,106,0),(9,184*shoulder,90,0),
@@ -394,20 +456,24 @@ class Person:
         tuck = np.clip((-k-207)/264,0,1)**1.35
         front = np.clip((np.cos(a)+.22)*1.52,0,1)
         points[...,2] += (106*build**.6+9)*seated*tuck*front
-        # Let the shoulder girdle follow a reaching hand. Move the surrounding
-        # fabric with it instead of detaching the sleeve from the back.
-        shifts = {}
+        # The hem rides up over a raised thigh.
+        lap = np.searchsorted(z,-266)
+        hung = movement.drape(points[lap::-1],bulk)[0][::-1]
+        points[:lap+1] += (1-folds)*(hung-points[:lap+1])
+        # The fabric moves with the shoulders instead of detaching the sleeve from the back.
         for side,label in ((-1,"right"),(1,"left")):
-            hold = holds.get(label) if holds else None
-            extension = .38*seated
-            if hold:
-                local_goal = facing.T @ (hold.center/height-origin)
-                extension += hold.reach*np.clip((chest[1]-local_goal[1])/480,0,1)
-            elif get(label+"_wrist") is not None:
-                extension = np.clip(-get(label+"_wrist")[1]/.55,0,1)
-            shifts[label] = chest_rot @ (np.array([-side*10.,-32.,8.])*extension)
             blade = np.clip(side*x/146,0,1)*np.exp(-((k+51)/124)**2)
-            points += blade[...,None]*shifts[label]
+            points += blade[...,None]*(chest_rot @ shifts[label])
+        if folds:
+            # Whoever bends down folds over the hips and the thighs, and the jacket lies on them.
+            low = np.searchsorted(z,-120)
+            upper = np.tile(along,2)<1.05
+            near = np.where((np.arange(len(upper))<len(along))[:,None],*(knees[k]-pelvis-legs[k][0] for k in ("right","left")))
+            above = chest-pelvis-norm(near)*(norm(near)@(chest-pelvis))[:,None]
+            thighs = [v[upper][::2] for v in (bulk[0],np.column_stack((bulk[1],bulk[2],bulk[2]))+6,norm(above))]
+            rear = pelvis+[[0,9,-9]],np.array([[172*hips,125*build,118]]),hip_rot,norm((chest-pelvis)[None])
+            for solid in (rear,(*thighs[:2],np.eye(3),thighs[2]),rear):
+                points[:low] = outside(points[:low],*solid,folds)
         s.patch(points, cloth, FABRIC, loop=True, uv=(x,k))
         # Piping and cuffs keep the silhouette readable at a distance.
         seam = points[:,32].copy()
@@ -420,26 +486,23 @@ class Person:
         joints = {"pelvis":pelvis, "chest":chest}
         frames = {}
         if load:
-            joints["pack"] = movement.pack(s,chest,chest_rot,cloth,build,load)
-        knees = []
+            joints["pack"] = movement.pack(s,chest,chest_rot,cloth,points,z,load)
         clearance = 0
+        rings = points[z<0]
+        if coat:
+            hanging,clearance = movement.skirt(s,points[0],bulk,cloth,coat,seated,time,air,lag)
+            joints["coat_hem"] = hanging[-1,0]
+            rings = np.concatenate((hanging[:0:-1],rings))
+        body = movement.Girth(rings)
         for side in (-1, 1):
             label = "left" if side>0 else "right"
             offset,ankle,foot_rotation,marks = legs[label]
             hip = pelvis + offset
-            knee = hinge(hip, ankle, np.array([side*.10,-1,0]), 445*leg_scale, 430*leg_scale)
-            knees.append((hip,knee))
+            knee = knees[label]
             joints.update({label+"_"+k:v for k,v in marks.items()})
-            leg = [(0,70,84),(.12,85,107),(.28,83,98),(.5,77,86),(.76,64,70),
-                   (.91,59,61),(.98,57,62),(1.06,57,56),(1.26,60,67),(1.45,58,60),
-                   (1.68,49,48),(1.86,46,43),(1.92,49,47),(1.97,48,46),(2.04,39,37)]
-            k,w,h = np.array(leg).T
-            volume = 1+muscle*(.24*np.exp(-((k-.37)/.35)**2)+.30*np.exp(-((k-1.34)/.23)**2))
-            volume *= 1-.13*np.exp(-(k/.18)**2)
-            limb(s,hip,knee,ankle,np.column_stack((k,w*hips**.55*volume,h*build**.6*volume)),pants,FABRIC,
-                 seat=pose.move.seat if seated else None)
+            limb(s,hip,knee,ankle,trousers,pants,FABRIC,seat=pose.move.seat if seated else None)
             s.place(shoe(get("shoes","#382827")), ankle-foot_rotation @ [0,0,80], foot_rotation)
-            arm = chest + chest_rot @ [side*177*shoulder*(.78+.22*build+.055*muscle),0,-62 if tailored else -35]+shifts[label]
+            arm = chest + trunk @ sockets[label]
             # Contralateral arm swing with a little phase lag at the wrist.
             swing_arm = side*(42 if run else 20)*cos(theta-.45)*get("stride",1) if moving else 1.5*breath
             if pose:
@@ -447,46 +510,64 @@ class Person:
             arm_angle = np.radians((14 if run else 7)+swing_arm)
             spread = side*(43*build+13*muscle+max(0,hips-shoulder)*120+1.4*np.linalg.norm(displacement))
             length = sqrt(316**2-spread**2)
-            elbow = arm + [spread,length*sin(arm_angle),-length*cos(arm_angle)]
+            target = get(label+"_wrist")
+            rest = max(seated**2,stoop) if target is None else 0.
+            faces = rotate(z=twist*(1-rest))
+            elbow = arm + faces @ [spread,length*sin(arm_angle),-length*cos(arm_angle)]
             flex = 88 if run else (22 if moving else 14)
             if pose:
                 flex = 14+8*pose.activity-side*7*swing+48*seated
             elif moving:
                 flex -= side*(11 if run else 7)*cos(theta-.88)
             fore = arm_angle-np.radians(flex)
-            wrist = elbow + 255*norm(np.array([-side*(.20 if run else .025),sin(fore),-cos(fore)]))
-            target = get(label+"_wrist")
-            hand_rot = rotate(np.degrees(fore)*.82, side*4, -12*side)
-            rest = seated**2 if target is None else 0.
+            wrist = elbow + 255*faces @ norm(np.array([-side*(.20 if run else .025),sin(fore),-cos(fore)]))
+            hand_rot = faces @ rotate(np.degrees(fore)*.82, side*4, -12*side)
+            grip = get(label+"_grip",.64 if run else .21-.17*rest)
+            if target is None and not rest:
+                across = side*faces[:2,0]
+                fist = wrist+hand_rot@[0,0,-55]
+                out = body.beside(fist,27+33*grip,across)
+                if out:
+                    wrist = wrist+out*np.append(across,0)
+                    elbow = hinge(arm,wrist,elbow-arm,316,255)
             if rest:
                 # Put the palm on the upper leg. Wrist tracks still take priority.
-                support = hip+.70*(knee-hip)+[side*10,0,94*build**.6+6*muscle]
+                thigh = norm(knee-hip)
+                top = np.eye(3)
+                if stoop:                      # The thigh slopes under the palm of somebody who bends down.
+                    flat = norm(np.array([0,0,1])-thigh*thigh[2])
+                    top = turning(stoop*Rotation.from_matrix(np.column_stack((np.cross(flat,thigh),-thigh,flat))).as_rotvec(degrees=True))
+                support = hip+.70*(knee-hip)+[side*10,0,0]+top[:,2]*(94*build**.6+6*muscle)
+                away = support-arm
+                length = np.linalg.norm(away)
+                support = arm+away*(soft_min(length,565,30)/length)
                 wrist += rest*(support-wrist)
-                pole = (1-rest)*(elbow-arm)+rest*np.array([side*130,90,-245])
+                pole = (1-rest)*(elbow-arm)+rest*(trunk@[side*130,90,-245])
                 elbow = hinge(arm,wrist,pole,316,255)
                 hand_rot = rotate(np.degrees(fore)*.82*(1-rest)-82*rest,
                                   side*4*(1-rest),-12*side*(1-rest)) @ rotate(z=-side*82*rest)
+                hand_rot = top @ hand_rot
             if target is not None:
                 offset = np.asarray(target, float)*1000
                 distance = np.linalg.norm(offset)
                 if distance < .01:
                     offset = np.array([0.,0.,-1.])
                 wrist = arm + norm(offset)*np.clip(distance,75,569)
-                pole = np.array([side*.68,.4,-1.])
+                pole = faces @ [side*.68,.4,-1.]
                 elbow = hinge(arm, wrist, pole, 316, 255)
+                # Carry the hand from an arm held out ahead by the shortest turn. The palm
+                # stays steady to every side and only turns over straight behind the shoulder.
                 axis = norm(elbow-wrist)
-                tangent = norm(np.array([1.,0.,0.])-axis*axis[0])
-                if np.linalg.norm(tangent) < .5:
-                    tangent = np.array([0.,1.,0.])
+                ahead = faces @ [0.,.8,.6]
+                tangent = norm(faces[:,0]-(ahead+axis)*(faces[:,0]@axis)/max(1e-3,1+ahead@axis))
+                tangent = norm(tangent-axis*(tangent@axis))
                 hand_rot = np.column_stack((tangent,np.cross(axis,tangent),axis))
-            grip = get(label+"_grip",.64 if run else .21-.17*rest)
             if label+"_palm" in opts:
                 hand_rot = hand_rot @ rotate(*get(label+"_palm"))
             digits = tuple(get(label+"_fingers",(grip,)*5))
             hold = holds.get(label) if holds else None
             if hold:
-                wrist,hand_rot,digits = reach_handle(hold,side,origin,facing,height,arm,wrist,hand_rot,digits)
-                pole = (1-hold.reach)*(elbow-arm)+hold.reach*np.array([side*130,90,-245])
+                wrist,pole,hand_rot,digits = reach_handle(hold,arms[label],trunk,arm,wrist,elbow,hand_rot,digits)
                 elbow = hinge(arm,wrist,pole,316,255)
                 joints[label+"_grip_center"] = wrist+hand_rot@grip_center(side)
             sleeve = [(-.19,1,1),(-.16,37,41),(-.10,57,62),(-.03,68,74),(.19,70,74),(.46,65,65),
@@ -497,7 +578,7 @@ class Person:
             k,w,h = np.array(sleeve).T
             size = build**.5*(1+muscle*(.31*np.exp(-((k-.38)/.44)**2)+.19*np.exp(-((k-1.28)/.28)**2)))
             limb(s,arm,elbow,wrist,np.column_stack((k,w*size,h*size)),cloth,FABRIC,
-                 guide=(1,.17,.08) if target is not None else (1,0,0))
+                 guide=(1,0,0) if target is None and not hold else np.cross(elbow-arm,wrist-elbow))
             palm,tips = hand(side,skin,digits,hold.curl if hold else 0.,hold.reach if hold else 0.)
             s.place(palm, wrist, hand_rot)
             frames[label+"_hand"] = hand_rot
@@ -506,22 +587,20 @@ class Person:
                                   (hip,knee,ankle,arm,elbow,wrist)):
                 joints[label+"_"+key] = value
 
-        if coat:
-            joints["coat_hem"],hits = movement.skirt(s,points[0],knees,cloth,coat,seated,
-                                                    time,air,lag,build,hips,muscle)
-            clearance += hits
         neck = chest + chest_rot @ [0, 0, 19]
-        head = chest + rotate(z=twist) @ [-6*weight, -26-lean*3, 220-lean-bob*(11 if run else 6)-5*tailored]
+        head = chest + trunk @ rotate(z=twist) @ [-6*weight, -26-lean*3, 220-lean-bob*(11 if run else 6)-5*tailored]
         if not tailored:
-            s.tube([neck, neck+[0,0,70], head+[0,8,-69], head+[0,4,-20]],
-                   [(57,56),(51,52),(47,49),(48,50)], pigment(skin), SKIN, 32)
+            # Rise out of the collar, then bend to the head.
+            faces = bow @ rotate(z=twist)
+            path = profile([neck, neck+chest_rot@[0,0,70], head+faces@[0,8,-69], head+faces@[0,4,-20]],4).T
+            s.tube(path, profile([(57,56),(51,52),(47,49),(48,50)],4).T, pigment(skin), SKIN, 32)
         face, skull = portrait(self.seed, get("jaw",0), style, skin, hair, eyes, get("cut","swept"))
         look = get("look", 0) + .9*sin(time*1.72)+turn*.15
         nod = get("nod",0) + .85*breath + bob*.52
         if pose:
             look += pose.lead
             nod -= 10*sin(pi*seated)
-        rot = rotate(z=twist) @ rotate(-nod, 1.25*weight, look)*(1+style*.2)
+        rot = bow @ rotate(z=twist) @ rotate(-nod, 1.25*weight, look)*(1+style*.2)
         if tailored:
             shaped_neck(s,chest,chest_rot,head,rot,look-turn,skin)
         s.place(skull, head, rot)

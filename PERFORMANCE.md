@@ -38,4 +38,4 @@ Read `framing.hero.mouth` from the inspection result. Check the second M at 0.55
 ./run.sh agent preview examples/dialogue.json --at 0.99 --size hd --quality film --shutter 0 --lighting gi --patch '{"light":{"direction":[-0.63,0.69,0.36],"ambient":0.5,"power":3.8},"objects":{"hero":{"seed":31,"person":{"jaw":0.6,"cut":"swept"}}}}'
 ```
 
-The two previews use ray tracing. For a raster preview, omit `--lighting gi` and expect a directional shadow. Compare the inner eye corners, tear line, lip edge, cheek texture and hair roots. The face uses stylized geometry with a hinged lower jaw and patches for the tongue and teeth. Extreme profiles and large jaw openings need a dedicated preview. See [character controls](CHARACTERS.md) and [audio options](SOUND.md).
+The two previews use ray tracing. For a raster preview, omit `--lighting gi` and expect a directional shadow. Compare the inner eye corners, tear line, lip edge, cheek texture and hair roots. The face uses stylized geometry with a hinged lower jaw and patches for the tongue and teeth. Preview large jaw openings from the angle of the shot. See [character controls](CHARACTERS.md) and [audio options](SOUND.md).

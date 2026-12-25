@@ -21,4 +21,4 @@ Give `AGENTS.md` to an agent, or try the scenes yourself:
 
 This package has everything but the original Bridge flight, whose terrain and textures are in the [full repository](https://github.com/embwl0x/ashen-engine).
 
-Based on Ashen Engine by Nick, copyright 2026. Linux and CUDA rendering by [nirzaf](https://github.com/nirzaf). See the LICENSE.txt, NOTICE and NOTICES.md files under Ashen Core and Ashen Bridge for credits and terms.
+`LICENSE` and `NOTICE` cover this version. Based on Ashen Engine by Nick, copyright 2026. Linux and CUDA rendering by [nirzaf](https://github.com/nirzaf). See the LICENSE.txt, NOTICE and NOTICES.md files under Ashen Core and Ashen Bridge for credits and terms.

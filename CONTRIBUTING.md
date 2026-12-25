@@ -17,4 +17,6 @@ This fork keeps the original Ashen Core and Ashen Bridge release trees unchanged
 
 ## Licences and credits
 
+New contributions come in under the [Apache License 2.0](LICENSE) and stay credited to you.
+
 Keep the [Core notices](Ashen%20Core/NOTICES.md) and [Bridge notices](Ashen%20Bridge/NOTICES.md) with the files. Identify the source and permissions for anything you bring in, credit its authors and mark files you modified. Leave out local environments, private logs and credentials. Report security concerns privately to the repository owner rather than in an issue.

@@ -2,7 +2,7 @@
 
 [Agent quick reference](AGENTS.md) · [Shot and MCP guide](STUDIO.md) · [Windows setup](https://github.com/embwl0x/ashen-engine/blob/main/WINDOWS.md) · [Windows assistant guide](https://github.com/embwl0x/ashen-engine/blob/main/docs/windows-onboarding.md)
 
-Use the [Mac DMG](https://github.com/embwl0x/ashen-engine/releases/download/studio-figures/Ashen-Mac-Engine.dmg) for guided setup or the [Mac engine ZIP](https://github.com/embwl0x/ashen-engine/releases/download/studio-figures/Ashen-Mac-Engine.zip) for Studio, Core, MCP, Python shots and sound. Choose the full repository for the original Bridge demo, Windows kits or development on the latest branch.
+Use the [Mac DMG](https://github.com/embwl0x/ashen-engine/releases/latest/download/Ashen-Mac-Engine.dmg) for guided setup or the [Mac engine ZIP](https://github.com/embwl0x/ashen-engine/releases/latest/download/Ashen-Mac-Engine.zip) for Studio, Core, MCP, Python shots and sound. Choose the full repository for the original Bridge demo, Windows kits or development on the latest branch.
 
 **Returning to a working Mac?** Open the existing checkout. Run `./run.sh agent capabilities` there and continue with [the brief](AGENTS.md#turn-a-brief-into-a-film). If the user asked to verify setup, [check a preview](#3-build-locally-and-verify-metal) first.
 
@@ -47,29 +47,26 @@ Keep the same shell for these commands or use the actual path printed by the ins
 
 ## 2. Get the engine
 
-Both Studio Director downloads contain the same engine, 12 scenes and agent guides. If you already extracted the ZIP, go to [step 3](#3-build-locally-and-verify-metal).
+Both downloads contain the same engine, 12 scenes and agent guides. If you already extracted the ZIP, go to [step 3](#3-build-locally-and-verify-metal).
 
-**Disk image.** Open `Ashen-Mac-Engine.dmg` in Finder and read `Start Here.html`. Open `Install Ashen.command` to install into `~/Applications/Ashen Studio Director`. The installer needs the tools in step 1 and internet access. It leaves existing folders untouched. The disk is read-only. Run your shots from the installed folder.
+**Disk image.** Open `Ashen-Mac-Engine.dmg`, drag Ashen to Applications and open it. Opened straight from the disk image, it offers to move there itself. Choose **Set Up Ashen**. The app puts the engine in `~/Ashen` with its own Python and the renderer already built, and draws a first film while you watch. Nothing from step 1 is needed and it works offline. If there is an Ashen on the Mac already, from a ZIP, the older installer or Git, the app finds it instead. **Update and Use It** brings it up to date where it is. Takes and your own files stay, and the engine files it replaces go to `kept/before`. A Git checkout only moves forward when nothing is open in it. Otherwise it stays as it is and a new engine goes to `~/Ashen`. When a newer release is out, the app says what is new. **Update** exchanges the app and then the engine, after anything that is being drawn has finished. **Later** asks again the next day. See [Stay up to date](#stay-up-to-date).
 
-An agent can choose a fresh destination and receive the preview paths in Terminal. Adjust the volume name if Finder added a suffix.
-
-```sh
-"/Volumes/Ashen Studio Director/Install Ashen.command" --destination "$HOME/Applications/Ashen Studio Director"
-```
-
-After success, check the preview and receipt from the installer, eject the disk and use the installed launcher for `./run.sh agent capabilities`. Continue at [When setup is complete](#when-setup-is-complete). If setup stops after copying, resolve the missing prerequisite and resume from step 3 in that folder.
-
-The disk image and installer are unsigned. If macOS blocks the installer, keep your security settings and copy the `ashen-engine` folder from the disk into a fresh, writable folder. Eject the disk and follow step 3 from that copy.
+An agent works in `~/Ashen` like in any other checkout. Check `./run.sh agent capabilities` there and continue at [When setup is complete](#when-setup-is-complete). Changing the native source in `mac/metal` is the only thing that needs Apple's developer tools.
 
 **Reuse an existing installation.** If the folder contains `run.sh`, `mac/studio/quality.py` and `examples/person.json`, continue to step 3. Keep existing takes and edits. A release ZIP has no Git history. For a Git checkout, check `git status -sb` and `git remote -v` before updating it.
 
-**Upgrading from Studio 120 or earlier?** Check `./run.sh agent describe` for the installed examples. Studio Director includes `reverse`, `windwalk` and `dialogue`. If the installed release lacks a requested control, extract the current ZIP into a fresh folder alongside the earlier copy. Bring over the take’s `scene.json` or `shot.py` and any local assets. Point your MCP client at the new launcher. A saved revision ID belongs to the original installation.
+**Upgrading from Studio 120 or earlier?** Check `./run.sh agent describe` for the installed examples. Studio Director includes `reverse`, `windwalk` and `dialogue`. If the installed release lacks a requested control, run `./run.sh update`. A folder from before that command needs the app from the disk image above once, which brings an Ashen you already have up to date. Takes, saved revisions and files you added stay. Files of the old engine that differ from the new one go to `kept/before/`, with your edits in them, and so does anything you added inside `mac/`. Restart your MCP client. To keep the earlier version too, extract into a fresh folder and bring over the take’s `scene.json` or `shot.py` and any local assets.
 
-**New Mac film or sound project.** Download and extract the [Mac engine ZIP](https://github.com/embwl0x/ashen-engine/releases/download/studio-figures/Ashen-Mac-Engine.zip), or run these commands in a fresh writable project folder. Stop if a command fails.
+<a id="stay-up-to-date"></a>
+**Stay up to date.** `./run.sh update` gets the newest release for a ZIP, the Mac app’s `~/Ashen` or a Linux package, and says what is new. It waits until nothing is being drawn, and a render that starts meanwhile waits for it. Takes, saved revisions and files you added stay. If you edited a file that came with Ashen, your edit stays too, unless the release changed that file as well. Then the new one goes in and yours moves to `kept/`, as does a file or folder of yours where the release has one of its own and a package you installed into Ashen’s Python. If it is cut off halfway, the next command in the folder finishes it. A folder with `.git` is left to Git: a clean checkout of this repository moves forward to the release, and any other is left as it is and you read what to do. Restart your MCP client afterward.
+
+Once a day at most Ashen looks at the newest release in the background. When there is one, `update` in the answer of `agent capabilities` or a finished render names it. It sends nothing about you or your work. Turn this off with `./run.sh update off` or in the app with **Ashen › Check Every Day**, and on again with `./run.sh update on`. **Update Without Asking** in the same menu lets the app do it by itself.
+
+**New Mac film or sound project.** Download and extract the [Mac engine ZIP](https://github.com/embwl0x/ashen-engine/releases/latest/download/Ashen-Mac-Engine.zip), or run these commands in a writable folder of your own. Stop if a command fails.
 
 ```sh
-curl -fL https://github.com/embwl0x/ashen-engine/releases/download/studio-figures/Ashen-Mac-Engine.zip -o Ashen-Mac-Engine.zip
-unzip -n Ashen-Mac-Engine.zip
+curl -fL https://github.com/embwl0x/ashen-engine/releases/latest/download/Ashen-Mac-Engine.zip -o Ashen-Mac-Engine.zip
+unzip -oq Ashen-Mac-Engine.zip
 cd ashen-engine
 ```
 
@@ -94,7 +91,7 @@ From the checkout root, run each command in order. Stop on a nonzero exit and ad
 ./run.sh agent preview start
 ```
 
-The initial setup needs internet access. The [launcher](run.sh) uses uv to provision ARM64 CPython 3.14.11 and install the [pinned packages](mac-arm64.lock). It builds the native library in `.build/`. Python and its environment live in `.python/` and `.venv-metal/`. Keep the checkout in place. Subsequent renders can run offline.
+The first setup on a Mac needs internet access and about 450 MB of disk space. If it stops, run the same command again. The [launcher](run.sh) uses uv to provision ARM64 CPython 3.14.11 and install the [pinned packages](mac-arm64.lock). It builds the native library in `.build/`. Python and the packages live in `.venv-metal/`. Renders run offline, and you can move or rename the folder. Another copy of Ashen on the same Mac uses what is already downloaded and needs no internet.
 
 The capability report names the GPU in `device` and suggests render settings. The preview is the first actual draw. Its final JSON gives paths on the Mac.
 

@@ -1,6 +1,7 @@
 // What a picture needs before a camera can move through it: the parts of it that stand in front,
 // the ground that was hidden behind them, and edges fine enough to come close to.
 #import <CoreGraphics/CoreGraphics.h>
+#import <CoreML/CoreML.h>
 #import <Foundation/Foundation.h>
 #import <Vision/Vision.h>
 #include <algorithm>
@@ -8,6 +9,7 @@
 #include <cstdint>
 #include <cstring>
 #include <dispatch/dispatch.h>
+#include <mutex>
 #include <vector>
 
 namespace {
@@ -217,12 +219,31 @@ extern "C" void ashen_picture_sharpen(float *light, int w, int h, int rounds, fl
     std::memcpy(light, g.data(), g.size()*4);
 }
 
+// Left to itself Vision looks on whichever chip is free, and each of them sees the same picture a little differently: an outline
+// some dots off, a mouth a dot lower. The same pictures have to make the same figure, so it is always the same chip.
+static VNRequest *on_one_chip(VNRequest *ask) {
+    if (@available(macOS 14.0, *)) {
+        NSDictionary<VNComputeStage, NSArray<id<MLComputeDeviceProtocol>> *> *able = [ask supportedComputeStageDevicesAndReturnError:nil];
+        for (VNComputeStage stage in able) {
+            id<MLComputeDeviceProtocol> best = nil; int rank = 0;
+            for (id<MLComputeDeviceProtocol> one in able[stage]) {
+                const int k = [(id)one isKindOfClass:MLNeuralEngineComputeDevice.class] ? 3 : [(id)one isKindOfClass:MLGPUComputeDevice.class] ? 2 : 1;
+                if (k > rank) { rank = k; best = one; }
+            }
+            if (best) [ask setComputeDevice:best forComputeStage:stage];
+        }
+    }
+    return ask;
+}
+
 // ---- a first look -----------------------------------------------------------------------------------
 // What this Mac notices by itself: the things that stand out, each as a mask, and where people have joints and eyes.
 // It only saves pointing. Everything it says can be corrected, and nothing needs it.
 extern "C" int ashen_picture_notice(const uint8_t *rgba, int w, int h, float *masks, int most, char *words, size_t size) {
     @autoreleasepool {
         words[0] = 0;
+        // One picture at a time. Vision loads what it needs while it works, and pictures it is given together at the start sometimes have their joints a little elsewhere.
+        static std::mutex one; std::lock_guard<std::mutex> alone(one);
         CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
         CGDataProviderRef data = CGDataProviderCreateWithData(nullptr, rgba, size_t(w)*h*4, nullptr);
         CGImageRef image = CGImageCreate(w, h, 8, 32, size_t(w)*4, space, CGBitmapInfo(kCGImageAlphaNoneSkipLast) | kCGBitmapByteOrder32Big, data, nullptr, false, kCGRenderingIntentDefault);
@@ -230,7 +251,7 @@ extern "C" int ashen_picture_notice(const uint8_t *rgba, int w, int h, float *ma
         CGImageRelease(image); CGDataProviderRelease(data); CGColorSpaceRelease(space);
         int count = 0;
         if (@available(macOS 14.0, *)) {
-            VNGenerateForegroundInstanceMaskRequest *things = [VNGenerateForegroundInstanceMaskRequest new];
+            VNGenerateForegroundInstanceMaskRequest *things = [VNGenerateForegroundInstanceMaskRequest new]; on_one_chip(things);
             if ([handler performRequests:@[things] error:nil] && things.results.count) {
                 VNInstanceMaskObservation *seen = things.results.firstObject;
                 NSUInteger i = seen.allInstances.firstIndex;
@@ -248,8 +269,9 @@ extern "C" int ashen_picture_notice(const uint8_t *rgba, int w, int h, float *ma
             }
         }
         NSMutableArray *people = [NSMutableArray array], *faces = [NSMutableArray array];
-        VNDetectHumanBodyPoseRequest *bodies = [VNDetectHumanBodyPoseRequest new]; VNDetectFaceLandmarksRequest *looks = [VNDetectFaceLandmarksRequest new];
-        [handler performRequests:@[bodies] error:nil]; [handler performRequests:@[looks] error:nil];
+        VNDetectHumanBodyPoseRequest *bodies = [VNDetectHumanBodyPoseRequest new]; VNDetectFaceLandmarksRequest *looks = [VNDetectFaceLandmarksRequest new]; on_one_chip(bodies); on_one_chip(looks);
+        [handler performRequests:@[bodies] error:nil];
+        [handler performRequests:@[looks] error:nil];
         for (VNHumanBodyPoseObservation *body in bodies.results) {
             NSMutableDictionary *one = [NSMutableDictionary dictionary]; NSDictionary *all = [body recognizedPointsForJointsGroupName:VNHumanBodyPoseObservationJointsGroupNameAll error:nil];
             for (NSString *name in all) { VNRecognizedPoint *p = all[name]; if (p.confidence > .2) one[name] = @[@(p.location.x*w), @((1-p.location.y)*h), @(p.confidence)]; }

@@ -17,41 +17,97 @@ def cycle_seconds(motion, tempo):
     return (.72 if motion=="run" else 1.04)/tempo
 
 
-def footstep_cues(shot, seconds):
-    """Pack repeated contacts by side so a long walk only needs two cues."""
-    cues = []
-    def add(at, period, side, gain, limit=None):
-        count = ceil((seconds-at)/period-1e-9)
-        if limit is not None:
-            count = min(count,limit)
-        while count>0:
-            n = min(128,count)
-            cues.append(dict(kind="footstep",at=at,count=n,every=period,
-                             pitch=.55*side,pan=.08*side,gain=gain))
-            count -= n
-            at += n*period
+def travelled(opts, time):
+    """How far a character has gone in rig millimetres, the way it faces and the size of a millimetre."""
+    unit, route = opts.get("height",1.75)/1750, plan_route(opts)
+    if route:
+        pose = route.pose(time,opts.get("hips",1))
+        return pose.origin,rotate(z=pose.heading),unit
+    motion, incline = opts.get("motion","idle"), opts.get("incline",0)
+    stride = 0 if motion=="idle" or opts.get("in_place") else (1820 if motion=="run" else 1160)*opts.get("stride",1)*opts.get("leg_length",1)
+    origin = np.array([0.,-stride*time/cycle_seconds(motion,opts.get("tempo",1)),0.])
+    return rotate(x=-incline)@origin if incline else origin,np.eye(3),unit
 
+
+def treads(opts, seconds):
+    """When a character plants a foot, on which side (1 is left) and how loud, and where in rig millimetres from its origin."""
+    route, hips = plan_route(opts), opts.get("hips",1)
+    if route:
+        for m in route.moves:
+            if m.kind not in ("walk","stairs","turn"):
+                continue
+            for k in range(m.count):
+                t = m.start+(k+1-PLANT)*m.seconds/m.count
+                side = (-1 if m.angle<0 else 1)*(-1)**k
+                yield t,side,.48 if m.angle else .82,route.pose(t,hips).feet[side][0]
+    elif opts.get("motion") in ("walk","run"):
+        from .person import step
+        motion, incline = opts["motion"], opts.get("incline",0)
+        period = cycle_seconds(motion,opts.get("tempo",1))
+        stride = (1820 if motion=="run" else 1160)*opts.get("stride",1)*opts.get("leg_length",1)
+        for side,phase in ((1,0),(-1,.5)):
+            foot = rotate(x=-incline)@step(0,motion,side,hips,stride)[3]["sole"]
+            first = (phase-opts.get("phase",0))%1*period
+            for k in range(ceil((seconds-first)/period-1e-9)):
+                yield first+k*period,side,1 if motion=="run" else .8,foot
+
+
+def footfalls(mover, do, heading, seconds):
+    """The same for a figure or a sculpture, read from the path its feet follow, in metres from where it stands."""
+    from .steps import ease as rise, flat
+    kept, mover.paths = mover.paths, {}
+    mover.at(do,0,heading)
+    path, = mover.paths.values()
+    mover.paths = kept
+    path.lay(seconds)
+    long, turned = mover.long, np.radians(path.face(path.x))
+    for leg in mover.walkers:
+        slow, fast = mover.lag[leg.name], mover.fast_lag[leg.name]
+        rounds = path.phase+slow*(1-path.quick)+fast*path.quick
+        for i in np.flatnonzero(np.diff(np.floor(rounds))>0):
+            k = np.floor(rounds[i+1])
+            t = float(path.x[i]+(k-rounds[i])/(rounds[i+1]-rounds[i])*(path.x[i+1]-path.x[i]))
+            if not 0<=t<seconds:
+                continue
+            at,world,way,true,face,quick = path.read(t,path.at,path.world,path.way,path.true,turned,path.quick)
+            over = mover.gait.over*(1-quick)+mover.fast.over*quick
+            lag = slow*(1-quick)+fast*quick
+            before, here = (path.place(leg,k-n-lag+over) for n in (1,0))
+            # A foot that hardly moves makes no step. A shorter step and a smaller figure are softer.
+            much = float(rise(.012*long,.45*long,np.linalg.norm(here[0]-before[0])+abs(here[1]-before[1])*max(leg.size,.1*long)))
+            if much>.1:
+                spot = flat(world,face-true)+flat(here[0]-at,face-way)
+                yield t,int(mover.sided(leg.name)),(.8+.2*quick)*much*min(1,max(.3,long/.88)),np.array([*spot,0.])
+
+
+def footstep_cues(shot, seconds):
+    """A cue for every step of everyone who walks, heard from where the camera is."""
+    from .moves import steered
+    from .scene import pose
+    from .sound import heard
+    from .ways import went
+    contacts = []
     for name,item in shot.data["objects"].items():
-        if item["shape"]!="person":
-            continue
-        opts = item.get("person",{})
-        if name in shot.routes:
-            for m in shot.routes[name].moves:
-                if m.kind not in ("walk","stairs","turn"):
-                    continue
-                dt = m.seconds/m.count
-                side = -1 if m.angle<0 else 1
-                for offset in (0,1):
-                    add(m.start+(offset+1-PLANT)*dt,2*dt,side*(-1)**offset,
-                        .48 if m.angle else .82,(m.count+1-offset)//2)
-        elif opts.get("motion") in ("walk","run"):
-            period = cycle_seconds(opts["motion"],opts.get("tempo",1))
-            for side,phase in ((1,0),(-1,.5)):
-                add((phase-opts.get("phase",0))%1*period,period,side,
-                    1 if opts["motion"]=="run" else .8)
-    if not cues:
+        steps = ()
+        if item["shape"]=="person":
+            opts = item.get("person",{})
+            steps = []
+            for t,side,gain,foot in treads(opts,seconds):
+                if t<seconds:
+                    p = pose(shot.data,min(t,shot.data["duration"]))
+                    now = p["objects"][name]
+                    gone = went(shot,name,now,t,rotate(*now.get("rotation",())),lambda kind,key: p[kind][key])
+                    _,facing,unit = travelled(opts,t)
+                    steps.append((t,side,gain,gone+facing@foot*unit))
+        elif item.get("do") and item["shape"] in ("figure","sculpture"):
+            bones = shot.meshes[name] if item["shape"]=="figure" else shot.sculptures[name].bones
+            if bones and bones.mover.walkers:
+                do,way = steered(item["do"],item.get("pose"))
+                steps = [(t,side,gain,rotate(0,0,way or 0)@foot) for t,side,gain,foot in footfalls(bones.mover,do,shot.headings.get(name),seconds)]
+        contacts += [(t,name,point,[dict(kind="footstep",count=1,pitch=.55*side,gain=gain)]) for t,side,gain,point in steps]
+    if not contacts:
         raise Problem("footsteps","Include a walk, run, turn or stairs with a landing before the cut")
-    return cues
+    return heard(shot.data,shot.drops,seconds,contacts)
 
 
 def ease(t):

@@ -74,8 +74,11 @@ def grain(p: wp.vec3):
 def sky(view: View, ray: wp.vec3):
     rgb = wp.lerp(view.horizon, view.zenith, wp.pow(wp.max(0.0, ray[2]), 0.58))
     sun = saturate(wp.dot(ray, view.sun))
-    rgb += wp.vec3(0.25, 0.17, 0.08) * wp.pow(sun, 24.0)
-    rgb += wp.vec3(0.6, 0.51, 0.32) * wp.smoothstep(0.9994, 0.99983, sun)
+    # It has the colour of its light and stays as bright, and one that gives little is a moon.
+    shine = wp.vec3(0.25, 0.17, 0.08) * wp.pow(sun, 24.0) + wp.vec3(0.6, 0.51, 0.32) * wp.smoothstep(0.9994, 0.99983, sun)
+    own = wp.min(wp.cw_div(view.sunlight, wp.vec3(1.0, 0.86, 0.67)), wp.vec3(1.6))
+    own = own * wp.max(1.0, wp.max(view.sunlight) / wp.max(wp.dot(own, wp.vec3(0.2126, 0.7152, 0.0722)), 1.0e-4))
+    rgb += wp.cw_mul(shine, own) * wp.pow(wp.min(1.0, view.power), 0.45)
     if view.stars > 0.0:
         stars = ray * 184.0
         c = cell(stars)

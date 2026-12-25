@@ -102,6 +102,8 @@ def from_take(directory: Path) -> Path:
     if not _plain(receipt) or os.path.lexists(directory / "Incomplete.html"):
         raise ValueError("Choose a complete take with an unlinked receipt.json.")
     data = json.loads(receipt.read_bytes())
+    if "mode" not in data:
+        raise ValueError("This is not a Bridge take. A Studio render writes its movie itself.")
     if data.get("denied") != [] or not data.get("resources"):
         raise ValueError("Missing or failed resource audit.")
     mode, fps = data["mode"], data["fps"]
@@ -121,7 +123,7 @@ def from_take(directory: Path) -> Path:
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(prog="./run.sh encode", description="Make the MP4 of a completed Ashen Bridge take from its pictures. A Studio render writes its movie itself.")
     parser.add_argument("directory", type=Path, help="A completed Bridge take containing receipt.json")
     args = parser.parse_args()
     try:

@@ -38,6 +38,7 @@ def native():
             ("seek", whole, out, real, *error),
             ("next", whole, out, out, out, *error),
             ("draw", None, out, whole, whole, out),
+            ("colour", None, out, whole, whole, out),
             ("close", None, out),
             ("sound", out, text, real, real, out, *error),
             ("take", ct.c_longlong, out, out),
@@ -83,6 +84,7 @@ def anything(function):
                     raise RuntimeError
                 look(file)
             except RuntimeError:
+                options.pop("also", None)
                 if shutil.which("ffmpeg"):
                     return getattr(ffmpeg(), function.__name__)(path, *args, **options)
                 raise Problem("file", f"This Mac cannot open {file.name}. Use .mp4, .mov or .m4v for a movie and .m4a, "
@@ -103,8 +105,9 @@ def info(path):
 
 
 @anything
-def frames(path, width, height, *, at=None, fps=None, gray=False):
-    """Yield pictures as uint8 arrays: every frame, one per `fps` step, or those on screen at the seconds in `at`."""
+def frames(path, width, height, *, at=None, fps=None, gray=False, also=None):
+    """Yield pictures as uint8 arrays: every frame, one per `fps` step, or those on screen at the seconds in `at`.
+    While every frame goes by in gray, `also` can keep a few in colour: (width, height, {second: None}) is filled in."""
     found = look(path)
     w,h = (height,width) if found.turn%2 else (width,height)
     start,end = ct.c_double(), ct.c_double()
@@ -113,15 +116,26 @@ def frames(path, width, height, *, at=None, fps=None, gray=False):
     def step():
         return call("next", movie, ct.byref(start), ct.byref(end), bad=lambda status: status<0)
 
+    def upright(image):
+        return np.ascontiguousarray(np.rot90(image, -found.turn)) if found.turn else image
+
     def draw():
         image = np.empty((h,w) if gray else (h,w,3), np.uint8)
         native().ashen_media_draw(movie, w, h, image.ctypes.data)
-        return np.ascontiguousarray(np.rot90(image, -found.turn)) if found.turn else image
+        return upright(image)
+
+    def colour(width, height):
+        image = np.empty((width,height,3) if found.turn%2 else (height,width,3), np.uint8)
+        native().ashen_media_colour(movie, image.shape[1], image.shape[0], image.ctypes.data)
+        return upright(image)
 
     try:
         if at is None and fps is None:
             call("seek", movie, 0)
+            left = sorted(also[2], reverse=True) if also else []
             while step():
+                while left and left[-1]+1e-4<end.value:
+                    also[2][left.pop()] = colour(*also[:2])
                 yield draw()
             return
         if at is None:

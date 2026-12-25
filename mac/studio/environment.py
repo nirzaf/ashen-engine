@@ -72,6 +72,8 @@ class Weather:
 
     def at(self,time,wind,scale):
         wind = np.asarray(wind,dtype=float)
+        if self.shape=="smoke":
+            scale = 1.                                # a plume has no ground to cover, so all of it grows
         scale = np.broadcast_to(np.asarray(scale,dtype=float),(3,))
         if self.shape=="pool":
             return self.pool(time,wind,scale)

@@ -30,4 +30,4 @@ For [prop handling](CHARACTERS.md#pick-up-a-prop), try `./run.sh agent board pic
 
 This package contains the Mac engine and selected Core sources. The original Bridge scene requires terrain and textures from the [full repository](https://github.com/embwl0x/ashen-engine). Downloadable videos and audio previews are optional.
 
-Based on Ashen Engine by Nick, copyright 2026. See the LICENSE.txt, NOTICE and NOTICES.md files under Ashen Core and Ashen Bridge for credits and terms. This independent Mac adaptation adds Metal rendering, Studio tools and audio.
+`LICENSE` and `NOTICE` cover this version. Based on Ashen Engine by Nick, copyright 2026. See the LICENSE.txt, NOTICE and NOTICES.md files under Ashen Core and Ashen Bridge for credits and terms. This independent Mac adaptation adds Metal rendering, Studio tools and audio.

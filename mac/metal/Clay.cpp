@@ -29,7 +29,7 @@ namespace {
 enum { ADD, CUT, KEEP, SWELL, ROUGH, PAINT };
 enum { BALL, LIMB, BLOCK, LOFT, PLATE, WRAP, PLANE, WEB };
 struct Use { int i, from, to; };                                        // a stroke, and the stretch of its path that matters here
-struct Tape { std::vector<std::vector<Use>> of; };
+struct Tape { std::vector<std::vector<Use>> of; bool sure = false; };         // sure: a distance inside never says deeper than it is, so nothing thin is taken for solid
 struct Scene {
     const ClayStroke *s; int count; const float *data; int groups;
 };
@@ -75,7 +75,8 @@ inline float shape(const Scene &c, const Tape &t, const Use &use, V p, float &ga
     switch (s.shape) {
     case BALL: {
         V r = {a[0], a[1], a[2]}, e = q/r; float k = simd_length(e), g = simd_length(e/r);
-        return k < 1e-4f ? -std::min(a[0], std::min(a[1], a[2])) : k*(k-1)/std::max(g, 1e-6f);
+        if (t.sure && k < 1) return (k-1)*simd_reduce_min(r);
+        return k < 1e-4f ? -simd_reduce_min(r) : k*(k-1)/std::max(g, 1e-6f);
     }
     case LIMB: {                                                         // a path of circles, x y z radius strength
         V z = {a[0], a[1], a[2]}; q /= z;
@@ -106,6 +107,7 @@ inline float shape(const Scene &c, const Tape &t, const Use &use, V p, float &ga
             }
         }
         if (a[3] > 0) return best;                                       // evenly scaled
+        if (t.sure && best < 0) return best*simd_reduce_min(z);
         float n = simd_length(way); return n < 1e-6f ? best*simd_reduce_min(z) : best/simd_length(way/n/z);
     }
     case BLOCK: {
@@ -128,11 +130,11 @@ inline float shape(const Scene &c, const Tape &t, const Use &use, V p, float &ga
         float gx = k*Xe/(X+1e-6f)/W, gy = k*Ye/(Y+1e-6f)/D;
         float gz = -k*(Xe*w[0]/W+Ye*(w[2]-w[1])*.5f/D)-gx*(x < 0 ? -w[3] : w[3])-gy*(y < 0 ? -1 : 1)*(w[1]+w[2])*.5f;
         float side = (r-1)/std::max(sqrtf(gx*gx+gy*gy+gz*gz), .75f/std::max(W, D));
-        side = std::max(side, -std::min(W, D));
+        side = std::max(side, t.sure ? std::min(r-1, 0.f)*std::min(W, D) : -std::min(W, D));
         return -join(-side, -(fabsf(q.z-(lo+hi)*.5f)-(hi-lo)*.5f), a[2]);
     }
     case PLATE: {                                                        // a closed outline, given a thickness
-        if (a[2] != 0) { float R = 1/a[2], r = R-q.z; q = {atan2f(q.x*(R < 0 ? -1 : 1), fabsf(r))*fabsf(R), q.y, R < 0 ? R+sqrtf(q.x*q.x+r*r) : R-sqrtf(q.x*q.x+r*r)}; }
+        if (a[2] != 0) { float R = 1/a[2], r = R-q.z, t = atan2f(q.x, R < 0 ? -r : r); t -= 6.2831853f*rintf((t-a[3])/6.2831853f); q = {t*fabsf(R), q.y, R < 0 ? R+sqrtf(q.x*q.x+r*r) : R-sqrtf(q.x*q.x+r*r)}; }
         float e = 1e18f; bool in = false; const int n = s.count;
         for (int i = 0, j = n-1; i < n; j = i++) {
             float ax = d[2*i], ay = d[2*i+1], ex = d[2*j]-ax, ey = d[2*j+1]-ay, wx = q.x-ax, wy = q.y-ay;
@@ -162,10 +164,16 @@ inline float shape(const Scene &c, const Tape &t, const Use &use, V p, float &ga
     }
 }
 
+// A mirrored keep whose two sides lie apart is one stroke: what is inside either of them stays.
+inline bool paired(const ClayStroke &s) { return s.mode == KEEP && s.sharp; }
+inline float either(const Scene &c, const Tape &t, const Use &use, V p, float &gain) {
+    float v = shape(c, t, use, p, gain), other; return paired(c.s[use.i]) ? std::min(v, shape(c, t, use, V{-p.x, p.y, p.z}, other)) : v;
+}
+
 float field(const Scene &c, const Tape &t, int group, V p, float *look) {
     float d = 1e3f;
     for (const Use &use : t.of[group]) {
-        const ClayStroke &s = c.s[use.i]; float gain; float v = shape(c, t, use, p, gain);
+        const ClayStroke &s = c.s[use.i]; float gain; float v = either(c, t, use, p, gain);
         switch (s.mode) {
         case ADD:
             if (look && s.shape == WRAP && s.tint == 2) {                // a group sculpted alone brings its own colours
@@ -212,7 +220,7 @@ inline float middle(const Scene &c, const ClayStroke &s, V p, int i) {
 void prune(const Scene &c, const Tape &from, Tape &to, int group, V p, float r, float out, float in, float &cell, bool top) {
     const float near = r*SLACK; const auto &list = from.of[group]; auto &keep = to.of[group]; keep.clear();
     for (size_t k = list.size(); k--;) {
-        Use use = list[k]; const ClayStroke &s = c.s[use.i]; float g; const float v = shape(c, from, use, p, g), b = 1.25f*s.blend;
+        Use use = list[k]; const ClayStroke &s = c.s[use.i]; float g; const float v = either(c, from, use, p, g), b = 1.25f*s.blend;
         if (s.mode == ADD) { if (v-near >= out+b) continue; }
         else if (s.mode == CUT) { if (v-near >= in+b) continue; }
         else if (s.mode == KEEP) { if (-v-near >= in+b) continue; }
@@ -222,13 +230,13 @@ void prune(const Scene &c, const Tape &from, Tape &to, int group, V p, float r, 
         else if (s.mode == CUT) in = std::max(in, std::min(in+b, v+near+s.blend));
         else if (s.mode == KEEP) in = std::max(in, std::min(in+b, -v+near+s.blend));
         else if (s.mode != PAINT) { float e = fabsf(s.amount)*1.2f; out += e; in += e; }
-        if (s.shape == LIMB && use.to-use.from > 2) {                    // only the stretch of a path that can be the nearest one
+        if (s.shape == LIMB && use.to-use.from > 2 && !paired(s)) {                    // only the stretch of a path that can be the nearest one
             float far[512]; int n = std::min(512, use.to-use.from), lo = -1, hi = 0; float best = 1e9f;
             for (int j = 0; j < n; ++j) { far[j] = middle(c, s, p, use.from+j); best = std::min(best, far[j]); }
             for (int j = 0; j < n; ++j) if (far[j] <= best+2*near/simd_reduce_min(V{s.a[0], s.a[1], s.a[2]})) { if (lo < 0) lo = j; hi = j+1; }
             if (use.to-use.from <= 512) use = {use.i, use.from+lo, use.from+hi};
         }
-        if (s.shape == WEB && use.to-use.from > 1) {                     // only the rows of a net that can be the nearest ones
+        if (s.shape == WEB && use.to-use.from > 1 && !paired(s)) {                     // only the rows of a net that can be the nearest ones
             V q = {s.m[0]*p.x+s.m[1]*p.y+s.m[2]*p.z+s.m[3], s.m[4]*p.x+s.m[5]*p.y+s.m[6]*p.z+s.m[7], s.m[8]*p.x+s.m[9]*p.y+s.m[10]*p.z+s.m[11]}; const int w = int(s.a[1]); int lo = -1, hi = 0; float best = 1e9f, low[512]; const int n = std::min(512, use.to-use.from);
             for (int j = 0; j < n; ++j) { low[j] = 1e9f; for (int i = 0; i+1 < w; ++i) { const float *a = c.data+s.start+4*((use.from+j)*w+i); float e = simd_length(q-V{a[0], a[1], a[2]}); best = std::min(best, e); low[j] = std::min(low[j], e-a[3]); } }
             for (int j = 0; j < n; ++j) if (low[j] <= best+2*near) { if (lo < 0) lo = j; hi = j+1; }
@@ -278,10 +286,10 @@ void ashen_clay(const ClayStroke *strokes, int count, const float *data, int gro
         const float h = cells[0]/(1<<level), size = h*B;
         each(now.size(), [&](size_t i) {
             Leaf &b = now[i]; V p = lo+(V{float(b.x), float(b.y), float(b.z)}+.5f)*size; float r = size*.8661f, cell = cells[0];
-            own[i].of.resize(groups); prune(c, b.tape, own[i], group, p, r+h, 0, 0, cell, true);
+            own[i].of.resize(groups); own[i].sure = b.tape.sure = true; prune(c, b.tape, own[i], group, p, r+h, 0, 0, cell, true);
             float d = field(c, own[i], group, p, nullptr);
             if (fabsf(d) > (r+h*1.8f)*SLACK) return;
-            what[i] = std::max(cell, cells[1]) < h*.75f ? 2 : 1;
+            own[i].sure = false; what[i] = std::max(cell, cells[1]) < h*.75f ? 2 : 1;
             if (what[i] == 2) return;
             const int C = B+1, step[3] = {1, C, C*C}; V o = lo+V{float(b.x), float(b.y), float(b.z)}*size;
             auto at = [&](const Tape &t, float x, float y, float z) { return field(c, t, group, o+V{x, y, z}*h, nullptr); };
@@ -290,8 +298,8 @@ void ashen_clay(const ClayStroke *strokes, int count, const float *data, int gro
             // What a cut leaves can be thinner than any stroke, so the form without its texture must be simple in every cell:
             // nothing hidden between two corners that agree, and no more than one side of it passing through.
             if (h*.5f >= cells[1]*.75f) {
-                Tape form = own[i]; size_t left = 0, all = 0; for (auto &g : form.of) { all += g.size(); g.erase(std::remove_if(g.begin(), g.end(), [&](const Use &u) { return c.s[u.i].mode == ROUGH || c.s[u.i].mode == PAINT; }), g.end()); left += g.size(); }
-                const std::vector<float> d = left == all ? b.d : lattice(form);
+                Tape form = own[i]; bool rough = false; for (auto &g : form.of) g.erase(std::remove_if(g.begin(), g.end(), [&](const Use &u) { rough |= c.s[u.i].mode == ROUGH; return c.s[u.i].mode == ROUGH; }), g.end());
+                const std::vector<float> d = rough ? lattice(form) : b.d;      // paint does not move the surface
                 for (int z = 0, k = 0; z < C; ++z) for (int y = 0; y < C; ++y) for (int x = 0; x < C; ++x, ++k) {
                     if (x < B && y < B && z < B) { int sign = 0; for (int e = 0; e < 8; ++e) sign |= (d[k+(e&1)+C*(e>>1&1)+C*C*(e>>2)] < 0)<<e; if (!simple(sign)) { what[i] = 2; b.d.clear(); return; } }
                     for (int a = 0; a < 3; ++a) {
@@ -387,7 +395,7 @@ void ashen_clay_take(float *p, float *n, float *look, uint32_t *id) {
 // Distance from points to a group, less than nothing inside. With a reach, points that lie together share
 // the few strokes near them: right up to that far from the surface, and no less than that beyond it.
 void ashen_clay_field(const ClayStroke *strokes, int count, const float *data, int groups, int group, const float *p, int64_t n, float reach, float *d) {
-    Scene c = {strokes, count, data, groups}; const Tape all = whole(c); const int64_t K = 512;
+    Scene c = {strokes, count, data, groups}; const Tape all = whole(c); Tape sure = all; sure.sure = true; const int64_t K = 512;
     auto at = [&](int64_t i) { return V{p[3*i], p[3*i+1], p[3*i+2]}; };
     if (reach <= 0 || n < 64) { each((n+K-1)/K, [&](size_t j) { for (int64_t i = j*K; i < std::min(n, int64_t(j+1)*K); ++i) d[i] = field(c, all, group, at(i), nullptr); }); return; }
     std::vector<std::pair<uint64_t, uint32_t>> order(n); const float cell = std::max(reach, 1e-3f);
@@ -397,7 +405,7 @@ void ashen_clay_field(const ClayStroke *strokes, int count, const float *data, i
     each(start.size()-1, [&](size_t j) {
         V lo = at(order[start[j]].second), hi = lo; for (int64_t i = start[j]; i < start[j+1]; ++i) { V q = at(order[i].second); lo = simd_min(lo, q); hi = simd_max(hi, q); }
         Tape own; own.of.resize(groups); float none = 1; const bool few = start[j+1]-start[j] < 4;
-        if (!few) prune(c, all, own, group, (lo+hi)*.5f, simd_length(hi-lo)*.5f, reach, reach, none, false);
+        if (!few) prune(c, sure, own, group, (lo+hi)*.5f, simd_length(hi-lo)*.5f, reach, reach, none, false);
         for (int64_t i = start[j]; i < start[j+1]; ++i) d[order[i].second] = field(c, few ? all : own, group, at(order[i].second), nullptr); });
 }
 
