@@ -4,6 +4,8 @@ For an engine improvement pass, choose the first open item in scope or a documen
 
 ## Verified on Linux
 
+- [x] **Spoken dialogue.** On `59a58ac` `./run.sh agent render examples/dialogue.json --mix @examples/dialogue.mix.json` and `./run.sh agent call < examples/foley.request.json` stopped with "Use macOS with an installed speech voice". With eSpeak NG 1.51 installed they render. In the decoded dialogue take the RMS level was 0.005 before the first phrase and 0.21, 0.17 and 0.12 inside the three phrase windows. The foley request counted two stone and two carpet footfalls. Voices are eSpeak NG's languages and variants, not the Mac's, and nobody has listened to compare them.
+
 - [x] **Cloth recording boundaries.** On Linux with a GeForce MX330, a 10 ms pinned sheet at 10 Hz with no settling rendered at 5 ms in Film at 320 × 180. Tests check the first interpolated pose, exact endpoint, callback times, reused inputs and changing capsule counts. The [Standard](examples/standard.py) Film preview at 2.2 s matched `f2882ae` byte for byte. Collision capsules follow row order and cannot be tracked across arbitrary reordering.
 
 - [x] **Cloth and strands.** On a GeForce MX330, [Standard](examples/standard.py) stopped before its first frame on `f5a3634`. With the shared CPU solver it rendered at 320 × 180 in Film at 2.2 s and High at 0.4 s. Both previews kept the banner inside the frame. A separate pinned sheet test checks motion in wind, link lengths and visible fabric. A strand checks capsule and floor contact. The Standard-quality `start` control at 160 × 90 and 0.8 s was byte-identical to the baseline. Cross-platform simulation parity remains unverified.
