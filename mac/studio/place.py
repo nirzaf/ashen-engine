@@ -44,8 +44,10 @@ def native():
 
 def notice(rgb):
     """What this Mac sees by itself: a mask for each thing that stands out, and the joints and eyes of people."""
-    h, w = rgb.shape[:2]; a = np.dstack((np.round(rgb*255).astype("u1"), np.full((h, w), 255, "u1"))); masks = np.zeros((12, h, w), "f4"); words = ct.create_string_buffer(1 << 18)
-    n = native().ashen_picture_notice(a.ctypes.data_as(ct.c_void_p), w, h, masks.ctypes.data_as(ct.c_void_p), 12, words, ct.c_size_t(len(words)))
+    h, w = rgb.shape[:2]; lib = native()
+    if not hasattr(lib, "ashen_picture_notice"): return np.zeros((0, h, w), "f4"), {"people": [], "faces": []}      # Linux has no Vision: outline what stands in front yourself
+    a = np.dstack((np.round(rgb*255).astype("u1"), np.full((h, w), 255, "u1"))); masks = np.zeros((12, h, w), "f4"); words = ct.create_string_buffer(1 << 18)
+    n = lib.ashen_picture_notice(a.ctypes.data_as(ct.c_void_p), w, h, masks.ctypes.data_as(ct.c_void_p), 12, words, ct.c_size_t(len(words)))
     return masks[:max(0, n)], json.loads(words.value or b"{}")
 
 

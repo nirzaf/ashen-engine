@@ -1,0 +1,94 @@
+"""Places from pictures on Linux: the native painting of hidden parts, and a place built and drawn from its picture."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+from unittest.mock import patch
+
+import numpy as np
+from PIL import Image
+
+
+def stripes(h, w, seed=3):
+    """Vertical bands of three colours with a little grain, so that only a fill that copies patches continues them."""
+    x = np.arange(w)
+    band = np.array([[.8, .2, .1], [.1, .6, .2], [.15, .2, .7]])[(x//6) % 3]
+    rng = np.random.default_rng(seed)
+    return np.clip(np.broadcast_to(band, (h, w, 3))+rng.normal(0, .02, (h, w, 3)), 0, 1)
+
+
+class NativePictureHelpers(unittest.TestCase):
+    def test_fill_continues_what_surrounds_a_hole(self):
+        from studio.place import fill
+        rgb = stripes(96, 120)
+        hole = np.zeros((96, 120), bool); hole[36:60, 46:76] = True
+        painted = fill(rgb*~hole[..., None], hole, ~hole)
+        self.assertEqual(painted.shape, rgb.shape)
+        self.assertTrue(np.array_equal(painted[~hole], (rgb*~hole[..., None])[~hole]), "known pixels changed")
+        inside = painted[hole]
+        self.assertTrue(np.isfinite(inside).all())
+        # The bands run on through the hole. A flat or smeared guess sits near the mean colour everywhere.
+        err = np.abs(inside-rgb[hole]).mean()
+        flat = np.abs(rgb[~hole].mean(0)-rgb[hole]).mean()
+        self.assertLess(err, .35*flat, f"fill error {err:.3f} against {flat:.3f} for the mean colour")
+        again = fill(rgb*~hole[..., None], hole, ~hole)
+        self.assertTrue(np.array_equal(painted, again), "the same picture filled differently")
+
+    def test_sharpen_pulls_a_soft_edge_tight(self):
+        import ctypes as ct
+        from scipy.ndimage import gaussian_filter
+        from studio.place import native
+        light = np.zeros((64, 64), "f4"); light[:, 32:] = 1
+        light = np.ascontiguousarray(gaussian_filter(light, 3), "f4"); before = np.abs(np.diff(light[32])).max()
+        native().ashen_picture_sharpen(light.ctypes.data_as(ct.c_void_p), 64, 64, 6, ct.c_float(.4), ct.c_float(900.))
+        after = np.abs(np.diff(light[32])).max()
+        self.assertTrue(np.isfinite(light).all())
+        self.assertGreater(after, 1.2*before)
+        self.assertAlmostEqual(float(light[:, :8].mean()), 0, delta=.02)
+        self.assertAlmostEqual(float(light[:, -8:].mean()), 1, delta=.02)
+
+    def test_no_first_look_without_vision(self):
+        from studio.place import notice
+        masks, seen = notice(stripes(40, 50))
+        self.assertEqual(masks.shape, (0, 40, 50))
+        self.assertEqual(seen, {"people": [], "faces": []})
+
+    def test_several_pictures_say_they_need_a_mac(self):
+        from studio import sides
+        from studio.schema import Problem
+        with tempfile.TemporaryDirectory() as tmp:
+            here = Path(tmp); (here/"around").mkdir()
+            Image.fromarray(np.uint8(stripes(64, 48)*255)).save(here/"around"/"front-0.jpg")
+            with self.assertRaisesRegex(Problem, "several pictures needs a Mac"):
+                sides.load(here, {"around": {"front-0.jpg": 0}})
+
+
+class PlaceFromPicture(unittest.TestCase):
+    def test_a_place_builds_and_looks_like_its_picture(self):
+        from studio import places
+        from studio.render import glimpse
+        from studio.scene import Shot
+        h, w = 216, 384
+        y = np.arange(h)[:, None, None]/h
+        sky = np.array([.35, .55, .85])*(1-y)+np.array([.85, .8, .7])*y
+        floor = np.broadcast_to(np.array([.42, .35, .25]), (h, w, 3))*(1+.25*np.sin(np.arange(w)/5.)[None, :, None])
+        rgb = np.where(y < .5, sky, floor)
+        rgb[70:150, 150:230] = [.75, .12, .1]                       # a red block standing on the floor
+        picture = Image.fromarray(np.uint8(np.clip(rgb, 0, 1)*255+.5))
+        reading = {"horizon": 108, "fov": 40.0, "eye": 1.6, "floor": [[0, 110], [w, 110]], "far": 60,
+                   "camera": {"move": "push", "look": "block"},
+                   "things": {"block": {"outline": [[150, 70], [230, 70], [232, 110], [230, 150], [150, 150], [148, 110]]}}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(places, "HOME", Path(tmp)):
+            here = Path(tmp)/"stand"; here.mkdir()
+            picture.save(here/"picture.png"); (here/"reading.json").write_text(json.dumps(reading))
+            place = places.load("stand")
+            self.assertEqual(sorted(q["name"] for q in json.loads((here/"built.json").read_text())["layers"]), ["block", "room"])
+            q = places.film("stand", place, {"move": "still", "aspect": "wide"}, 2)
+            drawn = np.asarray(glimpse(Shot(q), at=0, size=f"{w}x{h}", quality="standard").convert("RGB"), float)
+        seen = np.asarray(picture, float)
+        self.assertLess(np.abs(drawn-seen).mean(), 10, "the place seen from where the picture was taken should be the picture")
+        red = drawn[85:135, 165:215].mean((0, 1)); self.assertGreater(red[0], 150); self.assertLess(red[1], 70)
+
+
+if __name__ == "__main__":
+    unittest.main()
