@@ -8,6 +8,7 @@ from .quality import CODECS, OPTIONS, feature_report, resolve
 class OpenGLStudio(HeadlessStudio):
     name = "ashen-opengl"
     models = Renderer.supports_models
+    places = Renderer.supports_models          # places from a picture; figures from pictures still need a Mac
     codecs, options, films = CODECS, OPTIONS, True
     custom = "Use ./run.sh shot FILE.py for trusted Python geometry and GLSL hooks. See LINUX.md."
     resolve = staticmethod(resolve)
@@ -16,7 +17,7 @@ class OpenGLStudio(HeadlessStudio):
         super().__init__(Renderer, stream)
 
     def capabilities(self):
-        return dict(feature_report(), models=self.models)
+        return dict(feature_report(), models=self.models, places=self.places)
 
     def guide(self, base):
         guide = super().guide(base)

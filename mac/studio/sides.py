@@ -116,6 +116,7 @@ def load(here, reading, tell=lambda *a: None):
     if file.is_file():
         with np.load(file) as z:
             if str(z["key"]) == code: return kept(here, z, reading)
+    if not hasattr(around.native(), "ashen_picture_notice"): raise Problem("picture", "A figure from several pictures needs a Mac, which finds the figure in each picture by itself. Here bring in one picture at a time")
     names = sorted(reading["around"]); some = dict(zip(names, POOL.map(lambda n: around.Picture(here/"around"/n, reading["around"][n]), names)))
     for n, q in some.items():
         if (c := touch.camera(here, n)): q.over, q.side, q.tip = c, float(c["side"]), float(c["tip"])

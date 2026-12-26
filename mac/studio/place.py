@@ -12,6 +12,7 @@ from functools import cached_property, lru_cache
 from hashlib import sha1
 import json
 from pathlib import Path
+import sys
 from zipfile import BadZipFile
 
 import numpy as np
@@ -36,16 +37,38 @@ smooth = lambda x, a, b: (lambda q: q*q*(3-2*q))(np.clip((x-a)/(b-a), 0, 1))
 AWAY = "Pictures become places on a Mac, and this computer cannot build one. Build it on a Mac with the same version of Ashen, then copy its folder from takes/places there to takes/places here"
 
 
+@lru_cache(None)
+def _linux_library():
+    """On Linux the painting of hidden parts is compiled on first use, as cloth is. Vision has no counterpart here."""
+    import hashlib, platform, shutil, subprocess, tempfile
+    from .cloth import LIBRARY
+    include = LIBRARY.parents[1]/"linux/native"; source = include/"picture.cpp"; header = include/"dispatch/dispatch.h"
+    key = hashlib.sha256(source.read_bytes()+header.read_bytes()).hexdigest()[:16]
+    target = LIBRARY.parent/f"picture-{platform.machine()}-{key}.so"
+    if target.is_file(): return target
+    compiler = shutil.which("g++") or shutil.which("clang++")
+    if not compiler: raise Problem("place", "A place from a picture on Linux needs a C++17 compiler. Install g++ or clang++ and retry")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as work:          # concurrent builds never open a half-linked library
+        output = Path(work)/"picture.so"
+        build = subprocess.run([compiler, "-std=c++17", "-O3", "-fPIC", "-shared", "-pthread", "-I", include, source, "-o", output], capture_output=True, text=True)
+        if build.returncode: raise Problem("place", f"Could not build the picture helpers with {compiler}. {build.stderr.strip()[-400:]}")
+        output.replace(target)
+    return target
+
+
 def native():
     from .cloth import LIBRARY
-    try: lib = ct.CDLL(str(LIBRARY)); lib.ashen_picture_fill; return lib
+    try: lib = ct.CDLL(str(_linux_library() if sys.platform == "linux" else LIBRARY)); lib.ashen_picture_fill; return lib
     except (OSError, AttributeError): raise Problem("place", AWAY) from None
 
 
 def notice(rgb):
     """What this Mac sees by itself: a mask for each thing that stands out, and the joints and eyes of people."""
-    h, w = rgb.shape[:2]; a = np.dstack((np.round(rgb*255).astype("u1"), np.full((h, w), 255, "u1"))); masks = np.zeros((12, h, w), "f4"); words = ct.create_string_buffer(1 << 18)
-    n = native().ashen_picture_notice(a.ctypes.data_as(ct.c_void_p), w, h, masks.ctypes.data_as(ct.c_void_p), 12, words, ct.c_size_t(len(words)))
+    h, w = rgb.shape[:2]; lib = native()
+    if not hasattr(lib, "ashen_picture_notice"): return np.zeros((0, h, w), "f4"), {"people": [], "faces": []}      # Linux has no Vision: outline what stands in front yourself
+    a = np.dstack((np.round(rgb*255).astype("u1"), np.full((h, w), 255, "u1"))); masks = np.zeros((12, h, w), "f4"); words = ct.create_string_buffer(1 << 18)
+    n = lib.ashen_picture_notice(a.ctypes.data_as(ct.c_void_p), w, h, masks.ctypes.data_as(ct.c_void_p), 12, words, ct.c_size_t(len(words)))
     return masks[:max(0, n)], json.loads(words.value or b"{}")
 
 

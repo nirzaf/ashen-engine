@@ -334,9 +334,10 @@ def act(action, params, script=None, *, local=False, film=None, backend=None, wa
             if not getattr(backend, "models", False):
                 raise Problem("action", "This backend does not draw imported models or pictures")
             from . import models
-            if not what or not (what.lower().endswith(models.KINDS) or what in models.names()):
+            model = what and (what.lower().endswith(models.KINDS) or what in models.names())
+            if not model and not (what and getattr(backend, "places", False) and "model" not in params):
                 raise Problem("model", "Give a supported 3D model file or a saved model name. Picture reconstruction needs a Mac")
-            if not local and (not re.fullmatch(models.NAME, what) or params.get("set") or params.get("height")):
+            if model and not local and (not re.fullmatch(models.NAME, what) or params.get("set") or params.get("height")):
                 raise Problem("model", "Import or change files with ./run.sh agent bring, then use the saved model name")
         elif what and Path(what).expanduser().is_dir():
             from . import sides
