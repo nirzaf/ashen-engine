@@ -6,6 +6,16 @@ costs one jump in GLSL, with no per-fragment stack or recursion.
 """
 import numpy as np
 
+# A missing base map contributes alpha one, just like the raster pass.
+_WHITE = np.full((1, 1, 4), 255, 'u1')
+
+
+def mask_cutoff(cutoff):
+    """Keep equality opaque after interpolation in both raster and ray passes."""
+    if cutoff < 0:
+        return cutoff  # Legacy coverage, not a glTF mask.
+    return cutoff * (1. - 4 * 2**-23) if cutoff <= 1. else 2.
+
 
 def _spread(x):
     x = (x | x << 16) & 0x030000ff
@@ -18,17 +28,21 @@ def _cutouts(geometry, mask, start):
     """Plan the optional tail before checking the texture and memory limits."""
     if geometry.extra is None:
         return None, {}, start
+    from studio.paint import IDENTITY_UV
     # A final empty entry handles the -1 index of unpainted parts.
-    materials = np.zeros((len(geometry.paints) + 1, 5), 'f4')
+    materials = np.zeros((len(geometry.paints) + 1, 8), 'f4')
+    transforms = None
     images = {}
     for k in np.unique(geometry.paint):
         if k < 0 or geometry.paints[k].veil != 1:
             continue
         paint = geometry.paints[k]
         image = paint.pictures[0]
-        cutoff = getattr(paint, "cutoff", -1)
-        if image is None or cutoff == 0:
+        cutoff = mask_cutoff(paint.cutoff)
+        if cutoff == 0:
             continue
+        if image is None:
+            image = _WHITE
         # The shader compares with one half. A model's own cutoff scales alpha.
         scale = .5 / cutoff if cutoff > 0 else 1
         h, w = image.shape[:2]
@@ -36,12 +50,17 @@ def _cutouts(geometry, mask, start):
             images[id(image)] = (start, image)
             start += (w*h + 3) // 4
         address = images[id(image)][0]
-        materials[k] = (w, h, address % 65536, address // 65536, paint.numbers[3] * scale)
+        s, t, _, mag = paint.samplers[0]
+        materials[k] = (w, h, address % 65536, address // 65536, paint.numbers[3] * scale, s, t, mag)
+        if paint.uv_rows[:2] != IDENTITY_UV:
+            if transforms is None:
+                transforms = np.tile(np.asarray(IDENTITY_UV, 'f4'), (len(materials), 1, 1))
+            transforms[k] = paint.uv_rows[:2]
     if not images:
         return None, {}, start
     owners = np.repeat(geometry.paint, geometry.sizes // 3)
     selected = np.where(mask & (materials[owners, 0] > 0), owners, -1)
-    return (selected, materials, start), images, start + 3 * int(np.count_nonzero(selected >= 0))
+    return (selected, materials, transforms, start), images, start + 3 * int(np.count_nonzero(selected >= 0))
 
 
 def _write_cutouts(data, tri, order, extra, plan, images):
@@ -50,7 +69,7 @@ def _write_cutouts(data, tri, order, extra, plan, images):
         alpha = image[:, :, 3]
         dest = data[start:].reshape(-1)[:alpha.size].reshape(alpha.shape)
         np.multiply(alpha, 1/255, out=dest)
-    selected, materials, first = plan
+    selected, materials, transforms, first = plan
     owners = selected[order]
     slots = np.flatnonzero(owners >= 0)
     info = materials[owners[slots]]
@@ -63,9 +82,17 @@ def _write_cutouts(data, tri, order, extra, plan, images):
     corners = data[first:first+3*len(slots)].reshape(-1, 3, 4)
     # Models with several UV sets carry them after these three columns.
     wrap = np.ascontiguousarray(extra.reshape(-1, 3, extra.shape[-1])[order[slots], :, :3])
-    corners[:, :, :2] = wrap[:, :, :2]
+    if transforms is None:
+        corners[:, :, :2] = wrap[:, :, :2]
+    else:
+        # Match surface.vert when the model uses separate map transforms.
+        rows = transforms[owners[slots]]
+        np.matmul(wrap[:, :, :2], rows[:, :, :2].transpose(0, 2, 1), out=corners[:, :, :2])
+        corners[:, :, :2] += rows[:, None, :, 2]
     # The third float is actually four normalized ink bytes in the raster VAO.
     corners[:, :, 2] = wrap.view('u1')[:, :, 11] * (info[:, 4:5] / 255)
+    # The three spare components carry wrap S, wrap T and the level-zero filter.
+    corners[:, :, 3] = info[:, 5:8]
 
 
 def pack(geometry, max_side, budget=None):

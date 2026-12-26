@@ -2699,8 +2699,7 @@ class Cinematic(unittest.TestCase):
         mesh.paint = Paint([image, None, None, None],
                            [1,1,1,1, .5,0,0,1, 0,0,0,1, 0,0,0,0])
 
-    def test_ray_cutout_shadow(self):
-        from ashen_core import Renderer
+    def _cutout_panel(self):
         from studio.direct import Stage
         s = Stage(0, 1)
         s.light(direction=(0,1.5,1), power=4, ambient=.04, fog=0)
@@ -2709,6 +2708,11 @@ class Cinematic(unittest.TestCase):
         mesh = s.mesh([(-1,0,1),(1,0,1),(1,2,1),(-1,2,1)], [(0,1,2),(0,2,3)]).mesh
         # Negative U must repeat, even across the BVH's Morton sort.
         self._mask(mesh, mesh.positions[:, :2]/2 + (-.5, 0))
+        return s, mesh
+
+    def test_ray_cutout_shadow(self):
+        from ashen_core import Renderer
+        s, mesh = self._cutout_panel()
         with Renderer(160,90,256,1,lighting="ray",subframes=2,gi_samples=1) as r:
             frame = r.render(s.scene, s.view)
             self.assertGreater(frame[48:56,68:74].mean(), 190)
@@ -2725,6 +2729,54 @@ class Cinematic(unittest.TestCase):
             mesh.paint.pictures[0][:, 8:, 3] = 255
             mesh.wrap.view('u1')[:, 11] = 0
             self.assertGreater(r.render(s.scene, s.view)[48:56,86:92].mean(), 190)
+
+    def test_ray_cutout_sampling(self):
+        from ashen_core import Renderer
+        from studio.paint import IDENTITY_UV
+        s, mesh = self._cutout_panel()
+        paint = mesh.paint
+        paint.cutoff = .5
+        with Renderer(160,90,256,1,lighting="ray",subframes=2,gi_samples=1) as r:
+            def check(left, right):
+                frame = r.render(s.scene, s.view)
+                for x, blocked in ((68, left), (86, right)):
+                    level = frame[48:56, x:x+6].mean()
+                    (self.assertLess if blocked else self.assertGreater)(level, 90 if blocked else 190)
+
+            # U runs from -1 to 0. Reflecting it should swap the lit half.
+            with self.subTest("base map transform"):
+                paint.uv_rows = ((-1,0,0), (0,1,0)) + paint.uv_rows[2:]
+                check(True, False)
+            paint.uv_rows = IDENTITY_UV * 4
+            for mode, left in ((33648, True), (33071, False)):
+                with self.subTest(wrap=mode):
+                    paint.samplers = ((mode,10497,0,0),) + paint.samplers[1:]
+                    check(left, False)
+            with self.subTest("nearest"):
+                # Just inside texel 8, linear filtering would mix in transparent texel 7.
+                paint.samplers = ((10497,10497,9728,9728),) + paint.samplers[1:]
+                paint.cutoff = .8
+                mesh.wrap[:, 0] = 8.05/17
+                check(True, True)
+            with self.subTest("material alpha only"):
+                paint.pictures[0] = None
+                paint.numbers[3] = .25
+                check(False, False)
+
+    def test_ray_cutout_at_threshold(self):
+        from ashen_core import Renderer
+        s, mesh = self._cutout_panel()
+        paint = mesh.paint
+        paint.pictures[0][:, :, 3] = 255
+        paint.cutoff = .5
+        with Renderer(160,90,256,1,lighting="ray",subframes=2,gi_samples=1) as r:
+            solid = r.render(s.scene, s.view)
+            for opacity, alpha, cutoff in ((.5,255,.5), (1,102,.4)):
+                with self.subTest(opacity=opacity, alpha=alpha):
+                    paint.numbers[3] = opacity
+                    paint.pictures[0][:, :, 3] = alpha
+                    paint.cutoff = cutoff
+                    np.testing.assert_array_equal(r.render(s.scene, s.view), solid)
 
     def test_ray_cutout_storage(self):
         from types import SimpleNamespace
@@ -2762,6 +2814,13 @@ class Cinematic(unittest.TestCase):
             frame = r.render(s.scene, s.view).astype(int)
             self.assertGreater(frame[32,30,2] - frame[32,30,0], 100)
             self.assertGreater(frame[32,66,0] - frame[32,66,2], 100)
+            # Vertex alpha alone can cut a hole, without a base texture.
+            mesh.paint.pictures[0] = None
+            mesh.paint.cutoff = .5
+            mesh.wrap.view("u1")[:, 11] = (mesh.positions[:, 0] < 0) * 255
+            frame = r.render(s.scene, s.view).astype(int)
+            self.assertGreater(frame[32,30,0] - frame[32,30,2], 100)
+            self.assertGreater(frame[32,66,2] - frame[32,66,0], 100)
 
     def test_offscreen_emission_and_static_bvh(self):
         from ashen_core import Renderer
