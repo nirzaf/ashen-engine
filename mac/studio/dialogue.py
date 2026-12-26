@@ -15,6 +15,8 @@ from .schema import Problem
 
 SAY = "/usr/bin/say"
 ROOMS = ("dry","studio","hall")
+CHECK = "Check the installed macOS speech voice"     # Linux reads lines with espeak-ng and says so in its own words
+MISSING = "Use macOS with an installed speech voice"
 
 
 @cache
@@ -56,21 +58,26 @@ def stretch(speech, n):
     return out[hop:hop+n]
 
 
+def synthesized(text, voice, folder):
+    """The file the system voice reads the text into."""
+    path = Path(folder)/"line.aiff"
+    subprocess.run([SAY,*(["-v",voice] if voice else []),"-o",path,"-f","-"],input=text.encode("utf-8"),
+                   capture_output=True,timeout=35,check=True)
+    return path
+
+
 def spoken(line, field):
     """Feed plain text to the installed system voice, never shell syntax or paths."""
     voice = voiced(line.get("voice"),field)
     # Trim the synthesizer's preroll and trailing pause before matching phrase duration.
     with tempfile.TemporaryDirectory() as tmp:
-        path = Path(tmp)/"line.aiff"
         try:
-            subprocess.run([SAY,*(["-v",voice] if voice else []),"-o",path,"-f","-"],input=line["text"].encode("utf-8"),
-                           capture_output=True,timeout=35,check=True)
-            samples = media.sound(path,RATE,seconds=60).sum(axis=1)*np.sqrt(.5)
+            samples = media.sound(synthesized(line["text"],voice,tmp),RATE,seconds=60).sum(axis=1)*np.sqrt(.5)
         except (OSError,subprocess.SubprocessError,RuntimeError,Problem) as exc:
-            raise Problem(field,"Check the installed macOS speech voice") from exc
+            raise Problem(field,CHECK) from exc
     active = np.flatnonzero(np.abs(samples)>.001)
     if not len(active):
-        raise Problem(field,"The installed system voice returned silence. Check the text and macOS voice.")
+        raise Problem(field,f"The installed system voice returned silence. {CHECK} and the text.")
     samples = samples[max(0,active[0]-480):active[-1]+721]
     n = round(line["duration"]*RATE)
     ratio = len(samples)/n
