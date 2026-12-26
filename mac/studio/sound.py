@@ -12,7 +12,7 @@ import media
 from publish import publish
 from . import ways
 from .effects import LENGTHS, SURFACES, layer
-from .dialogue import SAY, ROOMS, duck, finish, voiced
+from .dialogue import MISSING, SAY, ROOMS, duck, finish, voiced
 from .orchestra import RATE, movements, notes
 from .schema import Problem, SEED, array, choice, number, record, validate
 from .sculpt import rotate
@@ -41,7 +41,7 @@ OPTIONS = {
     "parts": array(PART,1,16),
     "surfaces": {**array(SURFACE,1,64),"description":"Timed changes of floor material for footstep cues, including repeats. Start with at=0."},
     "room": {**choice(*ROOMS),"description":"Reflections on generated music, speech and effects. Default dry."},
-    "dialogue": {**array(LINE,1,32),"description":"Plain text phrases. Each needs at, duration and text. Uses the installed macOS voice."},
+    "dialogue": {**array(LINE,1,32),"description":"Plain text phrases. Each needs at, duration and text. Uses the installed macOS voice, or eSpeak NG on Linux."},
     "duck": {**number(0,1),"description":"How much to lower generated music during dialogue. Default 0.72."},
     "music": {**number(0,2),"description":"Level of the generated music. Default 1."},
     "effects": {**number(0,2),"description":"Level of the generated effects. Default 1."}, "sound_seed": SEED,
@@ -147,7 +147,7 @@ def plan(args, seconds, default="auto", original=False):
             data["dialogue"] = [dict(line,duration=line["duration"]-over) if k==i else other for k,other in enumerate(data["dialogue"])]
     if data.get("dialogue"):
         if not os.access(SAY,os.X_OK):
-            raise Problem("dialogue","Use macOS with an installed speech voice")
+            raise Problem("dialogue",MISSING)
         for i,line in enumerate(data["dialogue"]):
             voiced(line.get("voice"),f"dialogue.{i}.voice")
     previous = -1

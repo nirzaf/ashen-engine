@@ -20,8 +20,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
-      - name: Install Mesa EGL (software OpenGL, no GPU or display)
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1-mesa-dri
+      - name: Install Mesa EGL (software OpenGL, no GPU or display) and eSpeak NG for spoken lines
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libegl1 libgl1-mesa-dri espeak-ng
       - name: Install headers for the two packages built from source on ARM
         if: runner.arch == 'ARM64'
         run: sudo apt-get install -y --no-install-recommends build-essential libgl-dev libx11-dev
