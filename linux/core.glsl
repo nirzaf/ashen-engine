@@ -1000,6 +1000,7 @@ in vec2 finishUV, normalUV;
 in vec4 glowAndAO;
 out vec2 vWrap, vFinishUV, vNormalUV, vGlowUV, vAO;
 out vec4 vInk;
+out float vClearInk;
 #endif
 out vec3 vCameraPoint;
 out vec3 vNormal;
@@ -1066,6 +1067,7 @@ void main() {
     if (separateUV) uv.xy = glowAndAO.zw;
     vAO = vec2(dot(paintUV[8], uv), dot(paintUV[9], uv));
     vInk = vec4(pow(ink.rgb, vec3(2.2)), ink.a);
+    vClearInk = 1.0 - ink.a;
 #endif
     vLightClip = view.sunMatrix * vec4(vCameraPoint, 0.0) + view.localSunOffset;
     gl_Position = view.localCamera * vec4(vCameraPoint, 1.0);
@@ -1099,6 +1101,7 @@ uniform vec2 targetSize;
 #if ASHEN_PAINT
 in vec2 vWrap, vFinishUV, vNormalUV, vGlowUV, vAO;
 in vec4 vInk;
+in float vClearInk;
 uniform sampler2D paletteMap;
 uniform bool usePalette;
 uniform sampler2D paintMap, finishMap, normalMap, glowMap, paintAO;
@@ -1221,8 +1224,14 @@ void main() {
     vec4 look;
     if (paintCutoff >= 0.0 && coverage_ > 1) {
         float scale = exp2(bias);
-        look = textureGrad(paintMap, interpolateAtCentroid(vWrap), dFdx(vWrap)*scale, dFdy(vWrap)*scale)
-               * pigment * interpolateAtCentroid(vInk);
+        // On llvmpipe the perspective weights at a covered sample can sum
+        // to slightly more or less than one. Interpolate alpha and its
+        // complement to recover that sum without biasing the cutoff.
+        vec4 ink = interpolateAtCentroid(vInk);
+        float weight = ink.a + interpolateAtCentroid(vClearInk);
+        vec2 uv = interpolateAtCentroid(vWrap) / weight;
+        look = textureGrad(paintMap, uv, dFdx(vWrap)*scale, dFdy(vWrap)*scale)
+               * pigment * (ink / weight);
     } else look = texture(paintMap, vWrap, bias) * pigment * vInk;
     vec3 finish = texture(finishMap, vFinishUV, bias).rgb;
     roughness = clamp(finish.r * matter.x, .03, 1.0);
@@ -2718,18 +2727,30 @@ vec4 tree(int i) {
     return texelFetch(treeMap, ivec2(i % width, i / width), 0);
 }
 
-// Binary paint masks share the BVH texture. Match the primary repeat sampler
-// with bilinear filtering at level zero (secondary rays have no UV derivatives).
+// Binary paint masks share the BVH texture. Secondary rays have no UV
+// derivatives, so sample level zero with the base map's magnification filter.
 float maskAlpha(int base, int pixel) {
     return tree(base + pixel / 4)[pixel % 4];
 }
 
 bool cutoutHole(int id, int corners, vec2 bary) {
-    vec3 wrap = tree(corners).xyz * (1.0-bary.x-bary.y)
-              + tree(corners+1).xyz * bary.x + tree(corners+2).xyz * bary.y;
+    vec4 p = tree(corners), q = tree(corners+1), r = tree(corners+2);
+    vec3 wrap = p.xyz * (1.0-bary.x-bary.y) + q.xyz * bary.x + r.xyz * bary.y;
     ivec2 size = ivec2(tree(id+2).w, tree(id+3).w);
     int base = int(tree(id+4).w) + 65536 * int(tree(id+5).w);
-    vec2 xy = fract(wrap.xy) * vec2(size) - .5;
+    vec2 mode = vec2(p.w, q.w);
+    bvec2 mirror = equal(mode, vec2(33648.0)); // GL_MIRRORED_REPEAT
+    bvec2 edge = equal(mode, vec2(33071.0));   // GL_CLAMP_TO_EDGE
+    vec2 uv = mix(fract(wrap.xy), clamp(wrap.xy, 0.0, 1.0), edge);
+    uv = mix(uv, 1.0 - abs(mod(wrap.xy, 2.0) - 1.0), mirror);
+    vec2 xy = uv * vec2(size);
+    if (r.w == 9728.0) { // GL_NEAREST
+        ivec2 at = min(ivec2(xy), size-1);
+        return maskAlpha(base, at.y*size.x+at.x) * wrap.z < .5;
+    }
+    // Only repeating axes blend opposite edges at a half-texel boundary.
+    xy -= .5;
+    xy = mix(xy, clamp(xy, vec2(0.0), vec2(size-1)), bvec2(edge.x || mirror.x, edge.y || mirror.y));
     ivec2 a = (ivec2(floor(xy)) + size) % size;
     ivec2 b = (a + 1) % size;
     vec2 f = fract(xy);

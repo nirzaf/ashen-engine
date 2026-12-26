@@ -381,16 +381,18 @@ class ImportedModels(unittest.TestCase):
 
         # A hard right half, a full panel and an empty one. Compare the
         # floor shadow as well as the surface against binary reference masks.
+        # A shared diagonal must neither open at equality nor leave a line
+        # just below the cutoff, even at partially covered MSAA pixels.
         cases = [(.3,1,102,(128,255)), (.5,.5,255,(254,255)), (.999,1,255,(253,255)),
                  (0,0,0,(0,0)), (1.01,1,255,(255,255)), (.999,1,254,(255,255)),
-                 (.3,.6,None,(255,255))]
+                 (.3,.6,None,(255,255)), (.4,1,102,(0,255)), (.5,.49999,255,(254,255))]
         references = [shot(i,.5,1,255,alpha) for i,alpha in enumerate(((0,255),(255,255),(0,0)))]
         trials = [shot(i+3,*params) for i,params in enumerate(cases)]
         with Renderer(192,108,256,4,subframes=2) as r:
             expected = [r.render(*s.frame(.35)) for s in references]
             self.assertGreater(np.count_nonzero(expected[0] != expected[1]), 1000)
             self.assertGreater(np.count_nonzero(expected[0] != expected[2]), 1000)
-            for i, (s, k) in enumerate(zip(trials, (0,0,0,1,2,2,0))):
+            for i, (s, k) in enumerate(zip(trials, (0,0,0,1,2,2,0,0,2), strict=True)):
                 with self.subTest(case=cases[i]):
                     actual = r.render(*s.frame(.35))
                     if cases[i][2] is None:

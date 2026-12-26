@@ -32,6 +32,7 @@ import numpy as np
 
 from gl import create_standalone_context, describe
 from studio.flatten import BATCH, flatten, posed
+from . import bvh
 from .scene import Camera, Material, Scene, unit, vector, view_matrix
 
 # How the sun's maps follow the camera is worked out in one place, for the Mac and here.
@@ -1377,8 +1378,7 @@ class Renderer:
             if remaining < 0:
                 raise ValueError("Geometry exceeds memory_mb")
         if self._ray:
-            from .bvh import pack
-            tree, self._nodes = pack(geometry, ctx.info["GL_MAX_TEXTURE_SIZE"], remaining)
+            tree, self._nodes = bvh.pack(geometry, ctx.info["GL_MAX_TEXTURE_SIZE"], remaining)
             self._tree = own(ctx.texture(tree.shape[1::-1], 4, tree, dtype="f4"))
             self._tree.filter = gl.NEAREST, gl.NEAREST
             self._device["bvh_builds"] += 1
@@ -1445,12 +1445,7 @@ class Renderer:
         _set(program, "hasNormalMap", maps[2] is not None)
         _set(program, "hasAOMap", len(maps) == 5)
         _set(program, "paintUnlit", paint.unlit)
-        # Perspective interpolation can round even constant vertex alpha
-        # slightly down. Keep equal values on the opaque side in both passes.
-        cutoff = paint.cutoff
-        if cutoff >= 0.:
-            cutoff = cutoff * (1. - 4 * 2**-23) if cutoff <= 1. else 2.
-        _set(program, "paintCutoff", cutoff)
+        _set(program, "paintCutoff", bvh.mask_cutoff(paint.cutoff))
         if self._bound_samplers:
             self._clear_samplers()
         for uniform, texture in zip(PAINT_MAPS, maps):
