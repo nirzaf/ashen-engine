@@ -9,6 +9,7 @@ The original [Windows rc6 kits](../WINDOWS.md) define the Core and Bridge refere
 | Original Core scenes | I, reference | I, port | I, rc6 compatibility for plain Core | P, translated materials |
 | Figures textured from several photographs | — | I, Metal texture projection | —, rejected | —, rejected |
 | Single-picture figures and sculpting | — | I | P, native Linux deformation and shading | — |
+| Places from one picture | — | I, Vision finds the outlines | I, outlines drawn by hand | not checked |
 | Original Bridge flight | I, reference | I, port | I, unchanged original GL route | — |
 | Studio JSON, Python, MCP | — | I | I | P, single shots |
 | Metal and GLSL shot hooks | P, original GLSL | I, Metal | P, native GLSL and a Metal subset | —, rejected |

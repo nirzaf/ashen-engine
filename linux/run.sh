@@ -62,7 +62,7 @@ esac
 
 env_dir=.venv-linux
 library=.build/libashen_linux.so
-sources=(mac/metal/Cloth.cpp mac/metal/Clay.cpp linux/native/bend.cpp)
+sources=(mac/metal/Cloth.cpp mac/metal/Clay.cpp linux/native/bend.cpp linux/native/picture.cpp)
 headers=(linux/native/simd/simd.h linux/native/dispatch/dispatch.h)
 flags=(-std=c++17 -O3 -shared -fPIC -pthread -Wno-unknown-pragmas -Ilinux/native)
 native_key() { printf '%s\n' "${flags[@]}" "$(sha256sum "${sources[@]}" "${headers[@]}")" | sha256sum; }
