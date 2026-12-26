@@ -120,6 +120,26 @@ sys.exit(1)
 
 
 class FilmFades(unittest.TestCase):
+    def test_film_shots_draw_at_any_speed(self):
+        """A film samples each shot at its own rate over the shot's speed, a float. Every shot stopped on that before."""
+        import json
+        from studio.film import _Drawn
+        scene = json.loads((ROOT/"examples"/"start.json").read_text())
+        for speed in (1, .5, .7):
+            with self.subTest(speed=speed):
+                open_ = []
+                try:
+                    shot = _Drawn({"kind": "scene", "data": scene, "from": 0, "speed": speed, "look": {"quality": "standard"}},
+                                  {"size": (64, 36), "fps": 24, "codec": "h264", "name": "draft"}, open_)
+                    self.assertEqual(shot.fps, 24/speed)
+                    self.assertEqual(shot.draw.plan["sampling_fps"], 24/speed)
+                    image = np.asarray(shot(3)())
+                    self.assertEqual(image.shape[:2], (36, 64))
+                    self.assertGreater(float(image.std()), 1)
+                finally:
+                    for one in reversed(open_):
+                        one.__exit__(None, None, None)
+
     def test_fades_keep_rounding_and_title_order(self):
         from studio import film
         # A partial last strip, a non-contiguous input and every RGB8 code.
