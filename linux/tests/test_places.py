@@ -89,6 +89,32 @@ class PlaceFromPicture(unittest.TestCase):
         self.assertLess(np.abs(drawn-seen).mean(), 10, "the place seen from where the picture was taken should be the picture")
         red = drawn[85:135, 165:215].mean((0, 1)); self.assertGreater(red[0], 150); self.assertLess(red[1], 70)
 
+    def test_dark_and_light_tones_come_out_as_in_the_picture(self):
+        """A picture keeps its own light. Its sRGB colours went through a 2.2 power at the end, which lifted 20 to 27."""
+        from studio import places
+        from studio.render import glimpse
+        from studio.scene import Shot
+        h, w = 216, 384
+        levels = np.array([8, 20, 45, 90, 160, 230])
+        rgb = np.repeat(np.repeat(levels, w//6)[None, :], h, 0)
+        rgb = np.dstack((rgb, rgb*.9, rgb*.8)).round().astype("u1")
+        rgb[:h//2] = np.clip(rgb[:h//2].astype(int)+np.arange(h//2)[:, None, None]//18, 0, 255)      # enough change to read as a picture
+        picture = Image.fromarray(rgb)
+        reading = {"horizon": 108, "fov": 40.0, "eye": 1.6, "floor": [[0, 110], [w, 110]], "far": 60, "camera": {"move": "push"}, "things": {}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(places, "HOME", Path(tmp)):
+            here = Path(tmp)/"tones"; here.mkdir()
+            picture.save(here/"picture.png"); (here/"reading.json").write_text(json.dumps(reading))
+            place = places.load("tones")
+            q = places.film("tones", place, {"move": "still", "aspect": "wide"}, 2)
+            for quality in ("standard", "film"):
+                drawn = np.asarray(glimpse(Shot(q), at=0, size=f"{w}x{h}", quality=quality).convert("RGB"), float)
+                for i, level in enumerate(levels):
+                    x0 = i*(w//6)+16; patch_ = drawn[150:200, x0:x0+(w//6)-32].mean((0, 1)); want = rgb[150:200, x0:x0+(w//6)-32].mean((0, 1))
+                    if quality == "film" and level > 200:
+                        continue                                  # bloom adds a little light round the brightest band
+                    with self.subTest(quality=quality, level=int(level)):
+                        np.testing.assert_allclose(patch_, want, atol=1 if quality == "standard" else 1.5)
+
 
 class BringOnLinux(unittest.TestCase):
     def test_a_picture_reaches_places_and_a_figure_says_it_needs_a_mac(self):
