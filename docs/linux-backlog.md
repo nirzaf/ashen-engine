@@ -4,7 +4,7 @@ What has been checked on the Linux OpenGL renderer, what changed and what is sti
 
 ## Baseline
 
-Measured on `df31054`, the merge of the upstream and fork main branches.
+Measured on `df31054`, the merge of the upstream and fork main branches. Main has since moved to `f878f31`, which adds checkpoint checksums for resumed exports and changes no render.
 
 - Ubuntu 24.04 cloud VM, Intel Xeon at 2.10 GHz with 4 cores, 15 GiB, no GPU.
 - Mesa 25.2.8 llvmpipe (LLVM 20.1.2, 256 bits), OpenGL 4.5 core, 4× MSAA.
@@ -18,18 +18,20 @@ No test failed before any change.
 
 | Item | Status | Evidence |
 | --- | --- | --- |
-| Places from a picture | Fixed, pull request `linux/picture-places` | `./run.sh agent bring citadel` failed on `df31054` with "Pictures become places on a Mac" and now builds, sheets and renders. `linux/tests/test_places.py` has five tests that fail on `df31054` and pass with the change. Eleven unrelated previews at 480 × 270 matched byte for byte. |
+| Places from a picture | Fixed, pull request 9 (`linux/picture-places`) | `./run.sh agent bring citadel` failed on `df31054` with "Pictures become places on a Mac" and now builds, sheets and renders. `linux/tests/test_places.py` has five tests that fail on `df31054` and pass with the change. Eleven unrelated previews at 480 × 270 matched byte for byte. |
+| Films with `agent film` | Fixed, pull request `linux/film-frame-rate`, stacked on 9 | `./run.sh agent film lightkeeper` stopped on `f878f31` at its first shot with "Expected a positive integer frame rate". A film samples each shot at its rate over the shot's speed, a float such as 30.0, and the Linux preset check sent that float to the encoder's whole-number check. The film now draws. The first four of its 13 pieces decode with their full frame counts and show the lighthouse and the keeper. `test_film_shots_draw_at_any_speed` fails on `f878f31` for speeds 1, 0.5 and 0.7 and passes with the change. |
 
 ## Rejected or out of reach here
 
 | Candidate | Why |
 | --- | --- |
 | Figures textured from several photographs | Needs Apple's Vision for the figure masks and optical flow (`ashen_picture_notice`, `ashen_picture_moved`) and Metal texture projection. There is no portable replacement in the repository and none could be verified here. The Linux build now says it needs a Mac instead of failing with a message about places. |
+| Halo grain at four subframes | Measured Halo in High at 1.5 s, 320 × 180, against a 96-subframe frame: RMS error 8.9, 6.7, 4.5 and 3.3 levels at 4, 8, 16 and 32 subframes, which is the expected fall with the square root of the samples. Lens, shutter and GI samples already use an interleaved gradient with an R2 sequence. Nothing pointed to a sampling defect. The older build in the benchmark was not compared here. |
+| Quality and denoise defaults | On `df31054` the wavelet pass is built only when `denoise > 0`, and a preset leaves `aperture` as `None` so the scene opens its own lens. Both fine. |
 | Additional hardware in `QUALITY.md` | Needs Metal and Windows machines, NVENC, an HDR display and AMD or Intel EGL. None was available. |
 
 ## Open leads
 
 - **Unlit pictures lift dark tones.** A place, and any surface that keeps its picture's own light, is read from an sRGB texture and written out with a 2.2 power curve. Dark pixels come out about 7 of 255 levels lighter, for example 20 becomes 27, while mid-tones match. Measured on Linux only. The Metal source has the same two steps, so the Mac probably shows it too. Unverified there, and a fix would change shared output.
-- **Halo grain at four subframes.** `docs/render-benchmarks.md` reports Halo farther from its 32-subframe reference than an older build. Not yet reproduced here.
-- **Film subframes on a CPU.** A finished film draws 24 subframes a frame. Not yet profiled here.
-- **Quality and denoise defaults.** An earlier merge attempt saw the wavelet denoise pass run with `denoise=0` at one size and a preset aperture override a scene's aperture. Not yet checked on `df31054`.
+- **Film speed on a CPU.** A draft of the Lightkeeper keeper shot took 16 s a frame at 1280 × 720 with four subframes, while other work shared the CPU. A profile of one such frame put 45 of 47 s in drawing, flushed at the framebuffer copies. A 1280 × 720 4× MSAA copy alone takes 20 ms, so llvmpipe shading is the cost, not posing, flattening or the copies. The Mac's swept exposure, which poses only the two ends of a shutter, would not help this case.
+

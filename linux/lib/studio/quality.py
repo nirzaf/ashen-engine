@@ -1,5 +1,6 @@
 """Settings shared by Linux Studio, the CLI, trusted shots, JSON and MCP."""
 import importlib.util
+import math
 from pathlib import Path
 
 from ashen_core.renderer import SCALES, capabilities, render_size
@@ -134,7 +135,10 @@ def resolve(args, action, size, w, h, frames, fps):
                 shutter_seconds=shutter/(360*fps), sampling_fps=fps, aperture=aperture or 0, focus=settings.get("focus") or "target")
     if codec:
         try:
-            encoding = encoding_plan(codec, w, h, fps, **{k: args[k] for k in EXPORT if k in args})
+            # A shot in a film samples at the film's rate over its speed, which is a float such as 60.0 or 85.7. The film
+            # encodes the movie at its own whole-number rate, so the codec check here takes the nearest one.
+            rate = round(fps) if isinstance(fps, float) and math.isfinite(fps) and fps >= 1 else fps
+            encoding = encoding_plan(codec, w, h, rate, **{k: args[k] for k in EXPORT if k in args})
         except ValueError as exc:
             raise Problem("codec",str(exc)) from exc
         settings.update(bit_depth=16, hdr=codec=="hdr")
