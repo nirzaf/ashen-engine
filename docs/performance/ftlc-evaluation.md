@@ -13,7 +13,7 @@
 - As a side finding, Clang, the other supported compiler, is not a safe swap either: it makes no render faster, and
   its default floating-point model changes a freshly sculpted figure slightly (SSIM 0.965 against GCC's sheet).
 
-All numbers here come from runs in this workspace on 27 December 2026; the full tables are in
+All numbers here come from runs on 27 December 2026, in this workspace and on GitHub's runners; the full tables are in
 [ftlc-benchmarks.md](ftlc-benchmarks.md), the raw results in [results/](results/).
 
 ## What FTLC is

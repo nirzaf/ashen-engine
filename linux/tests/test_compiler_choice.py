@@ -111,6 +111,7 @@ class CompilerChoice(unittest.TestCase):
 
 
 @unittest.skipUnless(shutil.which("g++"), "needs g++")
+@unittest.skipUnless((ROOT / "tools/native-bench/native_bench.cpp").is_file(), "the benchmark harness is not in this copy")
 @unittest.skipUnless(os.uname().machine in ("x86_64", "amd64"), "x86-64 only: on arm64 GCC fuses multiply-adds by default")
 class SameNumbersFromEveryCompiler(unittest.TestCase):
     """The harness's synthetic workloads must give the same bits from GCC and Clang on baseline x86-64 (no fused
