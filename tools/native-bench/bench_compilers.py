@@ -231,7 +231,8 @@ def main():
                 "print(resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss)")
         r = subprocess.run([sys.executable, "-c", code, str(exe), "--iterations", "1", "--warmup", "0",
                             "--scale", str(args.scale)], capture_output=True, text=True)
-        b["peak_rss_mib"] = round(int(r.stdout.strip()) / 1024, 1) if r.returncode == 0 and r.stdout.strip() else None
+        unit = 1024 * 1024 if sys.platform == "darwin" else 1024     # macOS reports bytes, Linux KiB
+        b["peak_rss_mib"] = round(int(r.stdout.strip()) / unit, 1) if r.returncode == 0 and r.stdout.strip() else None
         b.pop("peak_rss_kib_so_far", None)
 
     # Value comparison against the reference build (GCC, default target: what ships today).

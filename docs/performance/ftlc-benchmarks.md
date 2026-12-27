@@ -113,7 +113,13 @@ on GitHub's runners, run 52095867637 at commit `6673662`. Tables copied from the
 
 On the AMD EPYC x86-64 runner and on arm64, FTLC's code is slower than GCC's in every workload. On arm64 the three
 compilers' outputs all differ from one another (GCC fuses multiply-adds there by default; cloth differs most, PSNR
-about 45 dB), so the bit-for-bit test runs on x86-64 only. The macOS job had not started when this was written.
+about 45 dB), so the bit-for-bit test runs on x86-64 only.
+
+On macOS 15 (Apple silicon, 3 CPUs; run 52098089697, [table](results/ci-macos-15.md)) FTLC's experimental binary built
+the harness in 0.141 s against Apple Clang 17's 7.361 s, and again ran slower in every workload: cloth 85.3 ms against
+64.2 ms, bending 13.6 against 7.0, picture fill 52.4 against 48.3, sharpening 42.4 against 23.7, clay meshing 29.2
+against 22.1, clay field 26.8 against 19.9. On macOS too it writes no shared library or dylib, and the Mac engine's
+Metal glue is Objective-C++, which FTLC does not read.
 
 ## End to end
 
