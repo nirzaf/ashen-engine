@@ -1,0 +1,170 @@
+[
+  {
+    "scene": "start",
+    "at": 0.0,
+    "size": "640x360",
+    "backend": "opengl",
+    "ashen_film_wall_s": 2.306,
+    "ashen_film_elapsed_s": 1.086,
+    "ashen_plan": {
+      "subframes": 4,
+      "effective_msaa": 4,
+      "lighting": "raster",
+      "device": "llvmpipe (LLVM 20.1.2, 256 bits)"
+    },
+    "filament_ashen_wall_s": 2.411,
+    "filament_ashen_draw_s": 0.537,
+    "filament_ashen_startup_s": 1.667,
+    "vs_ashen": {
+      "ssim_luma": 0.7743,
+      "ssim_rgb": 0.7864,
+      "psnr_db": 20.15,
+      "mean_abs_levels": 18.83,
+      "luma_mean": [
+        130.8,
+        131.7
+      ],
+      "sheet": "docs/performance/filament/start-ashen-640x360.webp"
+    },
+    "filament_aces_wall_s": 2.278,
+    "filament_aces_draw_s": 0.548,
+    "filament_aces_startup_s": 1.586,
+    "vs_aces": {
+      "ssim_luma": 0.738,
+      "ssim_rgb": 0.7536,
+      "psnr_db": 17.51,
+      "mean_abs_levels": 25.7,
+      "luma_mean": [
+        130.8,
+        110.8
+      ],
+      "sheet": "docs/performance/filament/start-aces-640x360.webp"
+    }
+  },
+  {
+    "scene": "halo",
+    "at": 1.5,
+    "size": "640x360",
+    "backend": "opengl",
+    "ashen_film_wall_s": 6.411,
+    "ashen_film_elapsed_s": 4.436,
+    "ashen_plan": {
+      "subframes": 4,
+      "effective_msaa": 4,
+      "lighting": "raster",
+      "device": "llvmpipe (LLVM 20.1.2, 256 bits)"
+    },
+    "filament_ashen_wall_s": 3.285,
+    "filament_ashen_draw_s": 1.454,
+    "filament_ashen_startup_s": 1.618,
+    "vs_ashen": {
+      "ssim_luma": 0.8174,
+      "ssim_rgb": 0.7952,
+      "psnr_db": 20.65,
+      "mean_abs_levels": 12.62,
+      "luma_mean": [
+        69.4,
+        65.2
+      ],
+      "sheet": "docs/performance/filament/halo-ashen-640x360.webp"
+    },
+    "filament_aces_wall_s": 3.293,
+    "filament_aces_draw_s": 1.466,
+    "filament_aces_startup_s": 1.662,
+    "vs_aces": {
+      "ssim_luma": 0.5722,
+      "ssim_rgb": 0.5519,
+      "psnr_db": 16.4,
+      "mean_abs_levels": 32.6,
+      "luma_mean": [
+        69.4,
+        40.6
+      ],
+      "sheet": "docs/performance/filament/halo-aces-640x360.webp"
+    }
+  },
+  {
+    "scene": "glass",
+    "at": 0.8,
+    "size": "640x360",
+    "backend": "opengl",
+    "ashen_film_wall_s": 2.995,
+    "ashen_film_elapsed_s": 1.891,
+    "ashen_plan": {
+      "subframes": 4,
+      "effective_msaa": 4,
+      "lighting": "raster",
+      "device": "llvmpipe (LLVM 20.1.2, 256 bits)"
+    },
+    "filament_ashen_wall_s": 2.722,
+    "filament_ashen_draw_s": 0.97,
+    "filament_ashen_startup_s": 1.557,
+    "vs_ashen": {
+      "ssim_luma": 0.903,
+      "ssim_rgb": 0.9021,
+      "psnr_db": 21.48,
+      "mean_abs_levels": 14.68,
+      "luma_mean": [
+        138.7,
+        128.8
+      ],
+      "sheet": "docs/performance/filament/glass-ashen-640x360.webp"
+    },
+    "filament_aces_wall_s": 2.823,
+    "filament_aces_draw_s": 0.991,
+    "filament_aces_startup_s": 1.611,
+    "vs_aces": {
+      "ssim_luma": 0.7989,
+      "ssim_rgb": 0.7995,
+      "psnr_db": 16.37,
+      "mean_abs_levels": 29.84,
+      "luma_mean": [
+        138.7,
+        109.0
+      ],
+      "sheet": "docs/performance/filament/glass-aces-640x360.webp"
+    }
+  },
+  {
+    "scene": "person",
+    "at": 0.0,
+    "size": "640x360",
+    "backend": "opengl",
+    "ashen_film_wall_s": 4.258,
+    "ashen_film_elapsed_s": 2.173,
+    "ashen_plan": {
+      "subframes": 4,
+      "effective_msaa": 4,
+      "lighting": "raster",
+      "device": "llvmpipe (LLVM 20.1.2, 256 bits)"
+    },
+    "filament_ashen_wall_s": 3.372,
+    "filament_ashen_draw_s": 1.19,
+    "filament_ashen_startup_s": 1.962,
+    "vs_ashen": {
+      "ssim_luma": 0.9758,
+      "ssim_rgb": 0.9733,
+      "psnr_db": 28.28,
+      "mean_abs_levels": 8.17,
+      "luma_mean": [
+        121.4,
+        129.1
+      ],
+      "sheet": "docs/performance/filament/person-ashen-640x360.webp"
+    },
+    "filament_aces_wall_s": 3.245,
+    "filament_aces_draw_s": 1.133,
+    "filament_aces_startup_s": 1.844,
+    "vs_aces": {
+      "ssim_luma": 0.9666,
+      "ssim_rgb": 0.9634,
+      "psnr_db": 24.32,
+      "mean_abs_levels": 14.97,
+      "luma_mean": [
+        121.4,
+        106.4
+      ],
+      "sheet": "docs/performance/filament/person-aces-640x360.webp"
+    }
+  }
+]

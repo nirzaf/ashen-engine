@@ -1,0 +1,50 @@
+[
+  {
+    "scene": "start",
+    "compare": "Ashen Standard against Ashen Film, same frame, 640x360",
+    "ssim_luma": 0.9907,
+    "ssim_rgb": 0.987,
+    "psnr_db": 33.18,
+    "mean_abs_levels": 2.84,
+    "luma_mean": [
+      130.8,
+      132.1
+    ]
+  },
+  {
+    "scene": "halo",
+    "compare": "Ashen Standard against Ashen Film, same frame, 640x360",
+    "ssim_luma": 0.9217,
+    "ssim_rgb": 0.9106,
+    "psnr_db": 23.37,
+    "mean_abs_levels": 8.02,
+    "luma_mean": [
+      69.4,
+      62.6
+    ]
+  },
+  {
+    "scene": "glass",
+    "compare": "Ashen Standard against Ashen Film, same frame, 640x360",
+    "ssim_luma": 0.9571,
+    "ssim_rgb": 0.9572,
+    "psnr_db": 27.39,
+    "mean_abs_levels": 6.83,
+    "luma_mean": [
+      138.7,
+      137.7
+    ]
+  },
+  {
+    "scene": "person",
+    "compare": "Ashen Standard against Ashen Film, same frame, 640x360",
+    "ssim_luma": 0.9928,
+    "ssim_rgb": 0.9921,
+    "psnr_db": 31.0,
+    "mean_abs_levels": 5.22,
+    "luma_mean": [
+      121.4,
+      116.1
+    ]
+  }
+]

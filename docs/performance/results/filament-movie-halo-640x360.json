@@ -1,0 +1,26 @@
+{
+  "scene": "halo",
+  "size": "640x360",
+  "fps": 30,
+  "frames": 90,
+  "backend": "opengl",
+  "ashen": {
+    "seconds": 365.12,
+    "peak_mb": 632,
+    "elapsed": 364.254,
+    "file": "takes/ (local only)",
+    "timing": null
+  },
+  "filament": {
+    "seconds": 128.76,
+    "peak_mb": 333,
+    "backend": "opengl",
+    "frames": 90,
+    "draws": 360,
+    "draw_seconds": 117.9926,
+    "seconds_per_draw": 0.3278,
+    "ibl_seconds": 1.5225,
+    "total_seconds": 122.7352
+  },
+  "note": "Ashen time includes H.264 encoding of 90 frames; Filament writes PNG frames. Frame 45 compared: SSIM luma 0.8152, PSNR 20.7 dB (docs/performance/filament/halo-movie-frame45.webp)."
+}

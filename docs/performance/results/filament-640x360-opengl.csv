@@ -1,0 +1,5 @@
+scene,at,size,ashen_film_wall_s,ashen_film_elapsed_s,filament_ashen_wall_s,filament_ashen_draw_s,filament_aces_wall_s,ssim_luma_ashen_curve,psnr_ashen_curve_db,ssim_luma_aces,psnr_aces_db
+start,0.0,640x360,2.306,1.086,2.411,0.537,2.278,0.7743,20.15,0.738,17.51
+halo,1.5,640x360,6.411,4.436,3.285,1.454,3.293,0.8174,20.65,0.5722,16.4
+glass,0.8,640x360,2.995,1.891,2.722,0.97,2.823,0.903,21.48,0.7989,16.37
+person,0.0,640x360,4.258,2.173,3.372,1.19,3.245,0.9758,28.28,0.9666,24.32

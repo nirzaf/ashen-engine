@@ -1,0 +1,19 @@
+{
+  "scene": "halo",
+  "at": 1.5,
+  "size": "640x360",
+  "look": "film",
+  "opengl_vs_vulkan": {
+    "ssim_luma": 0.9941,
+    "psnr_db": 38.66,
+    "mean_abs_levels": 0.92
+  },
+  "vulkan": {
+    "device": "Mesa lavapipe (CPU)",
+    "draws": 4,
+    "draw_seconds": 2.1224,
+    "ibl_seconds": 1.4862,
+    "total_seconds": 3.7653
+  },
+  "opengl_same_frame_draw_seconds": "see filament-640x360-opengl.json (halo)"
+}

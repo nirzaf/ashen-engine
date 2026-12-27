@@ -1,0 +1,82 @@
+[
+  {
+    "scene": "halo",
+    "at": 1.5,
+    "size": "1920x1080",
+    "backend": "opengl",
+    "ashen_film_wall_s": 16.564,
+    "ashen_film_elapsed_s": 14.809,
+    "ashen_plan": {
+      "subframes": 4,
+      "effective_msaa": 4,
+      "lighting": "raster",
+      "device": "llvmpipe (LLVM 20.1.2, 256 bits)"
+    },
+    "filament_ashen_wall_s": 7.794,
+    "filament_ashen_draw_s": 5.255,
+    "filament_ashen_startup_s": 1.905,
+    "vs_ashen": {
+      "ssim_luma": 0.8602,
+      "ssim_rgb": 0.8458,
+      "psnr_db": 21.03,
+      "mean_abs_levels": 11.46,
+      "luma_mean": [
+        66.9,
+        64.0
+      ]
+    },
+    "filament_aces_wall_s": 7.511,
+    "filament_aces_draw_s": 5.034,
+    "filament_aces_startup_s": 1.843,
+    "vs_aces": {
+      "ssim_luma": 0.591,
+      "ssim_rgb": 0.5863,
+      "psnr_db": 16.76,
+      "mean_abs_levels": 30.79,
+      "luma_mean": [
+        66.9,
+        38.7
+      ]
+    }
+  },
+  {
+    "scene": "person",
+    "at": 0.0,
+    "size": "1920x1080",
+    "backend": "opengl",
+    "ashen_film_wall_s": 5.916,
+    "ashen_film_elapsed_s": 4.092,
+    "ashen_plan": {
+      "subframes": 4,
+      "effective_msaa": 4,
+      "lighting": "raster",
+      "device": "llvmpipe (LLVM 20.1.2, 256 bits)"
+    },
+    "filament_ashen_wall_s": 5.955,
+    "filament_ashen_draw_s": 3.212,
+    "filament_ashen_startup_s": 2.129,
+    "vs_ashen": {
+      "ssim_luma": 0.9795,
+      "ssim_rgb": 0.9778,
+      "psnr_db": 28.12,
+      "mean_abs_levels": 8.22,
+      "luma_mean": [
+        121.3,
+        129.2
+      ]
+    },
+    "filament_aces_wall_s": 6.487,
+    "filament_aces_draw_s": 3.566,
+    "filament_aces_startup_s": 2.259,
+    "vs_aces": {
+      "ssim_luma": 0.9703,
+      "ssim_rgb": 0.9675,
+      "psnr_db": 24.32,
+      "mean_abs_levels": 14.9,
+      "luma_mean": [
+        121.3,
+        106.4
+      ]
+    }
+  }
+]
