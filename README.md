@@ -6,13 +6,13 @@ Make short films on a Mac with native Metal rendering, or on [Linux](LINUX.md) w
 
 [**Linux engine**](https://github.com/embwl0x/ashen-engine/releases/latest/download/Ashen-Linux-Engine.tar.gz) · [Linux setup](LINUX.md) · [Optional NVIDIA CUDA backend](gpu/README.md)
 
-## Astra 6.3 · The Tidal Engine
+## The Climb
 
-[![A traveler crosses a causeway under an eclipse, a brass instrument turns and the camera dives into a field of ice](docs/astra-tidal-engine.webp)](https://github.com/embwl0x/ashen-engine/releases/tag/astra-tidal-engine-4k60)
+[![Stained glass bursts, a tower builds itself while the camera races up it, and the sun rises over a city above the clouds](docs/the-climb.webp)](https://github.com/embwl0x/ashen-engine/releases/tag/the-climb-4k60)
 
-[**4K60 original · 310 MiB**](https://github.com/embwl0x/ashen-engine/releases/download/astra-tidal-engine-4k60/Astra-6.3-The-Tidal-Engine-4K60.mp4) · [**1080p60 download · 40 MiB**](https://github.com/embwl0x/ashen-engine/releases/download/astra-tidal-engine-4k60/Astra-6.3-The-Tidal-Engine-1080p60.mp4) · [Editable source](examples/astra_tidal_engine.py) · [Recreate the film](ASTRA.md)
+[**Watch in 4K60 with sound · 188 MiB**](https://github.com/embwl0x/ashen-engine/releases/download/the-climb-4k60/The-Climb-4K60.mp4) · [**1080p60 · 45 MiB**](https://github.com/embwl0x/ashen-engine/releases/download/the-climb-4k60/The-Climb-1080p60.mp4)
 
-The full 17.5-second film has a stereo score and 1,050 frames rendered on Apple Silicon. The silent animation above shows excerpts at about 15 fps. Listen for the mechanical pulse and the pause before the title. One Python shot builds the traveler, mechanism, ice field, eclipse and lettering. A single line selects the built-in `astra` score. The film uses no external art or audio files.
+The last 34 seconds of a film an agent made with Ashen on a Mac. The glass, the city, the tower and the sky are built in code and drawn by the engine. The animation is silent and shows excerpts.
 
 ## Give this repo to your agent
 

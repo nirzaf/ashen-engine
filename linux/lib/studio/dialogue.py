@@ -9,6 +9,7 @@ from difflib import get_close_matches
 from functools import cache
 import importlib.util
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -32,15 +33,17 @@ def voices():
     for arg, variant in (("--voices", False), ("--voices=variant", True)):
         told = subprocess.run([SAY, arg], capture_output=True, text=True, timeout=35).stdout.splitlines()[1:]
         for row in told:
-            cols = row.split()
+            cols = row.split(None, 4)
             if len(cols) < 5 or cols[4].startswith("mb/"):
                 continue
-            language, name, file = cols[1], cols[3].replace("_", " "), cols[4]
+            # A file name may hold a space, as "Mr serious" does. Other languages follow it in brackets.
+            language, name, file = cols[1], cols[3].replace("_", " "), re.split(r"\s{2,}|\s+\(", cols[4].rstrip())[0]
             if variant:
                 out.setdefault(name.casefold(), "en+" + file.removeprefix("!v/"))
             else:
+                # Two voices can share a language, such as yue. The second is only reached by its file.
+                out.setdefault(name.casefold(), file if language.casefold() in out else language)
                 out.setdefault(language.casefold(), language)
-                out.setdefault(name.casefold(), language)
     return out
 
 

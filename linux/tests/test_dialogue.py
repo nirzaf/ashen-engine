@@ -28,6 +28,11 @@ class SpokenLines(unittest.TestCase):
         self.assertEqual(voiced("en-us", "v"), "en-us")
         self.assertEqual(voiced("English (America)", "v"), "en-us")
         self.assertEqual(voiced("alex", "v"), "en+Alex")
+        self.assertEqual(voiced("Mr serious", "v"), "en+Mr serious")
+        self.assertNotEqual(voiced("Chinese (Cantonese, latin as Jyutping)", "v"), voiced("Chinese (Cantonese)", "v"))
+        heard = [np.concatenate(list(sound.mixed(sound.plan({"dialogue": [{"at": .1, "duration": .6, "text": "Hello", **v}]}, 1.))))
+                 for v in ({}, {"voice": "Mr serious"})]
+        self.assertGreater(float(np.abs(heard[0]-heard[1]).max()), .05)     # not the plain voice in its place
         lines = [{"at": .1, "duration": .6, "text": "Hello", "voice": v} for v in ("en-gb", "Alicia")]
         for line in lines:
             audio = np.concatenate(list(sound.mixed(sound.plan({"dialogue": [line]}, 1.))))
