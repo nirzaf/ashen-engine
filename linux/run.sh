@@ -65,21 +65,54 @@ library=.build/libashen_linux.so
 sources=(mac/metal/Cloth.cpp mac/metal/Clay.cpp linux/native/bend.cpp linux/native/picture.cpp)
 headers=(linux/native/simd/simd.h linux/native/dispatch/dispatch.h)
 flags=(-std=c++17 -O3 -shared -fPIC -pthread -Wno-unknown-pragmas -Ilinux/native)
-native_key() { printf '%s\n' "${flags[@]}" "$(sha256sum "${sources[@]}" "${headers[@]}")" | sha256sum; }
+# ASHEN_CXX picks the compiler for the native library: auto or default (g++, else clang++, as always), gcc,
+# clang, ftlc, or a compiler's path. A choice that is missing or cannot build the shared library falls back to
+# the default with a note. FTLC writes static executables only, so it always falls back here; see
+# docs/performance/ftlc-evaluation.md.
+chosen_compiler() {
+    case "${ASHEN_CXX:-auto}" in
+        auto|default) ;;
+        gcc|g++) command -v g++ || true ;;
+        clang|clang++) command -v clang++ || true ;;
+        *) command -v "$ASHEN_CXX" || true ;;
+    esac
+}
+native_key() {
+    local choice=
+    [[ "${ASHEN_CXX:-auto}" == auto || "${ASHEN_CXX:-}" == default ]] || choice="compiler=$ASHEN_CXX"
+    printf '%s\n' "${flags[@]}" ${choice:+"$choice"} "$(sha256sum "${sources[@]}" "${headers[@]}")" | sha256sum
+}
 built() {
     [[ -f "$library" && "$(native_key)" == "$(cat .build/linux-compiler.key 2>/dev/null)" ]]
 }
 build() {
-    local cxx temporary
-    cxx=$(command -v g++ || command -v clang++ || true)
-    if [[ -z "$cxx" ]]; then
+    local cxx default temporary errors
+    default=$(command -v g++ || command -v clang++ || true)
+    cxx=$(chosen_compiler)
+    temporary="$PWD/$fresh/libashen_linux.so"
+    errors="$PWD/$fresh/compiler.log"
+    if [[ -z "$cxx" && "${ASHEN_CXX:-auto}" != auto && "$ASHEN_CXX" != default ]]; then
+        echo "ASHEN_CXX=$ASHEN_CXX was not found. Using the default compiler." >&2
+    fi
+    if [[ -z "$cxx" && -z "$default" ]]; then
         echo "Install g++ or clang++ to build the native Linux cloth, sculpt and skeletal library." >&2
         return 1
     fi
     echo "Building the native Linux cloth/sculpt/skeletal library…" >&2
-    temporary="$PWD/$fresh/libashen_linux.so"
-    "$cxx" "${flags[@]}" "${sources[@]}" -o "$temporary"
+    if [[ -n "$cxx" ]] && ! "$cxx" "${flags[@]}" "${sources[@]}" -o "$temporary" 2>"$errors"; then
+        echo "ASHEN_CXX=$ASHEN_CXX could not build the shared library: $(grep -m1 -i error "$errors" || head -n1 "$errors")" >&2
+        [[ -n "$default" ]] || return 1
+        echo "Building with ${default##*/} instead." >&2
+        cxx=
+    elif [[ -n "$cxx" ]]; then
+        cat "$errors" >&2
+    fi
+    if [[ -z "$cxx" ]]; then
+        cxx=$default
+        "$cxx" "${flags[@]}" "${sources[@]}" -o "$temporary"
+    fi
     mv "$temporary" "$library"
+    "$cxx" --version 2>/dev/null | head -n1 > .build/linux-compiler.used || true
     native_key > .build/linux-compiler.key
 }
 lock=linux.lock

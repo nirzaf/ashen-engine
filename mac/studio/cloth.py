@@ -24,20 +24,34 @@ class _Step(ct.Structure):
                [("steps", ct.c_int)]
 
 
+def _compilers():
+    """The compiler ASHEN_CXX asks for, the default (g++, else clang++), and the request itself.
+
+    ASHEN_CXX is auto or default (the default compiler), gcc, clang, ftlc or a compiler's path, as for
+    linux/run.sh. A request that is missing or fails falls back to the default when cloth is built."""
+    import os
+    import shutil
+
+    default = shutil.which("g++") or shutil.which("clang++")
+    want = os.environ.get("ASHEN_CXX", "").strip()
+    if want in ("", "auto", "default"):
+        return None, default, ""
+    return shutil.which({"gcc": "g++", "clang": "clang++"}.get(want, want)), default, want
+
+
 def _linux_build():
     """Resolve the same inputs and cache key for discovery and compilation."""
     import hashlib
     import platform
-    import shutil
 
     root = LIBRARY.parents[1]
     source = root / "mac/metal/Cloth.cpp"
     include = root / "linux/native"
     header = include / "simd/simd.h"
-    key = hashlib.sha256(source.read_bytes() + header.read_bytes()).hexdigest()[:16]
+    chosen, default, want = _compilers()
+    key = hashlib.sha256(source.read_bytes() + header.read_bytes() + (f"compiler={want}".encode() if want else b"")).hexdigest()[:16]
     target = LIBRARY.parent / f"cloth-{platform.machine()}-{key}.so"
-    compiler = shutil.which("g++") or shutil.which("clang++")
-    return source, include, target, compiler
+    return source, include, target, chosen or default
 
 
 def linux_status():
@@ -66,8 +80,14 @@ def _linux_library():
         # Concurrent shots must never open a partially linked library.
         with tempfile.TemporaryDirectory(dir=target.parent) as work:
             output = Path(work) / "cloth.so"
-            build = subprocess.run([compiler, "-std=c++17", "-O3", "-fPIC", "-shared",
-                                    "-I", include, source, "-o", output], capture_output=True, text=True)
+            command = lambda cxx: [cxx, "-std=c++17", "-O3", "-fPIC", "-shared", "-I", include, source, "-o", output]
+            build = subprocess.run(command(compiler), capture_output=True, text=True)
+            _, default, want = _compilers()
+            if build.returncode and want and default and default != compiler:
+                # FTLC, for one, writes executables only. The default compiler always builds what it did before.
+                print(f"ASHEN_CXX={want} could not build Linux cloth. Building with {Path(default).name} instead.",
+                      file=sys.stderr)
+                compiler, build = default, subprocess.run(command(default), capture_output=True, text=True)
             if build.returncode:
                 raise RuntimeError(f"Could not build Linux cloth with {compiler}. {build.stderr.strip()}")
             output.replace(target)

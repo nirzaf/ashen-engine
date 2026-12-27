@@ -1,0 +1,68 @@
+name: Native compilers
+
+# Builds the engine's native C++ (the sources of .build/libashen_linux.so) with every compiler on the runner,
+# FTLC included, and records build time, size, run time and whether the outputs agree. Informational: it does
+# not gate merges. See docs/performance/ftlc-evaluation.md.
+on:
+  workflow_dispatch:
+  push:
+    branches: [experimental/ftlc-integration]
+  pull_request:
+    paths:
+      - tools/native-bench/**
+      - linux/native/**
+      - mac/metal/Cloth.cpp
+      - mac/metal/Clay.cpp
+      - linux/run.sh
+      - mac/studio/cloth.py
+      - .github/workflows/native-compilers.yml
+
+permissions:
+  contents: read
+
+env:
+  FTLC_VERSION: "0.4.26"
+
+jobs:
+  compare:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            ftlc: ftlc-x64-linux
+            sha256: 35bc9b7788f7ef1c1d06a6cd2fb5c19b9ebf605885cfb7be2b5abb9445e9a61c
+          - os: ubuntu-24.04-arm
+            ftlc: ftlc-a64-linux
+            sha256: 8f9d91d1361ac087a22708c7f34c2d886e1523bbcd4591fc4cd0957515cac951
+          - os: macos-15
+            ftlc: ftlc-a64-macos
+            sha256: e1c5d3385ac5a2ac3e589fbabc048acde71d1a9089a94a24690cc3683ada1266
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install Clang (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang
+      - name: Install the pinned FTLC release, checked against its published SHA-256
+        run: |
+          mkdir -p "$RUNNER_TEMP/ftlc/bin"
+          curl -fsSL -o "$RUNNER_TEMP/ftlc/bin/ftlc" \
+            "https://github.com/rysana-os/ftlc/releases/download/$FTLC_VERSION/${{ matrix.ftlc }}"
+          echo "${{ matrix.sha256 }}  $RUNNER_TEMP/ftlc/bin/ftlc" | shasum -a 256 -c -
+          chmod +x "$RUNNER_TEMP/ftlc/bin/ftlc"
+          "$RUNNER_TEMP/ftlc/bin/ftlc" --version
+      - name: Build and time with every compiler
+        run: |
+          python3 tools/native-bench/bench_compilers.py --ftlc "$RUNNER_TEMP/ftlc/bin/ftlc" \
+            --runs 3 --iterations 5 --scale 0.5 --out "results/compilers-${{ matrix.os }}"
+      - name: Summary
+        if: always()
+        run: python3 tools/native-bench/summarise.py results/*.json >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: native-compilers-${{ matrix.os }}
+          path: results/
+          if-no-files-found: ignore
