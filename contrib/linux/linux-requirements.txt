@@ -1,0 +1,7 @@
+# Community-tested exact pins for running ashen_core on Linux x64 (Python 3.12).
+# For Python 3.14, upstream Ashen Core/pyproject.toml pins:
+#   numpy==2.5.4, moderngl==5.13.0, glcontext==3.1.0, Pillow==13.0.0
+numpy==1.26.4
+moderngl==5.13.0
+glcontext==3.1.0
+Pillow==13.0.0
