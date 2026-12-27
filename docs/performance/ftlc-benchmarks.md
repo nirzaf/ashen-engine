@@ -95,6 +95,26 @@ The harness writes every output buffer and `tools/native-bench/compare_outputs.p
   `ashen_picture_fill`, which reads four, so it read past the buffer and gave different results under each compiler's
   allocator. Only the corrected harness was used for the numbers above.
 
+## On GitHub's runners
+
+The `Native compilers` workflow ran the same benchmark (3 clean builds, 5 runs of each workload, inputs at half size)
+on GitHub's runners, run 52095867637 at commit `6673662`. Tables copied from the job logs:
+[x86-64 Linux](results/ci-ubuntu-24.04.md), [arm64 Linux](results/ci-ubuntu-24.04-arm.md).
+
+| Workload (ms, median) | x86-64 GCC | x86-64 Clang | x86-64 FTLC | arm64 GCC | arm64 Clang | arm64 FTLC (experimental) |
+| --- | --- | --- | --- | --- | --- | --- |
+| Clean build, harness (s) | 5.494 | 4.876 | 0.131 | 6.717 | 5.743 | 0.088 |
+| cloth | 44.5 | 43.7 | 83.9 | 41.7 | 43.5 | 70.4 |
+| bend | 9.1 | 10.4 | 12.3 | 5.4 | 6.6 | 8.9 |
+| picture_fill | 32.1 | 34.1 | 34.1 | 23.0 | 22.9 | 25.8 |
+| picture_sharpen | 37.6 | 35.5 | 52.5 | 24.1 | 26.6 | 30.1 |
+| clay_mesh | 23.0 | 18.0 | 26.3 | 12.6 | 14.0 | 17.7 |
+| clay_field | 17.7 | 16.8 | 19.1 | 14.2 | 13.3 | 14.8 |
+
+On the AMD EPYC x86-64 runner and on arm64, FTLC's code is slower than GCC's in every workload. On arm64 the three
+compilers' outputs all differ from one another (GCC fuses multiply-adds there by default; cloth differs most, PSNR
+about 45 dB), so the bit-for-bit test runs on x86-64 only. The macOS job had not started when this was written.
+
 ## End to end
 
 `.venv-linux/bin/python -I -B tools/native-bench/bench_end_to_end.py`: the library rebuilt through `./run.sh` with

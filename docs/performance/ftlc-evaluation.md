@@ -186,7 +186,9 @@ python3 tools/native-bench/summarise.py docs/performance/results/compilers.json
 - **Platforms.** Everything above ran on one x86-64 Linux VM (4 vCPUs of an Intel Xeon at 2.1 GHz, AVX-512, 15 GiB RAM,
   Ubuntu 24.04, Mesa llvmpipe, no GPU). Linux arm64, macOS (Apple silicon, M4 Pro), Windows, NVIDIA GPUs and the Metal
   and CUDA backends were not run here. The new `Native compilers` workflow builds and compares on x86-64 Linux, arm64
-  Linux and macOS 15 runners, with FTLC's experimental arm64 binaries, but it had not run when this was written.
+  Linux and macOS 15 runners, with FTLC's experimental arm64 binaries. Its x86-64 (AMD EPYC) and arm64 Linux jobs
+  passed and showed FTLC's code slower than GCC's in every workload on both
+  ([tables](ftlc-benchmarks.md#on-githubs-runners)); its macOS job had not started when this was written.
 - **GPU utilisation** could not be measured: there is no GPU. The OpenGL driver share above is CPU time in llvmpipe.
 - **Encoding and 4K or 60 fps output** were not benchmarked per compiler, because the encoder is FFmpeg and no native
   engine code runs per frame in those paths; the compiler choice cannot reach them.
