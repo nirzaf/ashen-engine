@@ -1,0 +1,257 @@
+{
+ "what": "tools/native-bench/twin_check.py on `agent sculpt NAME --start man` with an empty TMPDIR. The engine ran on the GCC 13.3 library (-O3, as linux/run.sh builds it); every native call was repeated on a second build and compared value by value.",
+ "twin_gcc_same_flags": {
+  "ashen_clay_field": {
+   "calls": 1988,
+   "identical_calls": 1988,
+   "values": 11773358,
+   "differing": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": null
+  },
+  "ashen_clay (sizes)": {
+   "calls": 9,
+   "identical_calls": 9,
+   "values": 18,
+   "differing": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": null
+  },
+  "ashen_clay_take points": {
+   "calls": 9,
+   "identical_calls": 9,
+   "values": 5889306,
+   "differing": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": null
+  },
+  "ashen_clay_take normals": {
+   "calls": 9,
+   "identical_calls": 9,
+   "values": 5889306,
+   "differing": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": null
+  },
+  "ashen_clay_take corners": {
+   "calls": 9,
+   "identical_calls": 9,
+   "values": 11778702,
+   "differing": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": null
+  },
+  "ashen_clay_wear": {
+   "calls": 2,
+   "identical_calls": 2,
+   "values": 149655,
+   "differing": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": null
+  },
+  "ashen_bend points": {
+   "calls": 9,
+   "identical_calls": 9,
+   "values": 4089045,
+   "differing": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": null
+  },
+  "ashen_bend normals": {
+   "calls": 9,
+   "identical_calls": 9,
+   "values": 4089045,
+   "differing": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": null
+  }
+ },
+ "twin_clang_O3": {
+  "ashen_clay_field": {
+   "calls": 1988,
+   "identical_calls": 206,
+   "values": 11773358,
+   "differing": 1468556,
+   "max_abs": 0.000118255615234375,
+   "max_rel": 6.1305555555555555,
+   "first_difference_call": 1
+  },
+  "ashen_clay (sizes)": {
+   "calls": 9,
+   "identical_calls": 7,
+   "values": 18,
+   "differing": 4,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": 5
+  },
+  "ashen_clay_take points": {
+   "calls": 9,
+   "identical_calls": 0,
+   "values": 1741992,
+   "differing": 417981,
+   "max_abs": 0.8116443306207657,
+   "max_rel": 2.653800329661457,
+   "first_difference_call": 1,
+   "shape_mismatch": [
+    [
+     1462089
+    ],
+    [
+     1462083
+    ]
+   ]
+  },
+  "ashen_clay_take normals": {
+   "calls": 9,
+   "identical_calls": 0,
+   "values": 1741992,
+   "differing": 1168153,
+   "max_abs": 1.2722814977169037,
+   "max_rel": 56.909082888009124,
+   "first_difference_call": 1,
+   "shape_mismatch": [
+    [
+     1462089
+    ],
+    [
+     1462083
+    ]
+   ]
+  },
+  "ashen_clay_take corners": {
+   "calls": 9,
+   "identical_calls": 5,
+   "values": 3484062,
+   "differing": 318,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": 5,
+   "shape_mismatch": [
+    [
+     2924154
+    ],
+    [
+     2924139
+    ]
+   ]
+  },
+  "ashen_clay_wear": {
+   "calls": 2,
+   "identical_calls": 2,
+   "values": 149655,
+   "differing": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": null
+  },
+  "ashen_bend points": {
+   "calls": 9,
+   "identical_calls": 9,
+   "values": 4089045,
+   "differing": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": null
+  },
+  "ashen_bend normals": {
+   "calls": 9,
+   "identical_calls": 9,
+   "values": 4089045,
+   "differing": 0,
+   "max_abs": 0.0,
+   "max_rel": 0.0,
+   "first_difference_call": null
+  }
+ },
+ "bisect_first_3_clay_field_calls": {
+  "note": "Each twin built with -fvisibility-inlines-hidden -Wl,-Bsymbolic so two builds can share one process.",
+  "results": {
+   "clang -O3 (as ASHEN_CXX=clang builds)": {
+    "calls": 3,
+    "identical_calls": 0,
+    "differing": 23,
+    "values": 57,
+    "max_abs": 2.1457672119140625e-06
+   },
+   "clang -O1": {
+    "calls": 3,
+    "identical_calls": 0,
+    "differing": 23,
+    "values": 57,
+    "max_abs": 2.1457672119140625e-06
+   },
+   "clang -O2": {
+    "calls": 3,
+    "identical_calls": 0,
+    "differing": 23,
+    "values": 57,
+    "max_abs": 2.1457672119140625e-06
+   },
+   "clang -O0": {
+    "calls": 3,
+    "identical_calls": 3,
+    "differing": 0,
+    "values": 57,
+    "max_abs": 0.0
+   },
+   "clang -O3 -fno-vectorize -fno-slp-vectorize": {
+    "calls": 3,
+    "identical_calls": 0,
+    "differing": 23,
+    "values": 57,
+    "max_abs": 2.1457672119140625e-06
+   },
+   "clang -O3 -fno-builtin": {
+    "calls": 3,
+    "identical_calls": 0,
+    "differing": 23,
+    "values": 57,
+    "max_abs": 2.1457672119140625e-06
+   },
+   "clang -O3 -ffp-contract=off": {
+    "calls": 3,
+    "identical_calls": 0,
+    "differing": 23,
+    "values": 57,
+    "max_abs": 2.1457672119140625e-06
+   },
+   "clang -O3 -fno-inline-functions": {
+    "calls": 3,
+    "identical_calls": 0,
+    "differing": 23,
+    "values": 57,
+    "max_abs": 2.1457672119140625e-06
+   },
+   "clang -O3 -ffp-model=strict": {
+    "calls": 3,
+    "identical_calls": 3,
+    "differing": 0,
+    "values": 57,
+    "max_abs": 0.0
+   },
+   "gcc -O0": {
+    "calls": 3,
+    "identical_calls": 3,
+    "differing": 0,
+    "values": 57,
+    "max_abs": 0.0
+   },
+   "gcc -O3 -fno-tree-vectorize": {
+    "calls": 3,
+    "identical_calls": 3,
+    "differing": 0,
+    "values": 57,
+    "max_abs": 0.0
+   }
+  }
+ }
+}

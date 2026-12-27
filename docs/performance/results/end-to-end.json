@@ -1,0 +1,596 @@
+{
+ "runs": 5,
+ "cases": {
+  "sculpt_man": {
+   "default": {
+    "wall_s": {
+     "median": 42.3338,
+     "p95": 43.5848,
+     "min": 42.0391,
+     "max": 43.5848,
+     "stdev": 0.7259,
+     "cv": 0.017,
+     "samples": [
+      43.3144,
+      43.5848,
+      42.3338,
+      42.0829,
+      42.0391
+     ]
+    },
+    "cpu_s": {
+     "median": 98.3936,
+     "p95": 101.7157,
+     "min": 97.9924,
+     "max": 101.7157,
+     "stdev": 1.7181,
+     "cv": 0.0173,
+     "samples": [
+      100.8426,
+      101.7157,
+      98.3936,
+      97.9924,
+      98.2272
+     ]
+    },
+    "cpu_utilisation": 2.329,
+    "peak_rss_mib": {
+     "median": 2489.6758,
+     "p95": 2876.2539,
+     "min": 2344.9375,
+     "max": 2876.2539,
+     "stdev": 198.5967,
+     "cv": 0.0781,
+     "samples": [
+      2876.2539,
+      2344.9375,
+      2529.9922,
+      2489.6758,
+      2476.1875
+     ]
+    },
+    "repeats_exactly": true,
+    "repeat_worst": {
+     "same_size": true,
+     "size": [
+      1800,
+      1200
+     ],
+     "identical": true,
+     "differing_pixels": 0,
+     "max_abs": 0,
+     "mean_abs": 0.0,
+     "psnr_db": null,
+     "ssim": 1.0,
+     "mean_rgb_a": [
+      149.905,
+      164.149,
+      162.827
+     ],
+     "mean_rgb_b": [
+      149.905,
+      164.149,
+      162.827
+     ]
+    },
+    "image": null,
+    "native_profile": {
+     "wall_s": 41.901,
+     "native_cpp_s": 0.6239,
+     "native_cpp_share": 0.0149,
+     "native_calls": {
+      "ashen_bend": {
+       "calls": 9,
+       "seconds": 0.1788
+      },
+      "ashen_clay_field": {
+       "calls": 431,
+       "seconds": 0.4452
+      }
+     }
+    },
+    "note": "Meshes were read back from the kept parts under TMPDIR, made earlier by the GCC build, so the Clang run's picture does not test Clang's meshing; see end-to-end-cold.json. Image dropped: byte-identical to renders/sculpt_man_cold-default.png."
+   },
+   "clang": {
+    "wall_s": {
+     "median": 41.4861,
+     "p95": 42.8642,
+     "min": 40.7109,
+     "max": 42.8642,
+     "stdev": 0.8784,
+     "cv": 0.021,
+     "samples": [
+      42.4811,
+      41.4861,
+      41.3439,
+      40.7109,
+      42.8642
+     ]
+    },
+    "cpu_s": {
+     "median": 97.5175,
+     "p95": 99.3801,
+     "min": 95.4838,
+     "max": 99.3801,
+     "stdev": 1.7373,
+     "cv": 0.0178,
+     "samples": [
+      99.3801,
+      97.5175,
+      96.2278,
+      95.4838,
+      99.195
+     ]
+    },
+    "cpu_utilisation": 2.339,
+    "peak_rss_mib": {
+     "median": 2456.6172,
+     "p95": 2591.9727,
+     "min": 2418.1719,
+     "max": 2591.9727,
+     "stdev": 67.768,
+     "cv": 0.0272,
+     "samples": [
+      2513.2812,
+      2418.1719,
+      2455.3828,
+      2591.9727,
+      2456.6172
+     ]
+    },
+    "repeats_exactly": true,
+    "repeat_worst": {
+     "same_size": true,
+     "size": [
+      1800,
+      1200
+     ],
+     "identical": true,
+     "differing_pixels": 0,
+     "max_abs": 0,
+     "mean_abs": 0.0,
+     "psnr_db": null,
+     "ssim": 1.0,
+     "mean_rgb_a": [
+      149.905,
+      164.149,
+      162.827
+     ],
+     "mean_rgb_b": [
+      149.905,
+      164.149,
+      162.827
+     ]
+    },
+    "image": null,
+    "native_profile": {
+     "wall_s": 43.4937,
+     "native_cpp_s": 0.6484,
+     "native_cpp_share": 0.0149,
+     "native_calls": {
+      "ashen_bend": {
+       "calls": 9,
+       "seconds": 0.2076
+      },
+      "ashen_clay_field": {
+       "calls": 431,
+       "seconds": 0.4407
+      }
+     }
+    },
+    "versus_default": {
+     "same_size": true,
+     "size": [
+      1800,
+      1200
+     ],
+     "identical": true,
+     "differing_pixels": 0,
+     "max_abs": 0,
+     "mean_abs": 0.0,
+     "psnr_db": null,
+     "ssim": 1.0,
+     "mean_rgb_a": [
+      149.905,
+      164.149,
+      162.827
+     ],
+     "mean_rgb_b": [
+      149.905,
+      164.149,
+      162.827
+     ]
+    },
+    "note": "Meshes were read back from the kept parts under TMPDIR, made earlier by the GCC build, so the Clang run's picture does not test Clang's meshing; see end-to-end-cold.json. Image dropped: byte-identical to renders/sculpt_man_cold-default.png."
+   }
+  },
+  "cloth_banner": {
+   "default": {
+    "wall_s": {
+     "median": 6.6697,
+     "p95": 6.9765,
+     "min": 6.5095,
+     "max": 6.9765,
+     "stdev": 0.1753,
+     "cv": 0.0262,
+     "samples": [
+      6.6697,
+      6.6111,
+      6.9765,
+      6.7369,
+      6.5095
+     ]
+    },
+    "cpu_s": {
+     "median": 14.7784,
+     "p95": 15.055,
+     "min": 14.4817,
+     "max": 15.055,
+     "stdev": 0.2517,
+     "cv": 0.017,
+     "samples": [
+      14.7784,
+      14.5797,
+      15.055,
+      15.0004,
+      14.4817
+     ]
+    },
+    "cpu_utilisation": 2.216,
+    "peak_rss_mib": {
+     "median": 571.0078,
+     "p95": 571.1953,
+     "min": 570.7461,
+     "max": 571.1953,
+     "stdev": 0.1724,
+     "cv": 0.0003,
+     "samples": [
+      571.0039,
+      570.7461,
+      571.1953,
+      571.1328,
+      571.0078
+     ]
+    },
+    "repeats_exactly": true,
+    "repeat_worst": {
+     "same_size": true,
+     "size": [
+      1280,
+      720
+     ],
+     "identical": true,
+     "differing_pixels": 0,
+     "max_abs": 0,
+     "mean_abs": 0.0,
+     "psnr_db": null,
+     "ssim": 1.0,
+     "mean_rgb_a": [
+      119.826,
+      80.294,
+      75.096
+     ],
+     "mean_rgb_b": [
+      119.826,
+      80.294,
+      75.096
+     ]
+    },
+    "image": "docs/performance/renders/cloth_banner-default.png",
+    "native_profile": {
+     "wall_s": 6.3045,
+     "native_cpp_s": 1.6072,
+     "native_cpp_share": 0.2549,
+     "native_calls": {
+      "ashen_cloth": {
+       "calls": 421,
+       "seconds": 1.6072
+      }
+     }
+    }
+   },
+   "clang": {
+    "wall_s": {
+     "median": 6.6769,
+     "p95": 6.6929,
+     "min": 6.4099,
+     "max": 6.6929,
+     "stdev": 0.1196,
+     "cv": 0.0181,
+     "samples": [
+      6.6769,
+      6.6863,
+      6.6929,
+      6.6328,
+      6.4099
+     ]
+    },
+    "cpu_s": {
+     "median": 14.7625,
+     "p95": 14.9253,
+     "min": 14.6889,
+     "max": 14.9253,
+     "stdev": 0.0887,
+     "cv": 0.006,
+     "samples": [
+      14.6889,
+      14.9253,
+      14.7492,
+      14.8135,
+      14.7625
+     ]
+    },
+    "cpu_utilisation": 2.232,
+    "peak_rss_mib": {
+     "median": 571.0078,
+     "p95": 571.1992,
+     "min": 570.8438,
+     "max": 571.1992,
+     "stdev": 0.1458,
+     "cv": 0.0003,
+     "samples": [
+      571.1992,
+      570.8438,
+      571.1055,
+      570.8984,
+      571.0078
+     ]
+    },
+    "repeats_exactly": true,
+    "repeat_worst": {
+     "same_size": true,
+     "size": [
+      1280,
+      720
+     ],
+     "identical": true,
+     "differing_pixels": 0,
+     "max_abs": 0,
+     "mean_abs": 0.0,
+     "psnr_db": null,
+     "ssim": 1.0,
+     "mean_rgb_a": [
+      119.826,
+      80.294,
+      75.096
+     ],
+     "mean_rgb_b": [
+      119.826,
+      80.294,
+      75.096
+     ]
+    },
+    "image": "docs/performance/renders/cloth_banner-clang.png",
+    "native_profile": {
+     "wall_s": 6.5566,
+     "native_cpp_s": 1.6823,
+     "native_cpp_share": 0.2566,
+     "native_calls": {
+      "ashen_cloth": {
+       "calls": 421,
+       "seconds": 1.6823
+      }
+     }
+    },
+    "versus_default": {
+     "same_size": true,
+     "size": [
+      1280,
+      720
+     ],
+     "identical": true,
+     "differing_pixels": 0,
+     "max_abs": 0,
+     "mean_abs": 0.0,
+     "psnr_db": null,
+     "ssim": 1.0,
+     "mean_rgb_a": [
+      119.826,
+      80.294,
+      75.096
+     ],
+     "mean_rgb_b": [
+      119.826,
+      80.294,
+      75.096
+     ]
+    }
+   }
+  },
+  "control_halo": {
+   "default": {
+    "wall_s": {
+     "median": 9.7671,
+     "p95": 9.9065,
+     "min": 9.7196,
+     "max": 9.9065,
+     "stdev": 0.074,
+     "cv": 0.0076,
+     "samples": [
+      9.735,
+      9.7929,
+      9.7196,
+      9.9065,
+      9.7671
+     ]
+    },
+    "cpu_s": {
+     "median": 30.5176,
+     "p95": 31.0641,
+     "min": 30.1118,
+     "max": 31.0641,
+     "stdev": 0.3429,
+     "cv": 0.0112,
+     "samples": [
+      30.6601,
+      30.1118,
+      30.5176,
+      31.0641,
+      30.4961
+     ]
+    },
+    "cpu_utilisation": 3.136,
+    "peak_rss_mib": {
+     "median": 652.6445,
+     "p95": 659.3945,
+     "min": 652.3242,
+     "max": 659.3945,
+     "stdev": 3.7749,
+     "cv": 0.0058,
+     "samples": [
+      659.3945,
+      652.6445,
+      659.25,
+      652.3359,
+      652.3242
+     ]
+    },
+    "repeats_exactly": true,
+    "repeat_worst": {
+     "same_size": true,
+     "size": [
+      1280,
+      720
+     ],
+     "identical": true,
+     "differing_pixels": 0,
+     "max_abs": 0,
+     "mean_abs": 0.0,
+     "psnr_db": null,
+     "ssim": 1.0,
+     "mean_rgb_a": [
+      64.388,
+      68.75,
+      77.044
+     ],
+     "mean_rgb_b": [
+      64.388,
+      68.75,
+      77.044
+     ]
+    },
+    "image": "docs/performance/renders/control_halo-default.png",
+    "native_profile": {
+     "wall_s": 9.6893,
+     "native_cpp_s": 0,
+     "native_cpp_share": 0.0,
+     "native_calls": {}
+    }
+   },
+   "clang": {
+    "wall_s": {
+     "median": 9.8302,
+     "p95": 9.9736,
+     "min": 9.5741,
+     "max": 9.9736,
+     "stdev": 0.1557,
+     "cv": 0.0159,
+     "samples": [
+      9.7653,
+      9.8302,
+      9.5741,
+      9.9736,
+      9.9207
+     ]
+    },
+    "cpu_s": {
+     "median": 30.6525,
+     "p95": 31.1704,
+     "min": 29.9707,
+     "max": 31.1704,
+     "stdev": 0.4711,
+     "cv": 0.0154,
+     "samples": [
+      30.6525,
+      30.2245,
+      29.9707,
+      31.1704,
+      30.7757
+     ]
+    },
+    "cpu_utilisation": 3.125,
+    "peak_rss_mib": {
+     "median": 659.2578,
+     "p95": 659.4492,
+     "min": 659.1914,
+     "max": 659.4492,
+     "stdev": 0.1113,
+     "cv": 0.0002,
+     "samples": [
+      659.4492,
+      659.4062,
+      659.1914,
+      659.2578,
+      659.2461
+     ]
+    },
+    "repeats_exactly": true,
+    "repeat_worst": {
+     "same_size": true,
+     "size": [
+      1280,
+      720
+     ],
+     "identical": true,
+     "differing_pixels": 0,
+     "max_abs": 0,
+     "mean_abs": 0.0,
+     "psnr_db": null,
+     "ssim": 1.0,
+     "mean_rgb_a": [
+      64.388,
+      68.75,
+      77.044
+     ],
+     "mean_rgb_b": [
+      64.388,
+      68.75,
+      77.044
+     ]
+    },
+    "image": "docs/performance/renders/control_halo-clang.png",
+    "native_profile": {
+     "wall_s": 9.6541,
+     "native_cpp_s": 0,
+     "native_cpp_share": 0.0,
+     "native_calls": {}
+    },
+    "versus_default": {
+     "same_size": true,
+     "size": [
+      1280,
+      720
+     ],
+     "identical": true,
+     "differing_pixels": 0,
+     "max_abs": 0,
+     "mean_abs": 0.0,
+     "psnr_db": null,
+     "ssim": 1.0,
+     "mean_rgb_a": [
+      64.388,
+      68.75,
+      77.044
+     ],
+     "mean_rgb_b": [
+      64.388,
+      68.75,
+      77.044
+     ]
+    }
+   }
+  }
+ },
+ "compilers": {
+  "default": {
+   "setup_and_build_s": 6.54,
+   "built_with": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+   "setup_stderr": "Building the native Linux cloth/sculpt/skeletal library\u2026\n"
+  },
+  "clang": {
+   "setup_and_build_s": 5.728,
+   "built_with": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+   "setup_stderr": "Building the native Linux cloth/sculpt/skeletal library\u2026\n"
+  }
+ }
+}

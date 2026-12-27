@@ -1,0 +1,242 @@
+{
+ "runs": 5,
+ "cases": {
+  "sculpt_man_cold": {
+   "default": {
+    "wall_s": {
+     "median": 140.0871,
+     "p95": 142.9511,
+     "min": 139.224,
+     "max": 142.9511,
+     "stdev": 1.5082,
+     "cv": 0.0107,
+     "samples": [
+      142.9511,
+      139.224,
+      140.0871,
+      139.3519,
+      140.5263
+     ]
+    },
+    "cpu_s": {
+     "median": 347.2867,
+     "p95": 354.9479,
+     "min": 343.7989,
+     "max": 354.9479,
+     "stdev": 4.6311,
+     "cv": 0.0133,
+     "samples": [
+      354.9479,
+      343.7989,
+      347.2867,
+      344.1492,
+      350.1324
+     ]
+    },
+    "cpu_utilisation": 2.479,
+    "peak_rss_mib": {
+     "median": 3853.0039,
+     "p95": 3971.1055,
+     "min": 3796.8477,
+     "max": 3971.1055,
+     "stdev": 64.1736,
+     "cv": 0.0166,
+     "samples": [
+      3796.8477,
+      3853.0039,
+      3856.332,
+      3846.2578,
+      3971.1055
+     ]
+    },
+    "repeats_exactly": true,
+    "repeat_worst": {
+     "same_size": true,
+     "size": [
+      1800,
+      1200
+     ],
+     "identical": true,
+     "differing_pixels": 0,
+     "max_abs": 0,
+     "mean_abs": 0.0,
+     "psnr_db": null,
+     "ssim": 1.0,
+     "mean_rgb_a": [
+      149.905,
+      164.149,
+      162.827
+     ],
+     "mean_rgb_b": [
+      149.905,
+      164.149,
+      162.827
+     ]
+    },
+    "image": "docs/performance/renders/sculpt_man_cold-default.png",
+    "native_profile": {
+     "wall_s": 138.7726,
+     "native_cpp_s": 51.4846,
+     "native_cpp_share": 0.371,
+     "native_calls": {
+      "ashen_bend": {
+       "calls": 9,
+       "seconds": 0.1709
+      },
+      "ashen_clay": {
+       "calls": 9,
+       "seconds": 27.7313
+      },
+      "ashen_clay_field": {
+       "calls": 1988,
+       "seconds": 18.3726
+      },
+      "ashen_clay_take": {
+       "calls": 9,
+       "seconds": 0.056
+      },
+      "ashen_clay_wear": {
+       "calls": 2,
+       "seconds": 5.1537
+      }
+     }
+    }
+   },
+   "clang": {
+    "wall_s": {
+     "median": 143.8526,
+     "p95": 149.2179,
+     "min": 136.5417,
+     "max": 149.2179,
+     "stdev": 5.812,
+     "cv": 0.0408,
+     "samples": [
+      149.2179,
+      146.782,
+      143.8526,
+      136.5417,
+      136.6368
+     ]
+    },
+    "cpu_s": {
+     "median": 359.9526,
+     "p95": 370.2013,
+     "min": 338.4027,
+     "max": 370.2013,
+     "stdev": 15.2017,
+     "cv": 0.0429,
+     "samples": [
+      370.2013,
+      366.4011,
+      359.9526,
+      338.7635,
+      338.4027
+     ]
+    },
+    "cpu_utilisation": 2.481,
+    "peak_rss_mib": {
+     "median": 3944.9453,
+     "p95": 3976.4648,
+     "min": 3876.4258,
+     "max": 3976.4648,
+     "stdev": 41.3285,
+     "cv": 0.0105,
+     "samples": [
+      3970.0156,
+      3976.4648,
+      3876.4258,
+      3915.7227,
+      3944.9453
+     ]
+    },
+    "repeats_exactly": true,
+    "repeat_worst": {
+     "same_size": true,
+     "size": [
+      1800,
+      1200
+     ],
+     "identical": true,
+     "differing_pixels": 0,
+     "max_abs": 0,
+     "mean_abs": 0.0,
+     "psnr_db": null,
+     "ssim": 1.0,
+     "mean_rgb_a": [
+      149.919,
+      164.176,
+      162.856
+     ],
+     "mean_rgb_b": [
+      149.919,
+      164.176,
+      162.856
+     ]
+    },
+    "image": "docs/performance/renders/sculpt_man_cold-clang.png",
+    "native_profile": {
+     "wall_s": 138.7593,
+     "native_cpp_s": 49.4217,
+     "native_cpp_share": 0.3562,
+     "native_calls": {
+      "ashen_bend": {
+       "calls": 9,
+       "seconds": 0.1734
+      },
+      "ashen_clay": {
+       "calls": 9,
+       "seconds": 25.4311
+      },
+      "ashen_clay_field": {
+       "calls": 1988,
+       "seconds": 18.3837
+      },
+      "ashen_clay_take": {
+       "calls": 9,
+       "seconds": 0.0625
+      },
+      "ashen_clay_wear": {
+       "calls": 2,
+       "seconds": 5.371
+      }
+     }
+    },
+    "versus_default": {
+     "same_size": true,
+     "size": [
+      1800,
+      1200
+     ],
+     "identical": false,
+     "differing_pixels": 264891,
+     "max_abs": 253,
+     "mean_abs": 0.9151,
+     "psnr_db": 30.835,
+     "ssim": 0.964863,
+     "mean_rgb_a": [
+      149.905,
+      164.149,
+      162.827
+     ],
+     "mean_rgb_b": [
+      149.919,
+      164.176,
+      162.856
+     ]
+    }
+   }
+  }
+ },
+ "compilers": {
+  "default": {
+   "setup_and_build_s": 6.531,
+   "built_with": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0",
+   "setup_stderr": "Building the native Linux cloth/sculpt/skeletal library\u2026\n"
+  },
+  "clang": {
+   "setup_and_build_s": 5.772,
+   "built_with": "Ubuntu clang version 18.1.3 (1ubuntu1)",
+   "setup_stderr": "Building the native Linux cloth/sculpt/skeletal library\u2026\n"
+  }
+ }
+}

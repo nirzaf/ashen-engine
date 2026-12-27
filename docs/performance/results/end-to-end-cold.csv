@@ -1,0 +1,7 @@
+case,compiler,metric,median,p95,stdev,cv,n
+sculpt_man_cold,default,wall_s,140.0871,142.9511,1.5082,0.0107,5
+sculpt_man_cold,default,cpu_s,347.2867,354.9479,4.6311,0.0133,5
+sculpt_man_cold,default,peak_rss_mib,3853.0039,3971.1055,64.1736,0.0166,5
+sculpt_man_cold,clang,wall_s,143.8526,149.2179,5.812,0.0408,5
+sculpt_man_cold,clang,cpu_s,359.9526,370.2013,15.2017,0.0429,5
+sculpt_man_cold,clang,peak_rss_mib,3944.9453,3976.4648,41.3285,0.0105,5

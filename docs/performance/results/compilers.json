@@ -1,0 +1,1182 @@
+{
+ "host": {
+  "machine": "x86_64",
+  "system": "Linux-6.18.44-fc-v5796-x86_64-with-glibc2.39",
+  "cpus": 4,
+  "cpu_model": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "python": "3.13.18"
+ },
+ "settings": {
+  "flags": [
+   "-std=c++17",
+   "-O3",
+   "-pthread",
+   "-Wno-unknown-pragmas",
+   "-Ilinux/native"
+  ],
+  "shared_flags": [
+   "-shared",
+   "-fPIC"
+  ],
+  "runs": 5,
+  "iterations": 7,
+  "warmup": 2,
+  "scale": 1.0,
+  "sources": [
+   "tools/native-bench/native_bench.cpp",
+   "mac/metal/Cloth.cpp",
+   "mac/metal/Clay.cpp",
+   "linux/native/bend.cpp",
+   "linux/native/picture.cpp"
+  ]
+ },
+ "compilers": {
+  "gcc": {
+   "path": "/usr/bin/g++",
+   "version": "g++ (Ubuntu 13.3.0-6ubuntu2~24.04.2) 13.3.0"
+  },
+  "clang": {
+   "path": "/usr/bin/clang++",
+   "version": "Ubuntu clang version 18.1.3 (1ubuntu1)"
+  },
+  "ftlc": {
+   "path": "/home/user/tools/ftlc-0.4.26/bin/ftlc",
+   "version": "ftlc 0.4.26 (x64-linux)"
+  }
+ },
+ "builds": {
+  "gcc": {
+   "compiler": "gcc",
+   "extra_flags": [],
+   "clean_build_s": {
+    "median": 6.659,
+    "p95": 7.063,
+    "min": 6.4649,
+    "max": 7.063,
+    "stdev": 0.2327,
+    "cv": 0.0347,
+    "n": 5,
+    "samples": [
+     6.7705,
+     6.659,
+     6.4649,
+     7.063,
+     6.5484
+    ]
+   },
+   "shared_library": {
+    "supported": true,
+    "clean_build_s": {
+     "median": 5.4628,
+     "p95": 7.3122,
+     "min": 5.2125,
+     "max": 7.3122,
+     "stdev": 0.8509,
+     "cv": 0.146,
+     "n": 5,
+     "samples": [
+      5.2125,
+      5.4099,
+      5.7484,
+      5.4628,
+      7.3122
+     ]
+    },
+    "bytes": 184856
+   },
+   "incremental_build_s": {
+    "median": 1.8285,
+    "p95": 2.4181,
+    "min": 1.5229,
+    "max": 2.4181,
+    "stdev": 0.3604,
+    "cv": 0.1922,
+    "n": 5,
+    "samples": [
+     1.593,
+     1.5229,
+     1.8285,
+     2.4181,
+     2.0127
+    ]
+   },
+   "harness_bytes": 222544,
+   "harness_stripped_bytes": 203128,
+   "static": false,
+   "startup_ms": {
+    "median": 40.1997,
+    "p95": 57.7624,
+    "min": 32.9942,
+    "max": 57.7624,
+    "stdev": 7.0673,
+    "cv": 0.1671,
+    "n": 15,
+    "samples": [
+     36.4789,
+     44.4151,
+     38.9226,
+     36.9617,
+     40.1997,
+     43.7069,
+     32.9942,
+     52.2357,
+     39.8405,
+     41.0611,
+     40.3352,
+     53.9821,
+     36.8388,
+     57.7624,
+     38.7708
+    ]
+   },
+   "harness_wall_s": 2.822,
+   "harness_cpu_s": 5.895,
+   "harness_cpu_utilisation": 2.089,
+   "workloads": {
+    "cloth": {
+     "workload": "cloth",
+     "iterations": 7,
+     "median_ms": 95.9996,
+     "p95_ms": 101.6671,
+     "min_ms": 95.4576,
+     "mean_ms": 96.7145,
+     "stdev_ms": 2.2202,
+     "checksum": "f22c7445d6659315",
+     "samples_ms": [
+      96.5645,
+      95.4576,
+      95.9996,
+      96.1904,
+      95.5851,
+      101.6671,
+      95.5374
+     ]
+    },
+    "bend": {
+     "workload": "bend",
+     "iterations": 7,
+     "median_ms": 12.2786,
+     "p95_ms": 13.8968,
+     "min_ms": 11.8288,
+     "mean_ms": 12.722,
+     "stdev_ms": 0.8327,
+     "checksum": "6b6616f8d94b144d",
+     "samples_ms": [
+      11.8288,
+      13.8968,
+      13.6828,
+      12.0102,
+      12.2786,
+      12.259,
+      13.0979
+     ]
+    },
+    "picture_fill": {
+     "workload": "picture_fill",
+     "iterations": 7,
+     "median_ms": 53.9638,
+     "p95_ms": 57.692,
+     "min_ms": 49.7675,
+     "mean_ms": 53.7793,
+     "stdev_ms": 2.7965,
+     "checksum": "1712329b2b73d827",
+     "samples_ms": [
+      51.9467,
+      49.7675,
+      55.0821,
+      56.2742,
+      53.9638,
+      57.692,
+      51.729
+     ]
+    },
+    "picture_sharpen": {
+     "workload": "picture_sharpen",
+     "iterations": 7,
+     "median_ms": 47.85,
+     "p95_ms": 50.9961,
+     "min_ms": 47.1999,
+     "mean_ms": 48.5566,
+     "stdev_ms": 1.4918,
+     "checksum": "542b1c8fc48ef124",
+     "samples_ms": [
+      48.5226,
+      47.85,
+      50.9961,
+      50.2711,
+      47.1999,
+      47.4705,
+      47.5859
+     ]
+    },
+    "clay_mesh": {
+     "workload": "clay_mesh",
+     "iterations": 7,
+     "median_ms": 27.2517,
+     "p95_ms": 27.5454,
+     "min_ms": 27.0788,
+     "mean_ms": 27.2861,
+     "stdev_ms": 0.1557,
+     "checksum": "2b46e1f659a67cd0",
+     "samples_ms": [
+      27.5454,
+      27.4038,
+      27.1808,
+      27.2517,
+      27.2056,
+      27.0788,
+      27.3367
+     ]
+    },
+    "clay_field": {
+     "workload": "clay_field",
+     "iterations": 7,
+     "median_ms": 49.8889,
+     "p95_ms": 50.7292,
+     "min_ms": 48.9426,
+     "mean_ms": 49.7454,
+     "stdev_ms": 0.6404,
+     "checksum": "c9c44f1a9c06c805",
+     "samples_ms": [
+      49.1234,
+      50.0987,
+      48.9426,
+      50.114,
+      49.8889,
+      49.321,
+      50.7292
+     ]
+    }
+   },
+   "outputs": {
+    "bend_normals.bin": "75b293792f324e3908dcd7d76826b9614903064255de8f03f3c164d63cb58c2d",
+    "bend_points.bin": "9554a5e620e8e0caefa806975973730e9566057f6d219318612595092c09a826",
+    "clay_field.bin": "c04977c220fef8f8f5b62d250d238d61ff943ff499324ccd4a27d1fb6cbbc167",
+    "clay_mesh_ids.bin": "5d77212dd8921345486947f67afa056739d35a27950d58981917cdd7550cddb7",
+    "clay_mesh_points.bin": "48834986876fb827e08b5d64c733060a3ba5e5830ad962ee02c40d4bf8d8ccc5",
+    "cloth.bin": "73dd3727ce9c94a050a626a9f6ef4f773fffe140c9f111e1f6a9f338340c7ff5",
+    "picture_fill.bin": "e2b9b45d6bcdc73f92b9563761d12b05296c65ff93d848d10a9c92ea9ff4d617",
+    "picture_sharpen.bin": "649d32b9d4d5670b2fbe77090caf15fc76715f479d06d2a2ef666036c2d46622"
+   },
+   "peak_rss_mib": 30.4,
+   "versus_reference": {
+    "bend_normals": {
+     "kind": "floats",
+     "values": 480000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.0,
+     "psnr_db": null
+    },
+    "bend_points": {
+     "kind": "floats",
+     "values": 480000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.1335285305976868,
+     "psnr_db": null
+    },
+    "clay_field": {
+     "kind": "floats",
+     "values": 400000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 1000.2861509621143,
+     "psnr_db": null
+    },
+    "clay_mesh_ids": {
+     "kind": "indices",
+     "identical": true
+    },
+    "clay_mesh_points": {
+     "kind": "floats",
+     "values": 77331,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 1.486612468957901,
+     "psnr_db": null
+    },
+    "cloth": {
+     "kind": "floats",
+     "values": 12288,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.4399999380111694,
+     "psnr_db": null
+    },
+    "picture_fill": {
+     "kind": "floats",
+     "values": 786432,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 0.9977889060974121,
+     "psnr_db": null
+    },
+    "picture_sharpen": {
+     "kind": "floats",
+     "values": 1048576,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 0.8921674340963364,
+     "psnr_db": null
+    }
+   }
+  },
+  "clang": {
+   "compiler": "clang",
+   "extra_flags": [],
+   "clean_build_s": {
+    "median": 6.0756,
+    "p95": 6.8561,
+    "min": 5.553,
+    "max": 6.8561,
+    "stdev": 0.4675,
+    "cv": 0.0764,
+    "n": 5,
+    "samples": [
+     5.553,
+     6.0756,
+     6.8561,
+     6.0834,
+     6.0342
+    ]
+   },
+   "shared_library": {
+    "supported": true,
+    "clean_build_s": {
+     "median": 4.7047,
+     "p95": 4.9146,
+     "min": 4.648,
+     "max": 4.9146,
+     "stdev": 0.1336,
+     "cv": 0.028,
+     "n": 5,
+     "samples": [
+      4.9146,
+      4.648,
+      4.6655,
+      4.9131,
+      4.7047
+     ]
+    },
+    "bytes": 142624
+   },
+   "incremental_build_s": {
+    "median": 1.1438,
+    "p95": 1.4439,
+    "min": 0.999,
+    "max": 1.4439,
+    "stdev": 0.1745,
+    "cv": 0.1507,
+    "n": 5,
+    "samples": [
+     1.0373,
+     1.1668,
+     0.999,
+     1.1438,
+     1.4439
+    ]
+   },
+   "harness_bytes": 177904,
+   "harness_stripped_bytes": 162704,
+   "static": false,
+   "startup_ms": {
+    "median": 45.0304,
+    "p95": 67.968,
+    "min": 36.7369,
+    "max": 67.968,
+    "stdev": 7.3007,
+    "cv": 0.1544,
+    "n": 15,
+    "samples": [
+     45.995,
+     44.3512,
+     45.0061,
+     45.0304,
+     59.603,
+     45.0765,
+     44.9581,
+     67.968,
+     46.0617,
+     44.7553,
+     45.0101,
+     36.7369,
+     45.2279,
+     48.7017,
+     44.9874
+    ]
+   },
+   "harness_wall_s": 2.736,
+   "harness_cpu_s": 5.507,
+   "harness_cpu_utilisation": 2.013,
+   "workloads": {
+    "cloth": {
+     "workload": "cloth",
+     "iterations": 7,
+     "median_ms": 95.5277,
+     "p95_ms": 96.1342,
+     "min_ms": 95.2599,
+     "mean_ms": 95.6209,
+     "stdev_ms": 0.3668,
+     "checksum": "f22c7445d6659315",
+     "samples_ms": [
+      95.564,
+      95.4159,
+      95.2599,
+      95.5277,
+      95.3107,
+      96.1342,
+      96.1341
+     ]
+    },
+    "bend": {
+     "workload": "bend",
+     "iterations": 7,
+     "median_ms": 14.9636,
+     "p95_ms": 15.4439,
+     "min_ms": 13.9393,
+     "mean_ms": 14.6715,
+     "stdev_ms": 0.6158,
+     "checksum": "6b6616f8d94b144d",
+     "samples_ms": [
+      15.1627,
+      14.9636,
+      15.0148,
+      13.9958,
+      14.1802,
+      13.9393,
+      15.4439
+     ]
+    },
+    "picture_fill": {
+     "workload": "picture_fill",
+     "iterations": 7,
+     "median_ms": 57.258,
+     "p95_ms": 61.1234,
+     "min_ms": 50.5408,
+     "mean_ms": 56.6627,
+     "stdev_ms": 3.8029,
+     "checksum": "1712329b2b73d827",
+     "samples_ms": [
+      60.5247,
+      61.1234,
+      58.5003,
+      57.258,
+      50.5408,
+      54.2684,
+      54.4229
+     ]
+    },
+    "picture_sharpen": {
+     "workload": "picture_sharpen",
+     "iterations": 7,
+     "median_ms": 49.5572,
+     "p95_ms": 53.678,
+     "min_ms": 47.0292,
+     "mean_ms": 49.4627,
+     "stdev_ms": 2.1419,
+     "checksum": "542b1c8fc48ef124",
+     "samples_ms": [
+      49.9875,
+      49.5572,
+      49.7006,
+      47.0292,
+      48.0705,
+      48.2158,
+      53.678
+     ]
+    },
+    "clay_mesh": {
+     "workload": "clay_mesh",
+     "iterations": 7,
+     "median_ms": 15.7769,
+     "p95_ms": 16.9705,
+     "min_ms": 15.1875,
+     "mean_ms": 15.8592,
+     "stdev_ms": 0.5699,
+     "checksum": "2b46e1f659a67cd0",
+     "samples_ms": [
+      15.7769,
+      15.5507,
+      15.1875,
+      15.5216,
+      16.0548,
+      15.9522,
+      16.9705
+     ]
+    },
+    "clay_field": {
+     "workload": "clay_field",
+     "iterations": 7,
+     "median_ms": 44.5907,
+     "p95_ms": 45.7522,
+     "min_ms": 42.6281,
+     "mean_ms": 44.501,
+     "stdev_ms": 1.079,
+     "checksum": "c9c44f1a9c06c805",
+     "samples_ms": [
+      44.5907,
+      43.8032,
+      44.1917,
+      45.7522,
+      45.5324,
+      45.0089,
+      42.6281
+     ]
+    }
+   },
+   "outputs": {
+    "bend_normals.bin": "75b293792f324e3908dcd7d76826b9614903064255de8f03f3c164d63cb58c2d",
+    "bend_points.bin": "9554a5e620e8e0caefa806975973730e9566057f6d219318612595092c09a826",
+    "clay_field.bin": "c04977c220fef8f8f5b62d250d238d61ff943ff499324ccd4a27d1fb6cbbc167",
+    "clay_mesh_ids.bin": "5d77212dd8921345486947f67afa056739d35a27950d58981917cdd7550cddb7",
+    "clay_mesh_points.bin": "48834986876fb827e08b5d64c733060a3ba5e5830ad962ee02c40d4bf8d8ccc5",
+    "cloth.bin": "73dd3727ce9c94a050a626a9f6ef4f773fffe140c9f111e1f6a9f338340c7ff5",
+    "picture_fill.bin": "e2b9b45d6bcdc73f92b9563761d12b05296c65ff93d848d10a9c92ea9ff4d617",
+    "picture_sharpen.bin": "649d32b9d4d5670b2fbe77090caf15fc76715f479d06d2a2ef666036c2d46622"
+   },
+   "peak_rss_mib": 30.4,
+   "versus_reference": {
+    "bend_normals": {
+     "kind": "floats",
+     "values": 480000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.0,
+     "psnr_db": null
+    },
+    "bend_points": {
+     "kind": "floats",
+     "values": 480000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.1335285305976868,
+     "psnr_db": null
+    },
+    "clay_field": {
+     "kind": "floats",
+     "values": 400000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 1000.2861509621143,
+     "psnr_db": null
+    },
+    "clay_mesh_ids": {
+     "kind": "indices",
+     "identical": true
+    },
+    "clay_mesh_points": {
+     "kind": "floats",
+     "values": 77331,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 1.486612468957901,
+     "psnr_db": null
+    },
+    "cloth": {
+     "kind": "floats",
+     "values": 12288,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.4399999380111694,
+     "psnr_db": null
+    },
+    "picture_fill": {
+     "kind": "floats",
+     "values": 786432,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 0.9977889060974121,
+     "psnr_db": null
+    },
+    "picture_sharpen": {
+     "kind": "floats",
+     "values": 1048576,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 0.8921674340963364,
+     "psnr_db": null
+    }
+   }
+  },
+  "ftlc": {
+   "compiler": "ftlc",
+   "extra_flags": [
+    "-march=x86-64"
+   ],
+   "clean_build_s": {
+    "median": 0.1302,
+    "p95": 0.1381,
+    "min": 0.1218,
+    "max": 0.1381,
+    "stdev": 0.0061,
+    "cv": 0.0476,
+    "n": 5,
+    "samples": [
+     0.1218,
+     0.1303,
+     0.1302,
+     0.1253,
+     0.1381
+    ]
+   },
+   "shared_library": {
+    "supported": false,
+    "error": "ftlc: error: '-shared': FTLC does not support shared libraries (it writes static executables)"
+   },
+   "incremental_build_s": {
+    "median": 0.1509,
+    "p95": 0.1554,
+    "min": 0.1456,
+    "max": 0.1554,
+    "stdev": 0.0037,
+    "cv": 0.0246,
+    "n": 5,
+    "samples": [
+     0.1554,
+     0.1456,
+     0.1532,
+     0.1509,
+     0.1496
+    ]
+   },
+   "harness_bytes": 283904,
+   "static": true,
+   "startup_ms": {
+    "median": 52.3995,
+    "p95": 73.4621,
+    "min": 41.6803,
+    "max": 73.4621,
+    "stdev": 8.2254,
+    "cv": 0.1534,
+    "n": 15,
+    "samples": [
+     69.807,
+     52.5876,
+     52.8789,
+     53.7671,
+     52.0235,
+     73.4621,
+     52.2301,
+     53.7241,
+     52.3995,
+     42.6362,
+     41.6803,
+     52.3613,
+     49.6788,
+     51.7452,
+     53.462
+    ]
+   },
+   "harness_wall_s": 3.823,
+   "harness_cpu_s": 8.674,
+   "harness_cpu_utilisation": 2.269,
+   "workloads": {
+    "cloth": {
+     "workload": "cloth",
+     "iterations": 7,
+     "median_ms": 149.4002,
+     "p95_ms": 176.7997,
+     "min_ms": 137.9033,
+     "mean_ms": 156.0492,
+     "stdev_ms": 18.4978,
+     "checksum": "f22c7445d6659315",
+     "samples_ms": [
+      140.8591,
+      138.0531,
+      137.9033,
+      149.4002,
+      176.7997,
+      175.4648,
+      173.8641
+     ]
+    },
+    "bend": {
+     "workload": "bend",
+     "iterations": 7,
+     "median_ms": 17.173,
+     "p95_ms": 19.0058,
+     "min_ms": 16.408,
+     "mean_ms": 17.4985,
+     "stdev_ms": 0.9107,
+     "checksum": "6b6616f8d94b144d",
+     "samples_ms": [
+      16.8738,
+      17.173,
+      19.0058,
+      18.3753,
+      17.6366,
+      17.0172,
+      16.408
+     ]
+    },
+    "picture_fill": {
+     "workload": "picture_fill",
+     "iterations": 7,
+     "median_ms": 49.2319,
+     "p95_ms": 52.7148,
+     "min_ms": 48.0628,
+     "mean_ms": 49.9841,
+     "stdev_ms": 1.6757,
+     "checksum": "1712329b2b73d827",
+     "samples_ms": [
+      49.2319,
+      49.1555,
+      48.6278,
+      48.0628,
+      51.4633,
+      52.7148,
+      50.6326
+     ]
+    },
+    "picture_sharpen": {
+     "workload": "picture_sharpen",
+     "iterations": 7,
+     "median_ms": 106.7041,
+     "p95_ms": 107.8427,
+     "min_ms": 103.8016,
+     "mean_ms": 106.2852,
+     "stdev_ms": 1.4613,
+     "checksum": "c765e6d527f86fcb",
+     "samples_ms": [
+      105.8859,
+      107.1907,
+      107.8427,
+      105.0483,
+      106.7041,
+      107.5232,
+      103.8016
+     ]
+    },
+    "clay_mesh": {
+     "workload": "clay_mesh",
+     "iterations": 7,
+     "median_ms": 27.1176,
+     "p95_ms": 28.2557,
+     "min_ms": 26.4393,
+     "mean_ms": 27.294,
+     "stdev_ms": 0.656,
+     "checksum": "2b46e1f659a67cd0",
+     "samples_ms": [
+      27.5874,
+      27.0326,
+      28.2557,
+      27.9211,
+      27.1176,
+      26.4393,
+      26.7039
+     ]
+    },
+    "clay_field": {
+     "workload": "clay_field",
+     "iterations": 7,
+     "median_ms": 44.4208,
+     "p95_ms": 50.2402,
+     "min_ms": 43.2407,
+     "mean_ms": 45.1009,
+     "stdev_ms": 2.3406,
+     "checksum": "c9c44f1a9c06c805",
+     "samples_ms": [
+      44.212,
+      44.4257,
+      44.4208,
+      43.97,
+      43.2407,
+      45.1968,
+      50.2402
+     ]
+    }
+   },
+   "outputs": {
+    "bend_normals.bin": "75b293792f324e3908dcd7d76826b9614903064255de8f03f3c164d63cb58c2d",
+    "bend_points.bin": "9554a5e620e8e0caefa806975973730e9566057f6d219318612595092c09a826",
+    "clay_field.bin": "c04977c220fef8f8f5b62d250d238d61ff943ff499324ccd4a27d1fb6cbbc167",
+    "clay_mesh_ids.bin": "5d77212dd8921345486947f67afa056739d35a27950d58981917cdd7550cddb7",
+    "clay_mesh_points.bin": "48834986876fb827e08b5d64c733060a3ba5e5830ad962ee02c40d4bf8d8ccc5",
+    "cloth.bin": "73dd3727ce9c94a050a626a9f6ef4f773fffe140c9f111e1f6a9f338340c7ff5",
+    "picture_fill.bin": "e2b9b45d6bcdc73f92b9563761d12b05296c65ff93d848d10a9c92ea9ff4d617",
+    "picture_sharpen.bin": "27e672e2e01ff160241d9877bb67384d88967f7bde8540e346daa765f16ca5b9"
+   },
+   "peak_rss_mib": 42.7,
+   "versus_reference": {
+    "bend_normals": {
+     "kind": "floats",
+     "values": 480000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.0,
+     "psnr_db": null
+    },
+    "bend_points": {
+     "kind": "floats",
+     "values": 480000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.1335285305976868,
+     "psnr_db": null
+    },
+    "clay_field": {
+     "kind": "floats",
+     "values": 400000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 1000.2861509621143,
+     "psnr_db": null
+    },
+    "clay_mesh_ids": {
+     "kind": "indices",
+     "identical": true
+    },
+    "clay_mesh_points": {
+     "kind": "floats",
+     "values": 77331,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 1.486612468957901,
+     "psnr_db": null
+    },
+    "cloth": {
+     "kind": "floats",
+     "values": 12288,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.4399999380111694,
+     "psnr_db": null
+    },
+    "picture_fill": {
+     "kind": "floats",
+     "values": 786432,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 0.9977889060974121,
+     "psnr_db": null
+    },
+    "picture_sharpen": {
+     "kind": "floats",
+     "values": 1048576,
+     "identical": false,
+     "differing": 1,
+     "max_abs": 2.9802322387695312e-08,
+     "max_rel": 6.435209347012872e-08,
+     "range": 0.8921674340963364,
+     "psnr_db": 209.73
+    }
+   }
+  },
+  "ftlc-haswell": {
+   "compiler": "ftlc",
+   "extra_flags": [],
+   "clean_build_s": {
+    "median": 0.1132,
+    "p95": 0.1202,
+    "min": 0.1105,
+    "max": 0.1202,
+    "stdev": 0.0039,
+    "cv": 0.0342,
+    "n": 5,
+    "samples": [
+     0.1132,
+     0.1132,
+     0.111,
+     0.1202,
+     0.1105
+    ]
+   },
+   "shared_library": {
+    "supported": false,
+    "error": "ftlc: error: '-shared': FTLC does not support shared libraries (it writes static executables)"
+   },
+   "incremental_build_s": {
+    "median": 0.1469,
+    "p95": 0.1563,
+    "min": 0.124,
+    "max": 0.1563,
+    "stdev": 0.0124,
+    "cv": 0.087,
+    "n": 5,
+    "samples": [
+     0.124,
+     0.1361,
+     0.1563,
+     0.1469,
+     0.147
+    ]
+   },
+   "harness_bytes": 249024,
+   "static": true,
+   "startup_ms": {
+    "median": 65.6265,
+    "p95": 89.0975,
+    "min": 47.8004,
+    "max": 89.0975,
+    "stdev": 12.8308,
+    "cv": 0.1939,
+    "n": 15,
+    "samples": [
+     54.7558,
+     54.6776,
+     83.1953,
+     75.9411,
+     59.8616,
+     65.6265,
+     51.7141,
+     69.6656,
+     84.308,
+     73.3271,
+     66.2061,
+     61.7074,
+     89.0975,
+     54.6554,
+     47.8004
+    ]
+   },
+   "harness_wall_s": 3.885,
+   "harness_cpu_s": 8.247,
+   "harness_cpu_utilisation": 2.123,
+   "workloads": {
+    "cloth": {
+     "workload": "cloth",
+     "iterations": 7,
+     "median_ms": 141.1041,
+     "p95_ms": 230.9736,
+     "min_ms": 133.5955,
+     "mean_ms": 159.6212,
+     "stdev_ms": 39.0613,
+     "checksum": "f22c7445d6659315",
+     "samples_ms": [
+      230.9736,
+      198.6744,
+      144.6051,
+      141.1041,
+      133.5955,
+      134.1926,
+      134.2031
+     ]
+    },
+    "bend": {
+     "workload": "bend",
+     "iterations": 7,
+     "median_ms": 18.0443,
+     "p95_ms": 29.6055,
+     "min_ms": 15.7266,
+     "mean_ms": 19.2681,
+     "stdev_ms": 4.7869,
+     "checksum": "6b6616f8d94b144d",
+     "samples_ms": [
+      18.5133,
+      18.0443,
+      17.4284,
+      19.8037,
+      29.6055,
+      15.755,
+      15.7266
+     ]
+    },
+    "picture_fill": {
+     "workload": "picture_fill",
+     "iterations": 7,
+     "median_ms": 53.4832,
+     "p95_ms": 62.9096,
+     "min_ms": 51.4997,
+     "mean_ms": 55.6208,
+     "stdev_ms": 4.7285,
+     "checksum": "1712329b2b73d827",
+     "samples_ms": [
+      61.6129,
+      53.4832,
+      62.9096,
+      51.5533,
+      51.4997,
+      52.9907,
+      55.2961
+     ]
+    },
+    "picture_sharpen": {
+     "workload": "picture_sharpen",
+     "iterations": 7,
+     "median_ms": 86.5271,
+     "p95_ms": 90.4956,
+     "min_ms": 84.2257,
+     "mean_ms": 86.792,
+     "stdev_ms": 2.1195,
+     "checksum": "c765e6d527f86fcb",
+     "samples_ms": [
+      87.7662,
+      86.2974,
+      86.5271,
+      84.6205,
+      87.6117,
+      90.4956,
+      84.2257
+     ]
+    },
+    "clay_mesh": {
+     "workload": "clay_mesh",
+     "iterations": 7,
+     "median_ms": 28.0218,
+     "p95_ms": 28.6888,
+     "min_ms": 27.1492,
+     "mean_ms": 27.9171,
+     "stdev_ms": 0.5372,
+     "checksum": "2b46e1f659a67cd0",
+     "samples_ms": [
+      28.0218,
+      27.7807,
+      28.6888,
+      28.2062,
+      27.34,
+      28.2331,
+      27.1492
+     ]
+    },
+    "clay_field": {
+     "workload": "clay_field",
+     "iterations": 7,
+     "median_ms": 41.3779,
+     "p95_ms": 41.9191,
+     "min_ms": 40.8747,
+     "mean_ms": 41.3147,
+     "stdev_ms": 0.3666,
+     "checksum": "c9c44f1a9c06c805",
+     "samples_ms": [
+      41.5406,
+      40.8747,
+      41.3837,
+      41.3779,
+      41.9191,
+      41.2131,
+      40.8936
+     ]
+    }
+   },
+   "outputs": {
+    "bend_normals.bin": "75b293792f324e3908dcd7d76826b9614903064255de8f03f3c164d63cb58c2d",
+    "bend_points.bin": "9554a5e620e8e0caefa806975973730e9566057f6d219318612595092c09a826",
+    "clay_field.bin": "c04977c220fef8f8f5b62d250d238d61ff943ff499324ccd4a27d1fb6cbbc167",
+    "clay_mesh_ids.bin": "5d77212dd8921345486947f67afa056739d35a27950d58981917cdd7550cddb7",
+    "clay_mesh_points.bin": "48834986876fb827e08b5d64c733060a3ba5e5830ad962ee02c40d4bf8d8ccc5",
+    "cloth.bin": "73dd3727ce9c94a050a626a9f6ef4f773fffe140c9f111e1f6a9f338340c7ff5",
+    "picture_fill.bin": "e2b9b45d6bcdc73f92b9563761d12b05296c65ff93d848d10a9c92ea9ff4d617",
+    "picture_sharpen.bin": "27e672e2e01ff160241d9877bb67384d88967f7bde8540e346daa765f16ca5b9"
+   },
+   "peak_rss_mib": 42.7,
+   "versus_reference": {
+    "bend_normals": {
+     "kind": "floats",
+     "values": 480000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.0,
+     "psnr_db": null
+    },
+    "bend_points": {
+     "kind": "floats",
+     "values": 480000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.1335285305976868,
+     "psnr_db": null
+    },
+    "clay_field": {
+     "kind": "floats",
+     "values": 400000,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 1000.2861509621143,
+     "psnr_db": null
+    },
+    "clay_mesh_ids": {
+     "kind": "indices",
+     "identical": true
+    },
+    "clay_mesh_points": {
+     "kind": "floats",
+     "values": 77331,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 1.486612468957901,
+     "psnr_db": null
+    },
+    "cloth": {
+     "kind": "floats",
+     "values": 12288,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 2.4399999380111694,
+     "psnr_db": null
+    },
+    "picture_fill": {
+     "kind": "floats",
+     "values": 786432,
+     "identical": true,
+     "differing": 0,
+     "max_abs": 0.0,
+     "max_rel": 0.0,
+     "range": 0.9977889060974121,
+     "psnr_db": null
+    },
+    "picture_sharpen": {
+     "kind": "floats",
+     "values": 1048576,
+     "identical": false,
+     "differing": 1,
+     "max_abs": 2.9802322387695312e-08,
+     "max_rel": 6.435209347012872e-08,
+     "range": 0.8921674340963364,
+     "psnr_db": 209.73
+    }
+   }
+  }
+ },
+ "reference": "gcc"
+}

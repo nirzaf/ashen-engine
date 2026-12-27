@@ -1,0 +1,51 @@
+build,compiler,flags,metric,median,p95,stdev,n,unit
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,clean_build_harness,6.659,7.063,0.2327,5,s
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,clean_build_shared_library,5.4628,7.3122,0.8509,5,s
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,incremental_build,1.8285,2.4181,0.3604,5,s
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,startup,40.1997,57.7624,7.0673,15,ms
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_cloth,95.9996,101.6671,2.2202,7,ms
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_bend,12.2786,13.8968,0.8327,7,ms
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_picture_fill,53.9638,57.692,2.7965,7,ms
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_picture_sharpen,47.85,50.9961,1.4918,7,ms
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_clay_mesh,27.2517,27.5454,0.1557,7,ms
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_clay_field,49.8889,50.7292,0.6404,7,ms
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,harness_bytes,222544,,,1,bytes
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,harness_stripped_bytes,203128,,,1,bytes
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,peak_rss_mib,30.4,,,1,MiB
+gcc,gcc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,shared_library_bytes,184856,,,1,bytes
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,clean_build_harness,6.0756,6.8561,0.4675,5,s
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,clean_build_shared_library,4.7047,4.9146,0.1336,5,s
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,incremental_build,1.1438,1.4439,0.1745,5,s
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,startup,45.0304,67.968,7.3007,15,ms
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_cloth,95.5277,96.1342,0.3668,7,ms
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_bend,14.9636,15.4439,0.6158,7,ms
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_picture_fill,57.258,61.1234,3.8029,7,ms
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_picture_sharpen,49.5572,53.678,2.1419,7,ms
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_clay_mesh,15.7769,16.9705,0.5699,7,ms
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_clay_field,44.5907,45.7522,1.079,7,ms
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,harness_bytes,177904,,,1,bytes
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,harness_stripped_bytes,162704,,,1,bytes
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,peak_rss_mib,30.4,,,1,MiB
+clang,clang,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,shared_library_bytes,142624,,,1,bytes
+ftlc,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native -march=x86-64,clean_build_harness,0.1302,0.1381,0.0061,5,s
+ftlc,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native -march=x86-64,incremental_build,0.1509,0.1554,0.0037,5,s
+ftlc,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native -march=x86-64,startup,52.3995,73.4621,8.2254,15,ms
+ftlc,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native -march=x86-64,run_cloth,149.4002,176.7997,18.4978,7,ms
+ftlc,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native -march=x86-64,run_bend,17.173,19.0058,0.9107,7,ms
+ftlc,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native -march=x86-64,run_picture_fill,49.2319,52.7148,1.6757,7,ms
+ftlc,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native -march=x86-64,run_picture_sharpen,106.7041,107.8427,1.4613,7,ms
+ftlc,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native -march=x86-64,run_clay_mesh,27.1176,28.2557,0.656,7,ms
+ftlc,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native -march=x86-64,run_clay_field,44.4208,50.2402,2.3406,7,ms
+ftlc,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native -march=x86-64,harness_bytes,283904,,,1,bytes
+ftlc,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native -march=x86-64,peak_rss_mib,42.7,,,1,MiB
+ftlc-haswell,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,clean_build_harness,0.1132,0.1202,0.0039,5,s
+ftlc-haswell,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,incremental_build,0.1469,0.1563,0.0124,5,s
+ftlc-haswell,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,startup,65.6265,89.0975,12.8308,15,ms
+ftlc-haswell,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_cloth,141.1041,230.9736,39.0613,7,ms
+ftlc-haswell,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_bend,18.0443,29.6055,4.7869,7,ms
+ftlc-haswell,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_picture_fill,53.4832,62.9096,4.7285,7,ms
+ftlc-haswell,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_picture_sharpen,86.5271,90.4956,2.1195,7,ms
+ftlc-haswell,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_clay_mesh,28.0218,28.6888,0.5372,7,ms
+ftlc-haswell,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,run_clay_field,41.3779,41.9191,0.3666,7,ms
+ftlc-haswell,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,harness_bytes,249024,,,1,bytes
+ftlc-haswell,ftlc,-std=c++17 -O3 -pthread -Wno-unknown-pragmas -Ilinux/native,peak_rss_mib,42.7,,,1,MiB

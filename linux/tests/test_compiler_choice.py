@@ -113,8 +113,9 @@ class CompilerChoice(unittest.TestCase):
 @unittest.skipUnless(shutil.which("g++"), "needs g++")
 @unittest.skipUnless(os.uname().machine in ("x86_64", "amd64"), "x86-64 only: on arm64 GCC fuses multiply-adds by default")
 class SameNumbersFromEveryCompiler(unittest.TestCase):
-    """The native code is plain IEEE float arithmetic without fast-math. On baseline x86-64 there is no fused
-    multiply-add to contract into, so every build must give the same bits."""
+    """The harness's synthetic workloads must give the same bits from GCC and Clang on baseline x86-64 (no fused
+    multiply-add to contract into, no fast-math). A real sculpture can still differ under Clang's default
+    floating-point model: see docs/performance/ftlc-benchmarks.md#why-clangs-sculpture-differs."""
 
     def build_and_run(self, cxx, folder, extra=()):
         exe = folder / Path(cxx).name
