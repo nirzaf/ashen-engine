@@ -59,7 +59,7 @@ jobs:
             --runs 3 --iterations 5 --scale 0.5 --out "results/compilers-${{ matrix.os }}"
       - name: Summary
         if: always()
-        run: python3 tools/native-bench/summarise.py results/*.json >> "$GITHUB_STEP_SUMMARY"
+        run: python3 tools/native-bench/summarise.py results/*.json | tee -a "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@v7
         if: always()
         with:
