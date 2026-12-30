@@ -10,6 +10,7 @@ import sys
 import json
 import re
 import shutil
+import os
 from pathlib import Path
 import tempfile
 from time import perf_counter
@@ -396,6 +397,8 @@ class Drawing(Reader):
         """Draw this shot from here on, or the same one after something in it was changed. What the chip holds stays there."""
         self.passed, self.straights, self.heard, self.thin, self.asked = {}, {}, {}, {}, None
         self.paths, self.lenses, self.next_pose = {}, {}, None
+        # ASHEN_HAIR_STEADY=1 keeps the same strands from cut to cut, as fine as the nearest of the shot needs.
+        self.steady = {} if os.environ.get("ASHEN_HAIR_STEADY") == "1" else None
         self.weather, self.framed, self.held, self.slow = self.facts = {}, {}, {}, {}             # by the second
         self.shot, plan = shot, self.plan
         prepare(shot,plan,self.action)
@@ -561,7 +564,7 @@ class Drawing(Reader):
                 seen(scene,camera,self.size[0]/self.size[1],high)
                 if not most or high < 24 or sum(drawn(o) for o in scene.objects) <= most: break
                 high *= .75
-        if self.refine: self.refine.seen(scene, camera, self.near)             # goes by the place of each thing in the list
+        if self.refine: self.refine.seen(scene, camera, self.near, self.steady.get(getattr(self, "cut", None)) if self.steady else None)             # goes by the place of each thing in the list
         if most and sum(map(drawn, scene.objects)) > most:
             from .lighter import afar
             afar(scene, camera, self.plan["internal"][1], most, drawn)
@@ -599,6 +602,8 @@ class Drawing(Reader):
 
     def survey(self, t, lo, hi):
         """Learn how the camera goes between two cuts, before the first picture there."""
+        # Before any pose of the shot is made, and also by a helper that was given the survey of the camera.
+        if self.steady is not None and self.refine and lo not in self.steady: self.steady[lo] = self.finest(lo, hi)
         if lo in self.paths:
             return
         first = lo if self.memory else t
@@ -621,6 +626,11 @@ class Drawing(Reader):
                 path = [p for i,p in enumerate(path) if not i or p!=path[i-1]]           # a camera that rests is in one place
                 self.paths[lo] = [path[round(i)] for i in np.linspace(0,len(path)-1,min(256,max(2,len(path))))]
             if not self.memory: self.next_pose = None                               # the walk may have found another lens for it
+
+    def finest(self, lo, hi):
+        """Look through a shot from one cut to the next, twice a second, for the finest its strands need to be."""
+        end = max(lo, hi-1.e-5)
+        return self.refine.finest(self.shot.frame(float(t)) for t in np.linspace(lo, end, max(2, int(np.ceil((end-lo)*2))+1)))
 
     def told(self, lo, t, pose):
         """Keep whether there is thin cloth at this moment."""

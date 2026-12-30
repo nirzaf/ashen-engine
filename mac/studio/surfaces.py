@@ -2,6 +2,7 @@
 from copy import copy
 from functools import lru_cache
 import math
+import os
 
 import numpy as np
 from ashen_core import Mesh
@@ -187,6 +188,21 @@ def raised(mesh,code,size,up,eye,reach):
     return settle(result)
 
 
+def far_hair(asked):
+    """ASHEN_HAIR_COARSER as (how much, from which dot in metres), or None. "1.5" asks for half as much again of a
+    strand part in one dot from 1.2 mm a dot on, where a head is about as large as from the waist up in a Full HD
+    picture; "2,2.5" for twice as much from 2.5 mm on. Nearer, strands stay as they are."""
+    if not asked:
+        return None
+    try:
+        much, start, *more = (*map(float, asked.split(",")), *([1.2] if "," not in asked else []))
+    except ValueError:
+        more = [None]
+    if more or not (1 <= much < 100 and 0 < start < 1000):
+        raise ValueError('ASHEN_HAIR_COARSER is "how much" or "how much,from how many mm a dot", how much at least 1')
+    return much, start*.001
+
+
 class Refinement:
     CROWD = 250000                                  # triangles that finer cuts may add to one swarm. Ray tracing slows with each
 
@@ -198,6 +214,7 @@ class Refinement:
         # Arbitrary Python animation has no enumerable camera tracks. Use
         # the target size for a stable detail level without running it ahead.
         self.height = height
+        self.coarser = far_hair(os.environ.get("ASHEN_HAIR_COARSER"))
         # Copies near the camera are cut finer than those far away.
         self.levels = {}
         for key, pixels in self.radii.items():
@@ -247,8 +264,36 @@ class Refinement:
                 refined, limited, remaining = refined+done*many(obj), limited+(not done)*many(obj), remaining-spent
         return dict(base_triangles=base, refined=refined, budget_limited=limited)
 
-    def seen(self, scene, camera, chosen):
-        """Sculptures in as many points as this camera can show. `chosen` keeps what was picked for one frame, so all its poses match."""
+    def nearest(self, obj, across, depth):
+        """How much of the nearest of an object one dot of the picture holds, at its own size."""
+        box = np.stack(obj.mesh.ends)[[[0,0,0],[0,0,1],[0,1,0],[0,1,1],[1,0,0],[1,0,1],[1,1,0],[1,1,1]],[0,1,2]]
+        M = obj.records[:,:12].reshape(-1,3,4) if hasattr(obj, "records") else np.column_stack((obj.transform, obj.position))[None]
+        near = ((box @ M[:,:,:3].transpose(0,2,1)+M[:,None,:,3]) @ depth[:3]+depth[3]).min(1)
+        return float((np.maximum(near, 0)/np.linalg.norm(M[:,:,:3], axis=1).max(1)).min(initial=np.inf)/across)
+
+    def strand_dot(self, dot):
+        """The dot a strand part is made for. ASHEN_HAIR_COARSER takes a larger one far off, growing without a step."""
+        if not self.coarser:
+            return dot
+        much, start = self.coarser
+        w = min(max((dot/start-1)/.4, 0), 1)
+        return dot*(1+(much-1)*w*w*(3-2*w))
+
+    def finest(self, views):
+        """The finest dot every strand part needs in any of some views, each a scene and its camera, by its place
+        in the list. A shot that is looked through so keeps the same strands all the way, and they never jump."""
+        out = {}
+        for scene, camera in views:
+            m = camera.matrix(1.)
+            across = np.linalg.norm(m[1, :3])*self.height/2
+            for k, obj in enumerate(scene.objects):
+                if getattr(obj.mesh, "alive", 0) == 11 and hasattr(obj.mesh, "seen"):
+                    out[k] = min(out.get(k, np.inf), self.nearest(obj, across, m[3]))
+        return out
+
+    def seen(self, scene, camera, chosen, finest=None):
+        """Sculptures in as many points as this camera can show. `chosen` keeps what was picked for one frame, so all its poses match.
+        `finest` gives strand parts one dot for a whole shot, see Refinement.finest."""
         m = camera.matrix(1.)
         across, depth, ask = np.linalg.norm(m[1, :3])*self.height/2, m[3], {}
         for k, obj in enumerate(scene.objects):
@@ -269,13 +314,14 @@ class Refinement:
             if not hasattr(obj.mesh, "seen"):
                 continue
             if k not in chosen:
-                box = np.stack(obj.mesh.ends)[[[0,0,0],[0,0,1],[0,1,0],[0,1,1],[1,0,0],[1,0,1],[1,1,0],[1,1,1]],[0,1,2]]
-                M = obj.records[:,:12].reshape(-1,3,4) if hasattr(obj, "records") else np.column_stack((obj.transform, obj.position))[None]
-                near = ((box @ M[:,:,:3].transpose(0,2,1)+M[:,None,:,3]) @ depth[:3]+depth[3]).min(1)
-                chosen[k] = float((np.maximum(near, 0)/np.linalg.norm(M[:,:,:3], axis=1).max(1)).min(initial=np.inf)/across)
+                chosen[k] = self.nearest(obj, across, depth)
+            dot = chosen[k]
+            if getattr(obj.mesh,"alive",0)==11:
+                if finest: dot = min(dot, finest.get(k, dot))
+                dot = self.strand_dot(dot)
             # A ribbon covers several hairs at camera distance. Keep it about one pixel wide.
             strand = getattr(scene,"daylight",0) and getattr(obj.mesh,"alive",0)==11
-            ask.setdefault(id(getattr(obj.mesh,"rest",obj.mesh)),[]).append((k,obj,chosen[k]*(4 if strand else 1)))
+            ask.setdefault(id(getattr(obj.mesh,"rest",obj.mesh)),[]).append((k,obj,dot*(4 if strand else 1)))
         # The parts of a sculpture side by side, poses of the same part one after another. Once laid out they are only looked up.
         new = any("made" not in vars(getattr(some[0][1].mesh,"rest",some[0][1].mesh)) for some in ask.values())
         for some in (together if new else map)(lambda some: [(k,obj,obj.mesh.seen(dot)) for k,obj,dot in some],ask.values()):
