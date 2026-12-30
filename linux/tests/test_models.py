@@ -205,7 +205,7 @@ class ImportedModels(unittest.TestCase):
             self.assertFalse(x.flags.writeable)
         with Renderer(64, 36, 128, 1) as r:
             r._load_paints([a, b])
-            self.assertEqual(len(r._pictures), 4)
+            self.assertEqual(len(r._pictures), 3)       # finish, relief and shading go up as one
 
     def test_legacy_map_copies_share_before_budgeting(self):
         from studio import paint
@@ -257,10 +257,10 @@ class ImportedModels(unittest.TestCase):
         Image.new("RGBA", (8, 4)).save(self.folder/"large.png")
         Image.new("RGBA", (2, 2)).save(self.folder/"small.png")
         jobs = [("small.png", True), ("large.png", False)]
-        for room, limit in ((128, 1), (1024, 2), (8192, 8)):
+        for room, limit in ((128, 1), (1024, 2), (8192, 16)):
             with patch.object(paint, "ROOM", room):
-                _, workers = paint._map_plan(self.folder, jobs)
-                self.assertEqual(workers, limit)
+                _, most = paint._map_plan(self.folder, jobs)
+                self.assertEqual(most, limit)
 
     def test_packed_map_identity_and_color_spaces(self):
         from studio import paint
@@ -308,11 +308,11 @@ class ImportedModels(unittest.TestCase):
         self.assertEqual(meshes.scans, 2)  # one validation and one color index
 
     def test_plain_and_single_map_materials_need_no_loader_threads(self):
-        from studio import gltf, paint
+        from studio import gltf, paint, threads
         path = panel(self.folder)
         file = gltf.File(path.read_bytes(), path)
         plain = paint.gather(None, gltf.look(file, None, None), None, True, {})
-        with patch.object(paint, "ThreadPoolExecutor", side_effect=AssertionError("unexpected pool")):
+        with patch.object(threads, "ThreadPoolExecutor", side_effect=AssertionError("unexpected pool")):
             pictures, numbers = paint.pack(plain)
             self.assertEqual(pictures, [None]*4)
             plain["pictures"]["base"] = (self.folder/"base.png", "base.png")
@@ -345,7 +345,7 @@ class ImportedModels(unittest.TestCase):
         self.assertFalse(_palette([a, b], 128))
         with Renderer(64,36,128,1) as r:
             r._load_paints([a, b])
-            self.assertEqual(len(r._pictures), 4)
+            self.assertEqual(len(r._pictures), 3)
             self.assertEqual(len(r._samplers), 1)
             self.assertFalse(r._paints[id(a)][0].repeat_x)
             self.assertTrue(r._paints[id(b)][0].repeat_x)
@@ -554,10 +554,10 @@ class ImportedModels(unittest.TestCase):
         self.assertFalse(_palette([a, b], 128))
         with Renderer(64,36,128,1) as r:
             r._load_paints([a, b])
-            self.assertEqual(len(r._pictures), 4)
+            self.assertEqual(len(r._pictures), 3)
             self.assertEqual(len(r._samplers), 1)
             self.assertEqual([t.filter for t in r._paints[id(a)]],
-                             [(9728,9728), (9986,9729), (9987,9728), (9987,9729)])
+                             [(9728,9728), (9986,9729), (9987,9729)])
             self.assertEqual(r._paints[id(b)][0].filter, (9986,9729))
             self.assertEqual(r.ctx.error, "GL_NO_ERROR")
 
@@ -624,6 +624,26 @@ class ImportedModels(unittest.TestCase):
                 self.assertIs(r._paints[id(mip)][0].texture, texture)
                 self.assertEqual(build.call_count, 1)
             self.assertEqual(upload.call_count, 1)
+            self.assertEqual(r.ctx.error, "GL_NO_ERROR")
+
+    def test_smaller_copies_keep_dark_tones(self):
+        """The copies NVIDIA makes of an sRGB picture turned 4 of 255 into 2, then into 0."""
+        from ashen_core import Renderer
+        w = 13                                        # odd on the way down as well
+        pixels = np.repeat(np.repeat(np.arange(24, dtype="u1"), w)[None, :, None], 50, 0).repeat(4, 2)
+        light = lambda c: np.where(c <= .04045, c/12.92, ((c+.055)/1.055)**2.4)
+        with Renderer(64, 36, 128, 1) as r:
+            texture = r._picture(pixels, True, (10497, 10497, 9987, 9729))
+            self.assertEqual(texture.filter, (9987, 9729))
+            x, y = texture.size
+            for level in range(max(x, y).bit_length()):
+                copy = np.frombuffer(texture.read(level=level, alignment=1), "u1").reshape(y, x, 4)
+                if level < 3:                         # a column still holds one tone in its middle
+                    middle = ((np.arange(24)+.5)*x/24).astype(int)
+                    np.testing.assert_array_equal(copy[:, middle, 0], np.broadcast_to(np.arange(24), (y, 24)))
+                np.testing.assert_allclose(light(copy[..., :3]/255).mean(), light(pixels[..., :3]/255).mean(), atol=light(1/255))
+                x, y = max(1, x//2), max(1, y//2)
+            texture.release()
             self.assertEqual(r.ctx.error, "GL_NO_ERROR")
 
     def test_gltf_nearest_keeps_pixel_edges(self):
@@ -919,12 +939,12 @@ class ImportedModels(unittest.TestCase):
         self.assertEqual(paints[2].pictures[4].shape[:2], (4,8))
         with Renderer(192,108,128,1) as r:
             r._load_paints([paints[1]])
-            self.assertEqual(len(r._pictures), 4)
-            self.assertEqual(len(r._samplers), 1)
+            self.assertEqual(len(r._pictures), 3)       # finish, relief and shading go up as one
+            self.assertFalse(r._samplers)               # each layer keeps its own edges in the shader
             frames = [r.render(*s.frame(.35)).astype(int) for s in shots + shots[:1]]
             self.assertEqual(r.ctx.error, "GL_NO_ERROR")
             for frame in frames[1:]:
-                self.assertLess(abs(frame-frames[0]).mean(), .1)
+                self.assertLess(abs(frame-frames[0]).mean(), 1)       # joined pictures share one filter, so a hard edge may be soft
 
     def test_textured_joint_clip(self):
         from ashen_core import Renderer
@@ -1327,7 +1347,7 @@ class ImportedModels(unittest.TestCase):
             upload = r._picture
 
             def interrupt(image, srgb, sampler):
-                if image is original.pictures[1]:
+                if isinstance(image, tuple):
                     raise RuntimeError("interrupted upload")
                 return upload(image, srgb, sampler)
 
@@ -1336,14 +1356,14 @@ class ImportedModels(unittest.TestCase):
                     r.render(*shot.frame(0))
             with patch.object(r, "_picture", wraps=upload) as uploads:
                 reference = r.render(*shot.frame(0))
-                self.assertEqual(uploads.call_count, 3)
+                self.assertEqual(uploads.call_count, 2)
                 tint = original.numbers.copy()
                 tint[:3] *= .1
                 with patch.object(mesh, "paint", Paint(original.pictures, tint)):
                     darker = r.render(*shot.frame(0))
                 self.assertGreater(np.count_nonzero(reference != darker), 100)
                 np.testing.assert_array_equal(reference, r.render(*shot.frame(0)))
-                self.assertEqual(uploads.call_count, 3)
+                self.assertEqual(uploads.call_count, 2)
                 self.assertEqual(r.ctx.error, "GL_NO_ERROR")
 
     def test_map_color_space_lifetime_and_writable_frames(self):
@@ -1354,10 +1374,9 @@ class ImportedModels(unittest.TestCase):
         paint = Paint([image]*4, np.ones(16))
         with Renderer(64,36,128,1) as r, patch.object(r, "_picture", wraps=r._picture) as upload:
             r._load_paints([paint])
-            base, finish, normal, glow = r._paints[id(paint)]
+            base, data, glow = r._paints[id(paint)]
             self.assertIs(base, glow)
-            self.assertIs(finish, normal)
-            self.assertIsNot(base, finish)
+            self.assertIsNot(base, data)
             self.assertEqual([call.args[1] for call in upload.call_args_list], [True, False])
             r._load_paints([])
             self.assertFalse(r._pictures)

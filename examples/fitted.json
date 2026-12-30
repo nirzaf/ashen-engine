@@ -1,0 +1,14 @@
+{
+  "version":"1","duration":1.2,
+  "camera":{"eye":[0.7,-4,1.24],"target":[0,0,0.94],"fov":29},
+  "light":{"direction":[0.78,-0.44,0.46],"power":3.5,"ambient":0.48,"color":[1,0.84,0.7]},
+  "materials":{"earth":{"color":"#897c70"}},
+  "objects":{
+    "floor":{"shape":"box","position":[0,0,-0.1],"scale":[40,40,0.1],"material":"earth"},
+    "pair":{"shape":"crowd","places":[[-0.45,0,0,24],[0.45,0,0,-18]],"who":{
+      "wear":["jeans",{"like":"shirt","size":106,"sleeve":36},"trainers"],
+      "mix":[{"like":0,"height":1.69,"weight":53,"color":"#25665d","carry":["cup"]},
+             {"like":7,"height":1.78,"weight":97,"color":"#ac613f","hair":"cropped"}]
+    }}
+  }
+}

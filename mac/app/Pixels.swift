@@ -13,11 +13,12 @@ enum Pixels {
             let asset = AVURLAsset(url: URL(fileURLWithPath: path))
             guard let track = asset.tracks(withMediaType: .video).first else { return (0, 0, 0) }
             let size = track.naturalSize.applying(track.preferredTransform)
-            return (Int(abs(size.width)), Int(abs(size.height)), asset.duration.seconds)
+            return (Int(abs(size.width)), Int(abs(size.height)), max(0, Running.seconds(asset.duration.seconds) ?? 0))
         }
         guard let source = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
               let p = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return (0, 0, 0) }
-        return (p[kCGImagePropertyPixelWidth] as? Int ?? 0, p[kCGImagePropertyPixelHeight] as? Int ?? 0, 0)
+        let wide = p[kCGImagePropertyPixelWidth] as? Int ?? 0, high = p[kCGImagePropertyPixelHeight] as? Int ?? 0
+        return p[kCGImagePropertyOrientation] as? Int ?? 1 > 4 ? (high, wide, 0) : (wide, high, 0)          // it lies on its side in the file
     }
 
     /// A picture no larger than `side` dots on its longer side, decoded and ready to show.
@@ -81,32 +82,34 @@ enum Pixels {
 /// Small pictures for the strip, made once, kept on disk, and in memory while they are near.
 final class Thumbs {
     static let height = 128                           // dots, twice the height of the strip
+    private let height: Int
     private let memory = NSCache<NSString, CGImage>()
     private let queue = OperationQueue()
-    private var waiting: [String: Operation] = [:]
+    private var waiting: [String: (work: Operation, who: Int, then: [(CGImage) -> Void])] = [:]          // and how many still want it
     private let folder = Library.cache.appendingPathComponent("thumbs", isDirectory: true)
 
-    init() {
+    init(_ height: Int = Thumbs.height) {
+        self.height = height
         memory.totalCostLimit = 48 << 20
         queue.maxConcurrentOperationCount = 4
         queue.qualityOfService = .userInitiated
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
     }
 
-    static func key(_ take: Take) -> String { "\(String(take.media.hashValueStable, radix: 36))-\(Int(take.date.timeIntervalSince1970*10))" }
+    func key(_ take: Take) -> String { "\(height == Thumbs.height ? "" : "\(height)-")\(String(take.media.hashValueStable, radix: 36))-\(Int(exactly: (take.date.timeIntervalSince1970*10).rounded(.towardZero)) ?? 0)" }
 
-    func ready(_ take: Take) -> CGImage? { memory.object(forKey: Thumbs.key(take) as NSString) }
+    func ready(_ take: Take) -> CGImage? { memory.object(forKey: key(take) as NSString) }
 
     func want(_ take: Take, then: @escaping (CGImage) -> Void) {
-        let key = Thumbs.key(take)
-        guard waiting[key] == nil else { return }
+        let key = key(take)
+        if let one = waiting[key] { waiting[key] = (one.work, one.who+1, one.then+[then]); return }
         let file = folder.appendingPathComponent(key+".jpg")
         let work = BlockOperation()
-        work.addExecutionBlock { [weak work, weak self] in
+        work.addExecutionBlock { [weak work, weak self, height] in
             guard work?.isCancelled == false else { return }
             let image = autoreleasepool { () -> CGImage? in
-                if let kept = Pixels.picture(file.path, side: Thumbs.height*3) { return kept }
-                let side = Int(Double(Thumbs.height)*max(1, min(3, take.aspect)))
+                if let kept = Pixels.picture(file.path, side: height*3) { return kept }
+                let side = Int(Double(height)*max(1, min(3, take.aspect)))
                 guard let made = Pixels.still(take, side: side) else { return nil }
                 if let to = CGImageDestinationCreateWithURL(file as CFURL, "public.jpeg" as CFString, 1, nil) {
                     CGImageDestinationAddImage(to, made, [kCGImageDestinationLossyCompressionQuality: 0.82] as CFDictionary)
@@ -115,19 +118,20 @@ final class Thumbs {
                 return made
             }
             DispatchQueue.main.async {
-                self?.waiting[key] = nil
+                let all = self?.waiting.removeValue(forKey: key)?.then ?? []
                 guard let image else { return }
                 self?.memory.setObject(image, forKey: key as NSString, cost: image.bytesPerRow*image.height)
-                then(image)
+                all.forEach { $0(image) }
             }
         }
-        waiting[key] = work
+        waiting[key] = (work, 1, [then])
         queue.addOperation(work)
     }
 
     /// It went by before it was made.
     func drop(_ take: Take) {
-        let key = Thumbs.key(take)
-        if let work = waiting[key], !work.isExecuting { work.cancel(); waiting[key] = nil }
+        let key = key(take)
+        guard let one = waiting[key] else { return }
+        if one.who < 2, !one.work.isExecuting { one.work.cancel(); waiting[key] = nil } else { waiting[key]!.who -= 1 }
     }
 }

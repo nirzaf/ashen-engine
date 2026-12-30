@@ -1,8 +1,12 @@
 """Data-only music and cue sheets shared by Studio, MCP and the local CLI."""
+from contextlib import contextmanager
+from contextvars import ContextVar
 from itertools import chain
 from pathlib import Path
 import json
 import os
+import re
+import shutil
 import tempfile
 from time import perf_counter
 import wave
@@ -10,33 +14,37 @@ import wave
 import numpy as np
 import media
 from publish import publish
-from . import ways
-from .effects import LENGTHS, SURFACES, layer
+from . import score, ways
+from .effects import LENGTHS, SURFACES, late, layer, overlaps
 from .dialogue import MISSING, SAY, ROOMS, duck, finish, voiced
-from .orchestra import RATE, movements, notes
+from .machine import Machine
+from .orchestra import INSTRUMENTS, RATE, VOICE, movements, notes
 from .schema import Problem, SEED, array, choice, number, record, validate
 from .sculpt import rotate
 
-STYLES = ("auto","cinematic","astra","ambient","tension","effects","off")
+STYLES = ("auto",*score.ROWS,"astra","effects","off")
+PATH = {**array({},5,5),"prefixItems":[number(-12,12),number(0,1),number(-1,1),number(0,1e9),number(.5,1.5)]}
 CUE = record(dict(at=number(0,3600), kind=choice(*LENGTHS), duration=number(.02,12),
                   gain=number(0,3), pan=number(-1,1), end_pan=number(-1,1),
                   material=choice(*SURFACES),
+                  path={**array(PATH,1,64),"description":"Motion keys [seconds from at, relative level, pan, distance in metres, pitch ratio]. Time increases. A flyby begins at its first key."},
                   count=number(1,128,"integer"), every=number(.02,3600),
                   attack=number(0,12),release=number(0,12),
                   wave=choice("sine","triangle","square","saw"),
                   pitch=number(-24,24), hz=number(20,12000), end_hz=number(20,12000)),
              "at","kind")
-PART = record(dict(voice=choice("strings","brass","choir"),at=number(0,3600),
+PART = record(dict(voice=VOICE,at=number(0,3600),
                    bpm=number(30,300),gain=number(0,3),
                    notes={"type":"string","description":"Space-separated notes in beats. D3+A3:2 - Bb3 plays a chord, a rest and a note."}),
               "voice","notes")
 SURFACE = record(dict(at=number(0,3600),material=choice(*SURFACES)),"at","material")
 LINE = record(dict(at=number(0,3600),duration=number(.12,30),gain=number(0,2),
-                   voice={"type":"string","description":"An installed voice by its name, such as Daniel. Default is the one set on this Mac."},
+                   voice={"type":"string","description":"Use an installed voice. The Mac picks one by default."},
                    text={"type":"string","description":"Up to 320 printable characters without square brackets."}),
               "at","duration","text")
 OPTIONS = {
-    "soundtrack": {**choice(*STYLES), "description":"auto accents likely cuts. astra follows The Tidal Engine. effects plays only specified parts, cues and clips."},
+    "soundtrack": score.TRACK,
+    "sound_name": {"type":"string","description":"Film name to use for the seed."},
     "cues": {**array(CUE,0,128),"description":"Timed sound effects in seconds. Example [{\"at\":1.5,\"kind\":\"reveal\"}]."},
     "parts": array(PART,1,16),
     "surfaces": {**array(SURFACE,1,64),"description":"Timed changes of floor material for footstep cues, including repeats. Start with at=0."},
@@ -54,13 +62,14 @@ AUDIO = "AAC stereo 48 kHz"
 
 
 def defaults(value):
-    data = {"soundtrack":value} if isinstance(value,str) else value
+    bare = isinstance(value,dict) and value.keys() & score.FIELDS["properties"].keys()
+    data = {"soundtrack":value} if isinstance(value,str) or bare else value
     validate(data,record({**OPTIONS,**LOCAL}),"SOUNDTRACK")
     return data
 
 
 def capabilities():
-    return dict(soundtracks=STYLES, cues=list(LENGTHS), voices=PART["properties"]["voice"]["enum"], rate=RATE,
+    return dict(soundtracks=STYLES, cues=list(LENGTHS), voices=list(INSTRUMENTS), modes=list(score.MODES), rate=RATE,
                 rooms=list(ROOMS),footstep_materials=list(SURFACES),
                 dialogue=os.access(SAY,os.X_OK))
 
@@ -69,11 +78,12 @@ class Made(dict):
     """A cue the engine worked out from a scene, or one that was checked before with the shot it is from. There can be as many as it takes."""
 
 
-def heard(data, drops, seconds, contacts):
+def heard(data, drops, seconds, contacts, flights={}, shot=None):
     """The cues of steps and landings as the camera of that moment hears them.
 
-    Each contact is (second, object, point on it in metres before the scene places it, cues). In a shot of a whole
-    person, or closer, it is as loud as its cue says. Where things are smaller it is quieter, down to a tenth."""
+    Each contact is (second, object, point on it in metres before the scene places it, cues). Without an object
+    the point is already in world metres. In a shot of a whole person, or closer, it is as loud as its cue says.
+    Where things are smaller it is quieter, down to a tenth."""
     from .dynamics import apply_drops
     from .scene import pose
     from .view import Camera
@@ -81,16 +91,38 @@ def heard(data, drops, seconds, contacts):
     rng = np.random.default_rng(633)
     out,taken = [],set()
     for t,name,point,cues in sorted(contacts,key=lambda c:c[0]):
+        if t>=seconds: break
         now = min(t,data["duration"])
-        p = pose(data,now)
-        apply_drops(drops,p,now)
-        item = p["objects"][name]
-        turn,shift = ways.frames(data,name,p)
-        at = item.get("position",(0,0,0))+rotate(*item.get("rotation",()))@(point*np.asarray(item.get("scale",1)))
-        spots = turn@at+shift
-        view = next((c["view"] for c in reversed(data.get("cuts",[])) if c["at"]<=now),"camera")
-        view = p["camera"] if view=="camera" else p["views"][view]
-        camera = Camera(**{k:view[k] for k in ("eye","target","fov","roll") if k in view})
+        camera = frame = None
+        if getattr(shot,"joined",False):
+            if hasattr(shot,"view_at"):
+                frames = shot.sample(now)
+                if name is not None: frame = frames.origin(name)
+                view = shot.view_at(frames.posed,now,frames=frames)
+                camera = Camera(**{k:view[k] for k in ("eye","target","fov","roll") if k in view})
+            else:
+                scene,camera = shot.frame(now,still=True)
+                frame = getattr(scene,"origins",{}).get(name)
+        if camera is None or (name is not None and frame is None):
+            p = pose(data,now)
+            apply_drops(drops,p,now)
+        if name is None:
+            spots = np.atleast_2d(point)
+        elif frame is not None:
+            spots = frame.point(point)
+        else:
+            item = p["objects"][name]
+            turn,shift = ways.frames(data,name,p)
+            at = item.get("position",(0,0,0))+rotate(*item.get("rotation",()))@(point*np.asarray(item.get("scale",1)))
+            spots = turn@at+shift
+        if camera is None:
+            shown = next((c["view"] for c in reversed(data.get("cuts",[])) if c["at"]<=now),"camera")
+            view = p["camera"] if shown=="camera" else p["views"][shown]
+            if shown in flights:
+                roll = view.get("roll",0) if "fly" in view else 0
+                view = dict(view,**flights[shown](now))
+                view["roll"] += roll
+            camera = Camera(**{k:view[k] for k in ("eye","target","fov","roll") if k in view})
         x,_,_,depth = camera.matrix(aspect)@np.column_stack((spots,np.ones(len(spots)))).T
         # x equals the depth at the edge of the picture. Beside or behind the camera only the side counts.
         pan = .9*x/np.maximum(1e-9,np.hypot(x,depth))
@@ -98,45 +130,114 @@ def heard(data, drops, seconds, contacts):
         half = np.linalg.norm(spots-camera.eye,axis=1)*np.tan(np.radians(camera.fov)/2)
         near = np.clip(1.6/np.maximum(1e-9,half),.1,1)
         for side,level in zip(pan,near):
-            # Things that land together, such as copies, sound a little apart. The first stays on the mark.
+            # Simultaneous contacts differ in weight, never in time.
             when = round(t,3)
-            late = rng.uniform(.004,.05) if when in taken else 0
+            if when in taken: level *= rng.uniform(.88,.98)
             taken.add(when)
-            if round(t+late,5)<seconds:
-                out += [Made(c,at=round(float(t+late),5),pan=round(float(side),3),
-                             gain=round(float(c["gain"]*level),4)) for c in cues]
+            out += [Made(c,at=float(t),pan=round(float(side),3),
+                         gain=round(float(c["gain"]*level),4)) for c in cues]
     return out
+
+
+def empty(spec):
+    return spec and spec["soundtrack"]=="effects" and not any(spec.get(k) for k in ("parts","cues","clips","dialogue"))
+
+
+def outdoors(spec,weather,seconds):
+    # Use the shutter samples already taken, including cuts and Python functions.
+    t = sorted(weather)
+    rain,wind,snow,wet,roofs = np.array([weather[k] for k in t]).T
+    cues = list((spec or {}).get("cues",()))
+    for kind,level in (("wind",wind),("rain",rain)):
+        if any(c["kind"]==kind for c in cues): continue
+        beat = 1 if np.ptp(level)>.1 else 5
+        for start in np.arange(0,seconds,beat):
+            span = min(seconds-start,beat*1.09)
+            mid = start+span*.5
+            gain = float(np.interp(mid,t,level))
+            if not gain: continue
+            cue = Made(kind=kind,at=float(start),duration=span,gain=gain)
+            if kind=="rain": cue["pitch"] = -18*float(np.interp(mid,t,roofs))
+            cues.append(cue)
+    if not cues: return spec
+    if not (spec or {}).get("surfaces"):
+        sounds = cues
+        cues = []
+        total = round(seconds*RATE)
+        for c in sounds:
+            if c["kind"]!="footstep" or "material" in c:
+                cues.append(c)
+                continue
+            for step in repeats(c,total):
+                if np.interp(step["at"],t,snow)>.05: step["material"] = "snow"
+                elif np.interp(step["at"],t,wet)>.6: step["material"] = "water"
+                cues.append(Made(step))
+    return plan(dict(spec or {},cues=cues),seconds)
+
+
+def repeats(c,total=None,first=0):
+    one = dict(c)
+    count,every = one.pop("count",1),one.pop("every",0)
+    for j in range(count):
+        item = dict(one,at=c["at"]+j*every)
+        if total is None or overlaps(item,total,first): yield item
 
 
 def placements(spec):
     """Resolve a surface at each actual contact, even in a repeated cue."""
+    total = round(spec["seconds"]*RATE) if "seconds" in spec else None
     for c in spec.get("cues",[]):
-        for j in range(c.get("count",1)):
-            at = c["at"]+j*c.get("every",0)
-            item = dict(c,at=at)
+        for item in repeats(c,total):
             if item["kind"]=="footstep" and "material" not in item:
                 for change in spec.get("surfaces",[]):
-                    if change["at"]>at+1e-9:
+                    if change["at"]>item["at"]+1e-9:
                         break
                     item["material"] = change["material"]
             yield item
 
 
-def plan(args, seconds, default="auto", original=False):
+picture = ContextVar("picture",default=(None,{}))
+
+
+@contextmanager
+def for_picture(name, data):
+    """Carry the shot through the renderer, including a second plan for weather cues."""
+    token = picture.set((name,data))
+    try:
+        yield
+    finally:
+        picture.reset(token)
+
+
+def quiet(track):
+    """A track can be any words, but these ask for no music, not for music about nothing."""
+    return isinstance(track,str) and track.strip().lower() in ("none","no","no music","no score","nothing","silence","silent","without music")
+
+
+def plan(args, seconds, default="auto", original=False, *, weather=False, shot=None, before=None):
     data = {k:v for k,v in args.items() if k in OPTIONS or k in LOCAL}
-    data.setdefault("soundtrack","effects" if any(data.get(k) for k in ("parts","cues","clips","dialogue")) else default)
+    own = any(data.get(k) for k in ("parts","cues","clips","dialogue"))
+    data.setdefault("soundtrack","effects" if own else default)
+    # Keep sounds asked for, but settings alone do not start a track.
+    if none:=quiet(data["soundtrack"]): data["soundtrack"] = "effects" if own else "off"
+    if shot is not None and "soundtrack" in args and data["soundtrack"]!="off":
+        from .soundstage import cues
+        asked = data.get("cues",[])
+        if heard:=cues(shot,seconds,asked): data["cues"] = [*asked,*heard]
     made = [c for c in data.get("cues",[]) if isinstance(c,Made)]
     asked = {k:[c for c in v if not isinstance(c,Made)] if isinstance(v,list) else v for k,v in data.items()}
     validate({k:v for k,v in asked.items() if v!=[] or data[k]==[]},record({**OPTIONS,**LOCAL}),"sound")
-    if not .01 <= seconds <= 3600:
-        raise Problem("seconds","Choose a duration from 0.01 to 3600 seconds")
+    first,total = -round((before or 0)*RATE),round(seconds*RATE)
+    if total<1: raise Problem("seconds","Give the sound at least one sample")
     if data["soundtrack"]=="off":
-        if len(data)>1:
+        if len(data)>1 and not none:
             raise Problem("soundtrack","Remove the audio options or choose effects")
         return None
     if "duck" in data and not data.get("dialogue"):
         raise Problem("duck","Include dialogue to lower the music during a phrase")
     for i,line in enumerate(data.get("dialogue",[])):
+        if line["at"]>=seconds:
+            raise Problem(f"dialogue.{i}.at",f"Start this line before {seconds:g} seconds")
         text = line["text"]
         if not text.strip() or not text.isprintable() or len(text)>320 or "[" in text or "]" in text:
             raise Problem(f"dialogue.{i}.text","Use 1 to 320 printable characters without square brackets")
@@ -157,9 +258,9 @@ def plan(args, seconds, default="auto", original=False):
         previous = change["at"]
     for group in ("cues","clips"):
         for i,item in enumerate(data.get(group,[])):
-            if item["at"]>=seconds:
-                raise Problem(f"{group}.{i}.at",f"Choose a time before {seconds:g} seconds")
             if group=="clips":
+                if item["at"]>=seconds:
+                    raise Problem(f"clips.{i}.at",f"Choose a time before {seconds:g} seconds")
                 try:
                     heard = media.info(Path(item["file"]).expanduser().resolve())["sound"]
                 except Problem as exc:
@@ -168,41 +269,59 @@ def plan(args, seconds, default="auto", original=False):
                     raise Problem(f"clips.{i}.file","This file has no sound")
             else:
                 kind = item["kind"]
+                if "path" in item and any(a[0]>=b[0] for a,b in zip(item["path"],item["path"][1:])):
+                    raise Problem(f"cues.{i}.path","Give motion keys in increasing time order")
                 if "material" in item and kind!="footstep":
                     raise Problem(f"cues.{i}.material","Use material only for footsteps")
                 if ("hz" in item or "end_hz" in item) and kind not in ("tone","laser","noise"):
                     raise Problem(f"cues.{i}.hz","Use frequency controls on tone, laser or noise")
                 if "wave" in item and kind not in ("tone","laser"):
                     raise Problem(f"cues.{i}.wave","Use wave on a tone or laser")
-                if kind=="rise" and not item["at"]:
-                    raise Problem(f"cues.{i}.at","A rise ends at its cue time. Choose a time above 0")
                 if item.get("count",1)>1 and "every" not in item:
                     raise Problem(f"cues.{i}.every","Set seconds between repeats")
-                if item["at"]+(item.get("count",1)-1)*item.get("every",0)>=seconds:
-                    raise Problem(f"cues.{i}.count","Last repeat must start before the end")
+                # In a film a cue may lead in from the previous shot, but its mark must belong to this one.
+                if not any(before is None or not late(kind,c["at"],seconds) for c in repeats(item,total,first)):
+                    if kind=="rise" and not item["at"] and not first:
+                        raise Problem(f"cues.{i}.at","A rise ends at its cue time. Choose a time above 0")
+                    raise Problem(f"cues.{i}.at",f"Place some of this cue within the {seconds:g} seconds")
     if sum(c.get("count",1) for c in data.get("cues",[]))-len(made)>512:
         raise Problem("cues","Use at most 512 sounds including repeats")
     if "surfaces" in data or any("material" in c for c in data.get("cues",[])):
         counts = {}
-        for cue in placements(data):
+        for cue in placements(dict(data,seconds=seconds)):
             if cue["kind"]=="footstep":
                 name = cue.get("material","plain")
                 counts[name] = counts.get(name,0)+1
         if not counts:
             raise Problem("surfaces","Enable footsteps or add a timed footstep cue")
         data["footfall_counts"] = counts
-    events = notes(data.get("parts",[]),seconds)
-    if data["soundtrack"]=="effects" and not events and not any(data.get(k) for k in ("cues","clips","dialogue")):
+    notes(data.get("parts",[]),seconds)
+    if not weather and empty(data):
         raise Problem("cues","Add a cue, for example --cue 0:impact")
-    return dict(**data,seconds=seconds,rate=RATE,
+    title, scene = picture.get()
+    title = data.get("sound_name") or title or f"sound-{seconds:g}"
+    data.setdefault("sound_seed",633 if data["soundtrack"]=="astra" else score.seed_for(title))
+    data.update(seconds=seconds,rate=RATE,
                 original="mix" if original and not args.get("replace_audio") else "replace" if original else "none")
+    if data["soundtrack"] not in ("astra","effects"):
+        data["sound_name"] = title
+        data["scene_hints"] = list(score.hints(scene))
+        points = [c["at"] for c in scene.get("cuts",[]) if 0<c["at"]<seconds]
+        prepare(data,points)
+    return data
 
 
-def cuts(source, duration):
+def prepare(spec, points, strongest=None):
+    reveals = [c for c in placements(spec) if c["kind"]=="reveal" and c.get("gain",1)]
+    spec["score_cuts"] = points
+    spec["score"] = score.resolve(spec,points,reveals,strongest)
+
+
+def cuts(source, duration, reader=media):
     """Find likely cuts from eight tiny gray frames a second."""
     prev = None
     peaks = []
-    for i,frame in enumerate(media.frames(source,96,54,fps=8,gray=True)):
+    for i,frame in enumerate(reader.frames(source,96,54,fps=8,gray=True)):
         frame = frame.astype(np.int16)
         at = i/8
         if prev is not None and .28<at<duration-.25:
@@ -213,33 +332,40 @@ def cuts(source, duration):
                 elif change>peaks[-1][1]:
                     peaks[-1] = (at,change)
         prev = frame
-    return sorted(at for at,_ in sorted(peaks,key=lambda p:-p[1])[:96])
+    return sorted(peaks,key=lambda p:-p[1])[:96]
 
 
 def noting(blocks, kept, before=()):
     """Pass blocks on and keep a copy of each, or of what it has more than those in `before`."""
-    for i,block in enumerate(blocks):
-        kept.append((block-before[i] if before else block).astype(np.float32))
+    for block in blocks:
+        kept.append((block-before[-1] if before else block).astype(np.float32))
         yield block
 
 
 def arrange(spec, cuts=None, parts=None):
     length = spec["seconds"]
+    if cuts is not None and "score" in spec:
+        prepare(spec,list(cuts))
+    points = spec.get("score_cuts",[])
     accents = []
     explicit = list(placements(spec))
     if spec["soundtrack"]=="auto" and spec.get("effects",1):
-        points = [at for at in sorted(cuts or ()) if .28<at<length-.25] or [round(length*.70,5)]
+        points = [at for at in sorted(points) if .28<at<length-.25] or [spec["score"]["downbeat"]]
         for i,at in enumerate(points):
-            if all(abs(at-e["at"])>.55 for e in explicit):
-                kind = "reveal" if i==len(points)-1 and at>.7 else ("impact","flyby")[i%2]
+            if all(abs(at-e["at"])>.55 for e in explicit if "path" not in e):
+                kind = "reveal" if at==spec["score"]["downbeat"] and at>.7 else ("impact","flyby")[i%2]
                 accents.append(dict(at=at,kind=kind,gain=.83))
         spec["automatic_cues"] = accents
-    cues = sorted([*explicit,*accents],key=lambda c:c["at"])
+    # The automatic accent is softer, but the pause before it is as deep as ever.
+    cues = sorted([*explicit,*(dict(c,hush=1) for c in accents)],key=lambda c:c["at"])
     total = round(length*RATE)
-    seed = spec.get("sound_seed",633)
+    seed = spec["sound_seed"]
     fx = spec.get("effects",1)
-    events = notes(spec.get("parts",[]),length)
-    music = movements(total,spec["soundtrack"],seed,spec.get("music",1),fx,events)
+    if not fx: cues = []
+    written = notes(spec.get("parts",[]),length)
+    settings = spec.get("score",{})
+    events = score.compose(settings,seed,length,spec["score_cuts"]) if settings and spec.get("music",1) else []
+    music = movements(total,settings,seed,spec.get("music",1),fx,written,events,spec["soundtrack"]=="astra")
     dialogue = spec.get("dialogue",[])
     if dialogue:
         music = duck(music,dialogue,spec.get("duck",.72))
@@ -249,13 +375,17 @@ def arrange(spec, cuts=None, parts=None):
     if parts is not None and cues:
         blocks = noting(blocks,parts["effects"],parts["music"])
     if dialogue or spec.get("room","dry")!="dry":
-        return finish(blocks,spec)
+        return limited(finish(blocks,spec))
     return blocks
 
 
-def recorded(file, **part):
+def recorded(file, backend=media, **part):
     """The sound of a file. A broken sample in it is silent, so it cannot spoil or turn down what comes after."""
-    samples = media.sound(file,RATE,**part)
+    return clean(backend.sound(file,RATE,**part))
+
+
+def clean(samples):
+    if not samples.flags.writeable: samples = samples.copy()
     samples[~(np.abs(samples)<1000)] = 0
     return samples
 
@@ -275,18 +405,22 @@ def overlay(blocks, spec, original):
             if pos<=start<end:
                 length = min(c.get("duration",spec["seconds"]),spec["seconds"]-c["at"])
                 file = Path(c["file"]).expanduser().resolve()
-                playing[i] = start,c.get("gain",1)*recorded(file,start=c.get("trim",0),seconds=length)
-        for i,(start,clip) in list(playing.items()):
-            a,b = max(pos,start),min(end,start+len(clip))
-            if b>a:
-                block[a-pos:b-pos] += clip[a-start:b-start]
-            if start+len(clip)<=end:
-                del playing[i]
+                stream = media.sound_blocks(file,start=c.get("trim",0),seconds=length)
+                playing[i] = start,stream,next(stream,None)
+        for i,(at,stream,clip) in list(playing.items()):
+            gain = clips[i][1].get("gain",1)
+            while clip is not None and at<end:
+                n = min(len(clip),end-at)
+                block[at-pos:at-pos+n] += gain*clean(clip[:n])
+                at += n
+                clip = clip[n:] if n<len(clip) else next(stream,None)
+            if clip is None: del playing[i]
+            else: playing[i] = at,stream,clip
         yield block
         pos = end
 
 
-def limited(blocks, ceiling=.92, ahead=240):
+def limited(blocks, ceiling=.8, ahead=240):
     """Turn down just ahead of any peak above the ceiling, then recover 6 dB in 50 ms."""
     fall = np.log(2)/2400
     over,wait,last = np.zeros(ahead),np.zeros((0,2)),0.
@@ -328,9 +462,29 @@ def produce(spec, dest, source=None):
     if not source:
         return publish(dest,lambda path: write_wave(mixed(spec),path),(".wav",))
     seconds = spec["seconds"]
-    points = cuts(source,seconds) if spec["soundtrack"]=="auto" and spec.get("effects",1) else None
-    original = recorded(source,seconds=seconds) if spec["original"]=="mix" else None
-    media.join([source],dest,sound=mixed(spec,points,original))
+    backend = media
+    if "score" in spec:
+        try:
+            found = cuts(source,seconds)
+        except RuntimeError:
+            # Some Macs can copy the picture but cannot decode its frames.
+            if hasattr(media,"ffmpeg") and shutil.which("ffmpeg"):
+                backend = media.ffmpeg()
+                found = cuts(source,seconds,backend)
+            else:
+                spec["cut_detection"] = "Could not read frames. Used the planned timing."
+                found = []
+        known = spec["score_cuts"]
+        strongest = None
+        if found:
+            strongest = found[0][0]
+            nearest = min(known,key=lambda t:abs(t-strongest),default=None)
+            if nearest is not None and abs(nearest-strongest)<.16:
+                strongest = nearest
+        points = sorted(set(known+[t for t,_ in found if all(abs(t-k)>.16 for k in known)]))
+        prepare(spec,points,strongest)
+    original = recorded(source,backend,seconds=seconds) if spec["original"]=="mix" else None
+    backend.join([source],dest,sound=mixed(spec,original=original))
 
 
 def from_take(takes, take):
@@ -346,10 +500,46 @@ def from_take(takes, take):
     raise Problem("take","No completed movie in this take")
 
 
+def container(movie):
+    """The kind of file that takes the picture of a movie as it is."""
+    end = Path(movie).suffix.lower()
+    return ".mkv" if end in (".mkv",".webm",".avi") else ".mov" if end==".mov" else ".mp4"
+
+
+def resolved(spec):
+    """What the mix placed, including the accents it added on cuts."""
+    return sorted([*placements(spec), *spec.get("automatic_cues", [])],key=lambda c:c["at"])
+
+
+def cues(movie):
+    """The sounds that were timed for a movie, as its receipt has them."""
+    try: receipt = json.loads(Path(movie).with_name("receipt.json").read_text())
+    except (OSError, ValueError): return []
+    spec = receipt.get("sound") or (receipt.get("plan") or {}).get("sound") if Path(movie).stem in ("film", "scored") else None      # of a score, or of a render
+    return resolved(spec) if isinstance(spec, dict) else []
+
+
+def keep(takes, movie, earlier):
+    """A new picture with the sound of an earlier movie, bit for bit."""
+    new = media.info(movie)
+    if not new["width"] or not new["fps"]: raise Problem("film","Choose a movie with a picture")
+    old = media.info(earlier)
+    if not old["sound"]: raise Problem("keep_sound", f"{Path(earlier).name} has no sound")
+    if abs(new["seconds"]-old["seconds"]) > 1/new["fps"]:
+        raise Problem("keep_sound", f"The new picture lasts {new['seconds']:.2f} s and the sound was made for {old['seconds']:.2f} s. Give both the same length")
+    directory = Path(tempfile.mkdtemp(prefix="score-", dir=takes)); dest = directory/("scored"+container(movie))
+    media.carry([movie, earlier], dest)
+    try: said = json.loads(Path(earlier).with_name("receipt.json").read_text())
+    except (OSError, ValueError): said = {}
+    out = dict(action="score", take=directory.name, file=str(dest), receipt=str(directory/"receipt.json"), seconds=new["seconds"], source_film=str(movie), sound_from=str(earlier))
+    (directory/"receipt.json").write_text(json.dumps(dict(out, sound=said.get("sound") or (said.get("plan") or {}).get("sound")), indent=2)+"\n")
+    return out
+
+
 def summary(spec):
     """Keep long cue sheets in the receipt and out of the agent's context."""
     result = spec.copy()
-    for key in ("cues","automatic_cues","clips","parts","dialogue","surfaces"):
+    for key in ("cues","automatic_cues","clips","parts","dialogue","surfaces","score_cuts"):
         if len(result.get(key,[]))>4 or (key=="parts" and key in result):
             result[key+"_count"] = len(result.pop(key))
     return result
@@ -369,13 +559,30 @@ def create(takes, action, args, *, film=None):
         if not video["width"]:
             raise Problem("film","No picture found in this file")
         duration, original = video["seconds"],video["sound"]
-        suffix = ".mkv" if suffix in (".mkv",".webm",".avi") else ".mov" if suffix==".mov" else ".mp4"
+        suffix = container(source)
         report.update(source_film=str(source),video=video,video_copy=True)
         default = "auto"
     else:
         source, duration, original, suffix = None,args["seconds"],False,".wav"
         default = "cinematic"
-    spec = plan(args,duration,default,original)
+    if not .01 <= duration <= 3600:
+        raise Problem("seconds","Choose a duration from 0.01 to 3600 seconds")
+    scene, audio = {}, None
+    name = source.stem if source else None
+    if source and source.parent.parent==takes and re.fullmatch(TAKE["pattern"],source.parent.name):
+        receipt = source.with_name("receipt.json")
+        if receipt.is_file() and not receipt.is_symlink():
+            old = json.loads(receipt.read_text())
+            audio = old.get("sound") or old.get("plan",{}).get("sound")
+            name = old.get("name") or (audio.get("sound_name") if isinstance(audio,dict) else None) or old.get("revision") or name
+            saved = source.with_name("scene.json")
+            if saved.is_file() and not saved.is_symlink():
+                scene = json.loads(saved.read_text())
+    with for_picture(name,scene):
+        spec = plan(args,duration,default,original)
+    if spec and "score" in spec and not scene and isinstance(audio,dict) and audio.get("scene_hints"):
+        spec["scene_hints"] = audio["scene_hints"]
+        prepare(spec,audio.get("score_cuts",[]))
     if not spec:
         raise Problem("soundtrack","Choose a soundtrack for this action")
     report.update(seconds=duration,sound=spec,audio=AUDIO if source else "PCM16 stereo 48 kHz")
@@ -383,8 +590,8 @@ def create(takes, action, args, *, film=None):
         return dict(report,dry_run=True)
     directory = Path(tempfile.mkdtemp(prefix=action+"-",dir=takes))
     dest = directory/(("scored" if source else "sound")+suffix)
-    produce(spec,dest,source)
+    with Machine() as machine: produce(spec,dest,source)
     receipt = directory/"receipt.json"
-    report.update(file=str(dest),receipt=str(receipt),take=directory.name,elapsed=round(perf_counter()-start,3))
+    report.update(file=str(dest),receipt=str(receipt),take=directory.name,machine=machine.told(),elapsed=round(perf_counter()-start,3))
     receipt.write_text(json.dumps(report,indent=2)+"\n")
     return dict(report,sound=summary(spec))

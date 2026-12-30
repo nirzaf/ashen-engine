@@ -11,10 +11,12 @@ import zipfile
 
 import numpy as np
 
-from .glb import eight, packed, srgb
+from .crew import each
+from .glb import OF_LOOKS, eight, packed, packs, srgb
 from .lighter import Sheet
 
-BEAT = 60                                                # moments to a second
+SPECK = .002                                             # the size of what is not there yet. Other programs cannot place what has none
+BEAT = 24                                                # moments to a second, which is what a program takes that does not ask
 KIND = {"bool": 1, "int": 3, "half": 7, "float": 8, "double": 9, "string": 10, "token": 11, "asset": 12, "matrix4d": 15, "quatf": 17, "vec2f": 20, "vec3f": 24, "vec3h": 25, "vec4f": 28, "tokenlist": 32, "pathlist": 34, "tokens": 41, "specifier": 42, "variability": 44, "samples": 46, "doubles": 48}
 FORM = {"int": "<i4", "half": "<f2", "float": "<f4", "double": "<f8", "matrix4d": "<f8", "quatf": "<f4", "vec2f": "<f4", "vec3f": "<f4", "vec3h": "<f2", "vec4f": "<f4"}
 TYPES = {"float3": "vec3f", "point3f": "vec3f", "normal3f": "vec3f", "color3f": "vec3f", "half3": "vec3h", "texCoord2f": "vec2f", "float2": "vec2f", "float4": "vec4f"}
@@ -78,6 +80,7 @@ class Layer:
         self.spec(q.path, 6, own)
         for name, (kind, value, more) in q.has.items():
             row = {"typeName": self.value("token", kind)}
+            if name.startswith("userProperties:"): row["custom"] = self.value("bool", True)      # Blender keeps no others
             if more.get("uniform"): row["variability"] = self.value("variability", 1)
             if "spread" in more: row["interpolation"] = self.value("token", more["spread"])
             if "size" in more: row["elementSize"] = self.value("int", more["size"])
@@ -116,9 +119,10 @@ class Layer:
 def plain(name): name = re.sub(r"[^A-Za-z0-9_]", "_", name) or "_"; return "_"+name if name[0].isdigit() else name
 
 
-def stained(q, look):
+def stained(both):
     """Colours at the points as a picture. The pictures it has already stay where they are."""
-    sheet = Sheet(q.p, q.f, 1024); ink, = sheet.spread(np.arange(len(sheet.dot)), q.ink[sheet.source]); src = sheet.source; ink = np.c_[srgb(ink[:, :3]*look.color[:3]), ink[:, 3]*look.color[3]]; more = q.uv is not None and any(a is not None for a in (look.finish, look.normal, look.shade, look.shine))
+    q, look = both
+    sheet = Sheet(q.p, q.f, 1024); ink, = sheet.spread(np.arange(len(sheet.dot)), (q.ink if q.ink.shape[1] == 4 else np.c_[q.ink, np.ones(len(q.ink), q.ink.dtype)])[sheet.source]); src = sheet.source; ink = np.c_[srgb(ink[:, :3]*look.color[:3]), ink[:, 3]*look.color[3]]; more = q.uv is not None and any(a is not None for a in (look.finish, look.normal, look.shade, look.shine))
     return replace(q, p=q.p[src], n=q.n[src], f=sheet.f, uv=q.uv[src] if more else sheet.uv, dye=sheet.uv if more else None, ink=None, bones=None if q.bones is None else q.bones[src], weights=None if q.weights is None else q.weights[src]), replace(look, base=sheet.filled(eight(ink)), color=(1., 1., 1., 1.), ways=((10497, 10497, 0, 0), *look.ways[1:]))
 
 
@@ -128,11 +132,28 @@ def matrices(move, turn, size):
 
 
 def played(stage, clip):
-    """The part of a clip that a .usdz can play: what has a surface, the bones, and all they hang on."""
-    seen, todo = set(), [i for i, n in enumerate(stage.nodes) if n.mesh is not None and n.skin is None]+[j for joints, _ in stage.skins for j in joints]
+    """The part of a clip that a .usdz can play: what has a surface, sees or shines, the bones, and all they hang on."""
+    seen, todo = set(), [i for i, n in enumerate(stage.nodes) if n.mesh is not None and n.skin is None or n.eye or n.lamp]+[j for joints, _ in stage.skins for j in joints]
     for i in todo:
         while i >= 0 and i not in seen: seen.add(i); i = stage.nodes[i].up
-    return [t for t in clip.tracks if t[0] in seen and t[1] != "shapes"]
+    bare = lambda q, what: {"color": q.base, "glow": q.shine}.get(what, q.finish) is None and not q.unlit; used = {q.look for _, some, _ in stage.meshes for q in some}
+    return [t for t in clip.tracks if t[1] in ("move", "turn", "size", "fov", "power", "hue") and t[0] in seen or t[1] in OF_LOOKS and t[0] in used and bare(stage.looks[t[0]], t[1])]
+
+
+def fitted(stage):
+    """A stage with what a .usdz cannot say put in the words it has: colors at points as pictures, clear things as thin ones, and names
+    that differ in more than their capitals."""
+    painted = [(some, k) for _, some, _ in stage.meshes for k, q in enumerate(some) if q.ink is not None and stage.looks[q.look].base is None]; once = {id(some[k]): (some[k], stage.looks[some[k].look]) for some, k in painted}
+    done = {}
+    for k, (q, look) in zip(once, each(stained, once.values())): done[k] = len(stage.looks), q; stage.looks.append(look)
+    for some, k in painted: look, q = done[id(some[k])]; some[k] = replace(q, look=look)
+    used = {q.look for _, some, _ in stage.meshes for q in some}; taken = set()
+    for k, q in enumerate(stage.looks):
+        if q.clear: q.color, q.clear, q.veil = (*q.color[:3], q.color[3]*(1-.85*q.clear)), 0., q.veil or 2
+        if k not in used: continue
+        base = name = plain(q.name); n = 2
+        while name.lower() in taken: name = f"{base}_{n}"; n += 1
+        q.name = name; taken.add(name.lower())
 
 
 def write(stage, path, clip=None, say=lambda text: None):
@@ -146,9 +167,12 @@ def write(stage, path, clip=None, say=lambda text: None):
     names = [free(plain(n.name)) for n in stage.nodes]
     N = len(stage.nodes); above = [n.up for n in stage.nodes]; under = [[] for _ in range(N)]
     for i, u in enumerate(above): u >= 0 and under[u].append(i)
-    skinned = bool(stage.skins); top = Prim(names[0], "SkelRoot" if skinned else "Xform"); looks = Prim("Looks", "Scope", top); files, pictures = [], {}; tracks = {}; times = np.zeros(1)
+    ends = [i for i in range(N) if above[i] < 0]; many = len(ends) > 1 or bool(stage.skins); line = list(ends)  # the skeleton already includes the root transform
+    for i in line: line += under[i]
+    skinned = bool(stage.skins); top = Prim(free("World") if many else names[ends[0]], "SkelRoot" if skinned else "Xform"); looks = Prim("Looks", "Scope", top); files, pictures = [], {}; tracks = {}; times = np.zeros(1)
     for node, what, t, v in played(stage, clip) if clip else ():
         tracks[node, what] = t, v; times = np.union1d(times, np.asarray(t, float))
+    if clip and any(what in OF_LOOKS and (k, what) not in tracks for k, what, *_ in clip.tracks): say("Materials that also have pictures keep the color and shine they start with in a .usdz. A .glb changes them.")
     beats = np.asarray(times, float)*BEAT
 
     def at(node, what):
@@ -157,13 +181,15 @@ def write(stage, path, clip=None, say=lambda text: None):
         if (node, what) not in tracks: return np.tile(rest, (len(times), 1))
         t, v = tracks[node, what]
         if what == "turn": v = v*np.cumprod(np.r_[1, np.where((v[1:]*v[:-1]).sum(1) < 0, -1, 1)])[:, None]      # the short way round
-        out = np.stack([np.interp(times, t, v[:, k]) for k in range(v.shape[1])], 1); return out/np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9) if what == "turn" else out
+        out = np.stack([np.interp(times, t, v[:, k]) for k in range(v.shape[1])], 1)
+        if what == "size": out = np.where(np.abs(out) < SPECK, SPECK, out)            # what has no size at all, other programs cannot place
+        return out/np.maximum(np.linalg.norm(out, axis=1, keepdims=True), 1e-9) if what == "turn" else out
 
     def picture(a, exact):
-        if id(a) not in pictures: data, kind = packed(a, exact); file = f"textures/{len(files)}.{'jpg' if kind == 'jpeg' else 'png'}"; files.append((file, data)); pictures[id(a)] = file, a
+        if id(a) not in pictures: data, kind = done.get((id(a), exact)) or packed(a, exact); file = f"textures/{len(files)}.{'jpg' if kind == 'jpeg' else 'png'}"; files.append((file, data)); pictures[id(a)] = file, a
         return pictures[id(a)][0]
 
-    made, inked = {}, {}
+    fitted(stage); made, done = {}, packs(stage.looks)
 
     def material(k, q, dyed):
         """What UsdPreviewSurface can say of a material."""
@@ -172,7 +198,7 @@ def write(stage, path, clip=None, say=lambda text: None):
         while name.lower() in taken_: name += "_"
         m = Prim(name, "Material", looks); s = Prim("surface", "Shader", m).set("info:id", "token", "UsdPreviewSurface", uniform=True).set("outputs:surface", "token"); m.set("outputs:surface", "token", to=s.path+".outputs:surface"); places = {}
         def shown(word, kind, a, out, scale, shift=(0, 0, 0, 0), color=False):
-            role = {"roughness": 1, "occlusion": 1, "normal": 2}.get(word, 3 if a is q.shine else 0); at = "st1" if dyed and not role else "st"; wrap = [{33071: "clamp", 33648: "mirror"}.get(v, "repeat") for v in q.ways[role][:2]]
+            role = {"roughness": 1, "occlusion": 4 if len(q.ways) > 4 else 1, "normal": 2}.get(word, 3 if a is q.shine else 0); at = "st1" if dyed and not role else "st"; wrap = [{33071: "clamp", 33648: "mirror"}.get(v, "repeat") for v in q.ways[role][:2]]
             if at not in places: places[at] = Prim(at, "Shader", m).set("info:id", "token", "UsdPrimvarReader_float2", uniform=True).set("inputs:varname", "string", at).set("outputs:result", "float2")
             if q.ways[role][3] == 9728: say("A .usdz smooths pictures that are meant to show their dots. A .glb keeps the dots sharp.")
             word_ = f"picture_{len(m.under)}"; t = Prim(word_, "Shader", m).set("info:id", "token", "UsdUVTexture", uniform=True).set("inputs:file", "asset", picture(a, word in ("normal", "opacity"))).set("inputs:st", "float2", to=places[at].path+".outputs:result").set("inputs:sourceColorSpace", "token", "sRGB" if color else "raw").set("inputs:wrapS", "token", wrap[0]).set("inputs:wrapT", "token", wrap[1]).set("inputs:scale", "float4", scale).set("inputs:bias", "float4", shift).set("outputs:"+out, "float3" if out == "rgb" else "float"); s.set("inputs:"+word, kind, to=t.path+".outputs:"+out); return t
@@ -183,18 +209,17 @@ def write(stage, path, clip=None, say=lambda text: None):
             else: s.set("inputs:emissiveColor", "color3f", color[:3])
         else:
             if base is not None: t = shown("diffuseColor", "color3f", base, "rgb", color, color=True)
-            else: s.set("inputs:diffuseColor", "color3f", color[:3])
+            else: s.set("inputs:diffuseColor", "color3f", color[:3], **through(k, "color", None)[1])
             if q.shine is not None and max(q.glow) > 0: shown("emissiveColor", "color3f", q.shine, "rgb", (*q.glow, 1), color=True)
-            elif max(q.glow) > 0: s.set("inputs:emissiveColor", "color3f", q.glow)
+            elif max(q.glow) > 0 or through(k, "glow", None)[1]: s.set("inputs:emissiveColor", "color3f", q.glow, **through(k, "glow", None)[1])
         if q.veil:
             clear = q.base is not None and q.base.shape[2] == 4 and q.base[..., 3].min() < 255
             if clear and not q.unlit and color[3] == 1: t.set("outputs:a", "float"); s.set("inputs:opacity", "float", to=t.path+".outputs:a")
             elif clear: shown("opacity", "float", np.repeat(eight(q.base[..., 3:]/255*color[3]), 3, 2), "r", (1, 1, 1, 1))      # an iPhone reads it from the colours only as it is, and beside a colour that is lit
             else: s.set("inputs:opacity", "float", float(color[3]))
             if q.veil == 1: s.set("inputs:opacityThreshold", "float", q.cutoff)
-        elif q.clear: s.set("inputs:opacity", "float", 1-.85*q.clear)
         if q.finish is not None: f = shown("roughness", "float", q.finish, "g", (1, q.rough, q.metal, 1)); f.set("outputs:b", "float"); s.set("inputs:metallic", "float", to=f.path+".outputs:b")
-        else: s.set("inputs:roughness", "float", q.rough).set("inputs:metallic", "float", q.metal)
+        else: s.set("inputs:roughness", "float", q.rough, **through(k, "rough", None)[1]).set("inputs:metallic", "float", q.metal, **through(k, "metal", None)[1])
         if q.shade is not None: shown("occlusion", "float", q.shade, "r", (1, 1, 1, 1))
         if q.normal is not None: shown("normal", "normal3f", q.normal, "rgb", (2, 2, 2, 1), (-1, -1, -1, 0))
         made[k] = m.path; return m.path
@@ -212,29 +237,57 @@ def write(stage, path, clip=None, say=lambda text: None):
             shaped[key] = m.has
         return shaped[key]
 
-    def mesh(up, name, q, skin=None):
+    def line_up(i):
+        """A node and all it hangs on."""
+        while i >= 0: yield i; i = above[i]
+
+    def mesh(up, name, q, skin=None, whose=None):
         look = stage.looks[q.look]; k = q.look
-        if q.ink is not None and look.base is None: k = "ink", id(q); q, look = inked.get(k) or inked.setdefault(k, stained(q, look))
-        elif q.ink is not None: say("Colors at the points of a surface that also has a picture stay out of a .usdz. A .glb has them.")
+        if q.ink is not None: say("Colors at the points of a surface that also has a picture stay out of a .usdz. A .glb has them.")
         m = Prim(name, "Mesh", up, ("MaterialBindingAPI", *(("SkelBindingAPI",) if skin else ()))); m.has = shape(q, skin and skin[1])
+        if whose: m.has = {**m.has, "userProperties:ashen_part": ("string", whose, {})}
         if skin: m.to["skel:skeleton"] = skin[0]
         m.to["material:binding"] = material(k, look, q.dye is not None)
 
-    needs = [n.mesh is not None and n.skin is None for n in stage.nodes]
-    for i in range(N-1, -1, -1): needs[i] = needs[i] or any(needs[c] for c in under[i])
-    prims = {0: top}
-    for i, n in enumerate(stage.nodes):
-        if not needs[i] or i and above[i] not in prims: continue
+    def through(i, what, still):
+        """A number that may change during the clip, and how."""
+        if (i, what) not in tracks: return still, {}
+        t, v = tracks[i, what]; v = np.asarray(v, float); return still, {"times": beats, "values": (np.interp(times, t, v) if v.ndim == 1 else np.stack([np.interp(times, t, v[:, k]) for k in range(min(3, v.shape[1]))], 1)).astype("f4")}
+
+    def eye(p, i, n):
+        """A camera with a film 24 mm high. Its lens is as long as it sees narrow."""
+        fov, moves = through(i, "fov", n.eye["fov"]); long = lambda f: 12/np.tan(np.asarray(f, float)/2); moves = {**moves, "values": long(moves["values"]).astype("f4")} if moves else {}
+        Prim(free(names[i]+"_lens"), "Camera", p).set("focalLength", "float", float(long(fov)), **moves).set("verticalAperture", "float", 24.).set("horizontalAperture", "float", 24.*n.eye.get("aspect", 16/9)).set("clippingRange", "float2", (.05, 10000.)).set("projection", "token", "perspective")
+
+    def lamp(p, i, n):
+        """A lamp that sends the same light whatever its size, in the numbers Blender takes and gives."""
+        q = n.lamp; sun = q["kind"] == "sun"; power, moves = through(i, "power", float(q.get("power", 1))); much = .25 if sun else 4.; s = Prim(free(names[i]+"_shine"), "DistantLight" if sun else "SphereLight", p, ("ShapingAPI",) if q["kind"] == "spot" else ())
+        s.set("inputs:intensity", "float", power*much, **({**moves, "values": moves["values"]*np.float32(much)} if moves else {})).set("inputs:color", "color3f", tuple(q.get("color", (1, 1, 1))), **through(i, "hue", None)[1]).set("inputs:normalize", "bool", True)
+        if sun: s.set("inputs:angle", "float", 2*float(q.get("radius", .27)))
+        else: s.set("inputs:radius", "float", float(q.get("radius", .05)))
+        if q["kind"] == "spot": s.set("inputs:shaping:cone:angle", "float", float(q.get("spread", 60))/2).set("inputs:shaping:cone:softness", "float", .3)
+
+    needs = [n.mesh is not None and n.skin is None or bool(n.lamp or n.eye or n.more) for n in stage.nodes]
+    for i in reversed(line): needs[i] = needs[i] or any(needs[c] for c in under[i])
+    prims = {-1 if many else ends[0]: top}
+    for i in line:
+        n = stage.nodes[i]
+        if not needs[i] or i not in prims and above[i] not in prims: continue
         p = prims[i] = prims.get(i) or Prim(names[i], "Xform", prims[above[i]]); order = []
         for word, what, kind, rest in (("translate", "move", "float3", (0, 0, 0)), ("orient", "turn", "quatf", (0, 0, 0, 1)), ("scale", "size", "float3", (1, 1, 1))):
             v = getattr(n, what); moving = (i, what) in tracks
             if np.allclose(v, rest) and not moving: continue
             more = {"times": beats, "values": at(i, what).astype("f4")} if moving else {}; p.set("xformOp:"+word, kind, np.asarray(v, "f4"), **more); order.append("xformOp:"+word)
         if order: p.set("xformOpOrder", "token[]", order, uniform=True)
+        for word, said in (n.more or {}).items():
+            if isinstance(said, str): p.set("userProperties:"+plain(word), "string", said)
+        if n.eye: eye(p, i, n)
+        if n.lamp: lamp(p, i, n)
         if n.mesh is not None and n.skin is None:
-            for k, q in enumerate(stage.meshes[n.mesh][1]): mesh(p, free(f"{names[i]}_mesh{k or ''}"), q)
+            for c, up in enumerate([p] if n.copies is None else [Prim(free(f"{names[i]}_copy"), "Xform", p).set("xformOp:translate", "float3", np.asarray(a, "f4")).set("xformOp:orient", "quatf", np.asarray(b, "f4")).set("xformOp:scale", "float3", np.asarray(s, "f4")).set("xformOpOrder", "token[]", ["xformOp:translate", "xformOp:orient", "xformOp:scale"], uniform=True) for a, b, s in zip(*n.copies)]):
+                for k, q in enumerate(stage.meshes[n.mesh][1]): mesh(up, free(f"{names[i]}_mesh{k or ''}"), q)
     if skinned:
-        own = matrices(*(np.array([getattr(n, w) for n in stage.nodes], float) for w in ("move", "turn", "size"))); world = own.copy(); ready = set(); bodies = Prim("Bodies", "Scope", top)
+        move, turn, size = (np.array([getattr(n, w) for n in stage.nodes], float) for w in ("move", "turn", "size")); own = matrices(move, turn, np.where(np.abs(size) < SPECK, SPECK, size)); world = own.copy(); ready = set(); bodies = Prim("Bodies", "Scope", top)
         def stands(i):
             if i not in ready: world[i] = stands(above[i]) @ own[i] if above[i] >= 0 else own[i]; ready.add(i)
             return world[i]
@@ -253,9 +306,9 @@ def write(stage, path, clip=None, say=lambda text: None):
             spot = np.array([line.index(j) for j in joints])
             for i, n in enumerate(stage.nodes):
                 if n.skin == k and n.mesh is not None:
-                    for c, q in enumerate(stage.meshes[n.mesh][1]): mesh(bodies, free(f"{names[i]}_mesh{c or ''}"), q, (s.path, spot))
+                    for c, q in enumerate(stage.meshes[n.mesh][1]): mesh(bodies, free(f"{names[i]}_mesh{c or ''}"), q, (s.path, spot), next((stage.nodes[u].more["ashen"] for u in line_up(i) if "ashen" in (stage.nodes[u].more or {})), None))
     about = {"defaultPrim": ("token", top.name), "metersPerUnit": ("double", 1.), "upAxis": ("token", "Y")}
-    if len(beats) > 1: about.update(timeCodesPerSecond=("double", float(BEAT)), framesPerSecond=("double", 30.), startTimeCode=("double", 0.), endTimeCode=("double", float(beats[-1])))
+    if len(beats) > 1: about.update(timeCodesPerSecond=("double", float(BEAT)), framesPerSecond=("double", float(BEAT)), startTimeCode=("double", 0.), endTimeCode=("double", float(beats[-1])))
     layer = Layer().bytes([top], about)
     if (len(layer)+sum(len(data) for _, data in files))*1.05 > zipfile.ZIP64_LIMIT: raise ValueError("This is more than the 2 GB a .usdz file can hold. Take a .glb, or ask for fewer triangles")      # past that a zip changes its form, and nothing opens such a .usdz
     with zipfile.ZipFile(path, "w", zipfile.ZIP_STORED) as z:

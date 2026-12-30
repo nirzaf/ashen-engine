@@ -566,6 +566,7 @@ def read(data, path, own=None, *, map_transforms=False):
                                     row = np.zeros(len(spot), [("at", "<u4"), ("p", "<f4", 3), ("n", "<f4", 3)])
                                     row["at"], row["p"], row["n"] = spot, move[whose], tilt[whose]
                                     steps.append((channel, full, sum(map(len, rows)), len(row)))
+                                    if (spot[1:] < spot[:-1]).any(): row = row[np.argsort(spot, kind="stable")]
                                     rows.append(row)
                             if any(map(len, rows)):          # a hat has the shapes of the face it sits on, and none may move it
                                 arrays[f"{k}.looks"], arrays[f"{k}.steps"] = np.concatenate(rows), np.array(steps, float)
@@ -782,7 +783,7 @@ class Model:
                             under += np.flatnonzero(self.tree.above == k).tolist()
         return self.place @ self.axes @ W, rest
 
-    def at(self, t=0., clip=None, shapes=None, pose=None):
+    def at(self, t=0., clip=None, shapes=None, pose=None, *, measuring=False):
         """The parts at a time, as (name, mesh, matrix), and where every node is."""
         W, rest = self.stand(t, clip, pose)
         put = W @ np.linalg.pinv(self.stand(0, "none")[0]) if pose else None        # what a pose does to a part that is kept where it stands
@@ -819,7 +820,7 @@ class Model:
                         bones = W[self.arrays[f"{k}.bones"]] @ self.arrays[f"{k}.bind"] @ self.own[i]
                         bones = np.concatenate((bones, own[None]))[:, :3].astype("f4")
                     reach = p
-                    for first, count, weight in moves:
+                    for first, count, weight in (() if measuring else moves):
                         row = self.arrays[f"{k}.looks"][first:first+count]
                         spot = np.full(int(some.max())+1, -1)
                         spot[some] = np.arange(len(some))
@@ -827,12 +828,12 @@ class Model:
                         near[near] = spot[row["at"][near]] >= 0
                         reach = reach.copy()
                         reach[spot[row["at"][near]]] += weight*row["p"][near]
-                    if bones is not None:
+                    if not measuring and bones is not None:
                         reach = bent(reach, held, bones)
                     done[key] = Moved(mesh, skin, bones, self.arrays.get(f"{k}.looks"), moves, reach)
                 mesh = done[key]
                 M = np.eye(4) if skin is not None else M
-            if shown[i] <= 0 or abs(np.linalg.det(M[:3, :3])) < 1e-18:
+            if not measuring and (shown[i] <= 0 or abs(np.linalg.det(M[:3, :3])) < 1e-18):
                 M = np.diag([WIDE, WIDE, WIDE, 1.])         # still there for the GPU, and too small to see
             out.append((q["name"], mesh, M))
         return out, W
@@ -858,20 +859,48 @@ class Model:
 
     def points(self, t=0., clip=None, most=60000):
         """Many points of the whole model in metres, where the GPU will draw them."""
-        out = []
         parts, _ = self.at(t, clip)
-        for (_, mesh, M), q in zip(parts, self.parts):
-            rest = getattr(mesh, "rest", mesh)
-            pick = slice(None, None, max(1, len(rest.positions)*len(parts)//most))
-            p = rest.positions[pick]
-            if isinstance(mesh, Moved):
-                if mesh.amounts:
-                    whole = rest.positions.copy()
-                    for first, count, w in mesh.amounts:
-                        row = mesh.shapes[first:first+count]
-                        whole[row["at"]] += w*row["p"]
-                    p = whole[pick]
-                if mesh.bones is not None:
-                    p = bent(p, mesh.skin[pick], mesh.bones)
-            out.append(p @ M[:3, :3].T+M[:3, 3])
+        out = []
+        for _, mesh, M in parts:
+            n = len(getattr(mesh, "rest", mesh).positions)
+            pick = slice(None, None, max(1, n*len(parts)//most) if most else 1)
+            out.append(vertices(mesh, pick) @ M[:3, :3].T+M[:3, 3])
         return np.concatenate(out)
+
+    def extremes(self, turn):
+        """Exact rest bounds. Copies that differ only in position share the same two extremes."""
+        parts, _ = self.at(0, "none", measuring=True)
+        low, high, seen = np.full(3, np.inf), np.full(3, -np.inf), {}
+        for _, mesh, M in parts:
+            p = getattr(mesh, "rest", mesh).positions
+            R, shift = turn @ M[:3, :3], turn @ M[:3, 3]
+            key = id(p), tuple(getattr(mesh, "amounts", ())), id(getattr(mesh, "bones", None)), R.tobytes()
+            if key not in seen:
+                a, b = np.full(3, np.inf), np.full(3, -np.inf)
+                for pick in batches(len(p), 60000):
+                    v = vertices(mesh, pick) @ R.T
+                    a, b = np.minimum(a, v.min(0)), np.maximum(b, v.max(0))
+                seen[key] = a, b
+            a, b = seen[key]
+            low, high = np.minimum(low, a+shift), np.maximum(high, b+shift)
+        return low, high
+
+
+def vertices(mesh, pick):
+    """Apply shapes and bones only to the points in this piece."""
+    if not isinstance(mesh, Moved): return mesh.positions[pick]
+    p = mesh.rest.positions[pick]
+    if mesh.amounts:
+        p = p.copy()
+        for first, count, w in mesh.amounts:
+            row = mesh.shapes[first:first+count]
+            if pick.step:                              # samples can come from older, unordered tables
+                row = row[row["at"] % pick.step == 0]
+                at = row["at"]//pick.step
+            else:
+                # New shape tables are in vertex order, so a batch only reads its own rows.
+                a, b = np.searchsorted(row["at"], np.uint32([pick.start, pick.stop]))
+                row = row[a:b]
+                at = row["at"]-pick.start
+            p[at] += w*row["p"]
+    return bent(p, mesh.skin[pick], mesh.bones) if mesh.bones is not None else p

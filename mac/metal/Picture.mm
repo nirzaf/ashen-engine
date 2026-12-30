@@ -222,6 +222,7 @@ extern "C" void ashen_picture_sharpen(float *light, int w, int h, int rounds, fl
 // Left to itself Vision looks on whichever chip is free, and each of them sees the same picture a little differently: an outline
 // some dots off, a mouth a dot lower. The same pictures have to make the same figure, so it is always the same chip.
 static VNRequest *on_one_chip(VNRequest *ask) {
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
     if (@available(macOS 14.0, *)) {
         NSDictionary<VNComputeStage, NSArray<id<MLComputeDeviceProtocol>> *> *able = [ask supportedComputeStageDevicesAndReturnError:nil];
         for (VNComputeStage stage in able) {
@@ -233,6 +234,7 @@ static VNRequest *on_one_chip(VNRequest *ask) {
             if (best) [ask setComputeDevice:best forComputeStage:stage];
         }
     }
+#endif
     return ask;
 }
 
@@ -250,6 +252,7 @@ extern "C" int ashen_picture_notice(const uint8_t *rgba, int w, int h, float *ma
         VNImageRequestHandler *handler = [[VNImageRequestHandler alloc] initWithCGImage:image options:@{}];
         CGImageRelease(image); CGDataProviderRelease(data); CGColorSpaceRelease(space);
         int count = 0;
+#if __MAC_OS_X_VERSION_MAX_ALLOWED >= 140000
         if (@available(macOS 14.0, *)) {
             VNGenerateForegroundInstanceMaskRequest *things = [VNGenerateForegroundInstanceMaskRequest new]; on_one_chip(things);
             if ([handler performRequests:@[things] error:nil] && things.results.count) {
@@ -268,6 +271,7 @@ extern "C" int ashen_picture_notice(const uint8_t *rgba, int w, int h, float *ma
                 }
             }
         }
+#endif
         NSMutableArray *people = [NSMutableArray array], *faces = [NSMutableArray array];
         VNDetectHumanBodyPoseRequest *bodies = [VNDetectHumanBodyPoseRequest new]; VNDetectFaceLandmarksRequest *looks = [VNDetectFaceLandmarksRequest new]; on_one_chip(bodies); on_one_chip(looks);
         [handler performRequests:@[bodies] error:nil];

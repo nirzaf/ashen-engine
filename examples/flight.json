@@ -1,0 +1,42 @@
+{
+  "version":"1", "duration":2,
+  "camera":{"eye":[-11,-16,4.6],"target":[0,0,3.6],"fov":42,
+            "fly":{"to":[6,-4,2.3],"subject":"moon","via":[[1,-8,2.9]],"at":[1.5]}},
+  "light":{"direction":[0.65,0.54,0.24],"color":[1,0.84,0.65],"power":2.5,"ambient":0.32,
+           "reflection_z":0,"fog":0.017,"stars":0.88,"clouds":0,
+           "horizon":[0.17,0.285,0.5],"zenith":[0.006,0.018,0.075]},
+  "materials":{
+    "tide":{"color":"#0a2135","reflection":0.97,"roughness":0.1},
+    "iron":{"color":"#152431","metallic":0.74,"roughness":0.3,"grain":0.08},
+    "copper":{"color":"#ffb570","metallic":0.94,"roughness":0.17},
+    "night":{"color":"#a1cde3","metallic":0.99,"roughness":0.085},
+    "ember":{"color":"#ff8a36","emission":5.7},
+    "ivory":{"color":"#ffd693","emission":1.55}
+  },
+  "objects":{
+    "sea":{"shape":"box","material":"tide","position":[0,0,-1],"scale":[300,300,1],"casts_shadow":false},
+    "moon":{"shape":"sphere","position":[0,0,3.6],"scale":[1.26,1.26,1.26],"material":"night"},
+    "corona":{"shape":"ring","position":[0,0,3.6],"scale":[1.44,1.44,1.44],"tube":0.019,"rotation":[90,0,0],"material":"ember"},
+    "dial":{"shape":"ring","position":[0,0,3.6],"scale":[2.13,2.13,2.13],"tube":0.032,"rotation":[90,0,0],"material":"copper"},
+    "index":{"shape":"box","material":"ivory","position":[0,0,5.56],"scale":[0.022,0.04,0.12]},
+    "equator":{"shape":"ring","position":[0,0,3.6],"scale":[1.89,1.89,1.89],"rotation":[24,22,0],"tube":0.014,"material":"copper"},
+    "base":{"shape":"cylinder","material":"iron","scale":[4.6,4.6,0.42]},
+    "rim":{"shape":"ring","position":[0,0,0.42],"scale":[2.25,2.25,2.25],"tube":0.012,"material":"ember"},
+    "steps":{"shape":"cylinder","material":"copper","position":[0,0,0.42],"scale":[3.2,3.2,0.045],"copies":{"count":4,"step":[0,0,0.12]}},
+    "arch":{"objects":{
+      "span":{"shape":"ring","material":"iron","position":[0,4,0],"rotation":[90,0,0],"scale":[7,7,7],"tube":0.042},
+      "edge":{"shape":"ring","material":"copper","position":[0,3.88,0],"rotation":[90,0,0],"scale":[6.7,6.7,6.7],"tube":0.013},
+      "arc":{"shape":"ring","material":"ember","position":[0,4,0],"rotation":[90,0,0],"scale":[6.58,6.58,6.58],"tube":0.003}
+    },"copies":{"count":5,"step":[0,4.5,0]}},
+    "pylon":{"objects":{
+      "shaft":{"shape":"cylinder","material":"iron","scale":[2.3,2.3,9]},
+      "flutes":{"shape":"box","material":"copper","position":[0,-1.15,0],"scale":[0.04,0.04,9],"copies":{"count":32,"around":[0,0,0]}},
+      "belt":{"shape":"ring","material":"copper","position":[0,0,4.3],"scale":[1.18,1.18,1.18],"tube":0.05,"copies":{"count":5,"step":[0,0,0.18]}},
+      "halo":{"shape":"ring","material":"ember","position":[0,0,4.66],"scale":[1.25,1.25,1.25],"tube":0.016}
+    },"position":[-5,-12,0]},
+    "pilings":{"shape":"cylinder","material":"iron","position":[-15,-4,0],"scale":[0.7,0.7,12],"copies":[{"count":18,"step":[0,2.5,0]},{"count":2,"step":[30,0,0]}]},
+    "lamps":{"shape":"box","material":"ivory","position":[-14.64,-4,0.35],"scale":[0.035,0.1,0.27],"copies":[{"count":18,"step":[0,2.5,0]},{"count":2,"step":[29.28,0,0]},{"count":30,"step":[0,0,0.39]}]}
+  },
+  "tracks":{"objects.pylon.position":[[0,[-5,-11.65,0]],[2,[-5,-9.5,0]]],
+            "objects.equator.rotation":[[0,[24,22,0]],[2,[24,22,130]]]}
+}

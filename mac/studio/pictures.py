@@ -5,23 +5,24 @@ from weakref import ref
 
 import numpy as np
 from PIL import Image, ImageOps
-from scipy.ndimage import maximum_filter, minimum_filter
+import scipy
 
 from .model import Solid
+from .once import ByteCache
 from .paint import MOST, ROOM, Paint, bleed, straight
 
 DARK = 0xff000000                                    # the back and the edge of a panel, as packed RGBA
-_files, _arrays = OrderedDict(), {}
+pictures = ByteCache(ROOM)
 
 
 class Held:
     """A picture that is on the GPU, and the panels that show it."""
 
-    def __init__(self, rgba, roughness, metallic):
+    def __init__(self, rgba):
         clear, veil = rgba[..., 3], 0
         if clear.min() < 250:
             # A cut-out has edges a dot or two wide. Smoke, glass and soft shadows fade over many.
-            near = maximum_filter(clear, 5).astype(int)-minimum_filter(clear, 5)
+            near = scipy.ndimage.maximum_filter(clear, 5).astype(int)-scipy.ndimage.minimum_filter(clear, 5)
             soft = (clear > 13) & (clear < 242) & (near < 200)
             veil = 2 if soft.sum() > .01*(clear > 13).sum() else 1
             rgba = bleed(rgba)
@@ -29,9 +30,21 @@ class Held:
         self.rim = max(8, max(rgba.shape)//64)
         self.shape = rgba.shape[:2]
         wide = np.pad(rgba, ((self.rim,)*2, (self.rim,)*2, (0, 0)), "edge")
-        self.paint, self.panels = Paint([wide, None, None, None], [1, 1, 1, 1, roughness, metallic, 0, 1, 0, 0, 0, veil, 0, 0, 0, 0]), {}
+        wide.flags.writeable = False
+        self.wide, self.veil, self.finishes = wide, veil, OrderedDict()
 
-    def panel(self, width, height, corner, depth):
+    def finished(self, roughness, metallic):
+        """The same pixels with another surface. A few stay, as two prints of one picture can hang in a room."""
+        key = roughness, metallic
+        if key in self.finishes:
+            self.finishes.move_to_end(key)
+            return self.finishes[key]
+        while len(self.finishes) > 3: self.finishes.popitem(last=False)
+        paint = Paint([self.wide, None, None, None], [1, 1, 1, 1, roughness, metallic, 0, 1, 0, 0, 0, self.veil, 0, 0, 0, 0])
+        self.finishes[key] = paint, {}
+        return self.finishes[key]
+
+    def panel(self, source, width, height, corner, depth, roughness, metallic):
         height = height or width*self.shape[0]/self.shape[1]
         for name, value in (("width", width), ("height", height)):
             if not 1e-4 <= value <= 10000:
@@ -39,13 +52,15 @@ class Held:
         if not 0 <= corner <= min(width, height)/2*(1+1e-6) or not 0 <= depth <= 100:
             raise ValueError("A corner is a radius in metres, up to half of the shorter side. Depth is metres too")
         key = width, height, corner, depth
-        if key not in self.panels:
-            if len(self.panels) > 7:
-                self.panels.clear()
-            self.panels[key] = self.cut(*key)
-        return self.panels[key]
+        paint, panels = self.finished(roughness, metallic)
+        if key not in panels:
+            if len(panels) > 7:
+                panels.clear()
+            panels[key] = self.cut(*key, paint)
+            pictures.put(source, self)
+        return panels[key]
 
-    def cut(self, width, height, corner, depth):
+    def cut(self, width, height, corner, depth, paint):
         a = np.linspace(0, np.pi/2, 33) if corner else np.zeros(1)
         x, z = width/2-corner, height/2-corner
         rim = np.concatenate([np.column_stack((sx*x+corner*np.cos(a+turn), sz*z+corner*np.sin(a+turn)))
@@ -56,7 +71,7 @@ class Held:
         n, y = len(rim), depth/2
         flat = lambda y, face: (np.column_stack((rim[:, 0], np.full(n, y), rim[:, 1]+height/2)), np.tile([0., face, 0.], (n, 1)))
         fan = np.column_stack((np.zeros(n-2, int), np.arange(1, n-1), np.arange(2, n)))
-        if self.paint.veil or not depth:              # one sheet, seen from both sides
+        if self.veil or not depth:              # one sheet, seen from both sides
             (p, q), ink, corners = flat(-y, -1), np.full(n, 0xffffffff, "u4"), fan
             shown = [shown]
         else:
@@ -77,7 +92,9 @@ class Held:
                   np.column_stack((np.concatenate(shown).astype("f4"), ink.view("f4"))), np.ascontiguousarray(corners.ravel(), "u4")]
         for v in arrays:
             v.flags.writeable = False
-        return Solid(*arrays, self.paint)
+        sheet = Solid(*arrays, paint)
+        sheet.read = True                              # its side toward -y is there to be seen
+        return sheet
 
 
 def opened(file):
@@ -119,37 +136,38 @@ def dots(source):
     return np.asarray(im)
 
 
-def held(source, roughness, metallic):
-    """The same file, image or array goes up once. One that was drawn on since goes up again."""
+def asset(source, kind):
+    """Register the file even when its pixels are already here."""
+    from .once import hangs
+    from .reel import looked
+    path = Path(source).expanduser()
+    if not path.is_file():
+        raise ValueError(f"No {kind} at {source}")
+    return path, (str(path.resolve()), hangs(looked, str(path.absolute())))
+
+
+def held(source):
+    """Keep one set of pixels for every material. A mutable source may have been drawn on since."""
     if isinstance(source, (str, Path)):
-        path = Path(source).expanduser()
-        if not path.is_file():
-            raise ValueError(f"No picture at {source}")
-        state = path.stat()
-        key = str(path.resolve()), state.st_mtime_ns, state.st_size, roughness, metallic
-        if key not in _files:
-            try:
-                rgba = dots(opened(path))
-            except Exception:
-                raise ValueError(f"{path.name} is not a picture Ashen can read. Use PNG or JPEG") from None
-            _files[key] = Held(rgba, roughness, metallic)
-            while len(_files) > 1 and sum(h.paint.pictures[0].nbytes for h in _files.values()) > ROOM:
-                _files.popitem(last=False)
-        _files.move_to_end(key)
-        return _files[key]
+        path, key = asset(source, "picture")
+        if old := pictures.get(key): return key, old
+        try: rgba = dots(opened(path))
+        except MemoryError: raise
+        except Exception:
+            raise ValueError(f"{path.name} is not a picture Ashen can read. Use PNG or JPEG") from None
+        return key, Held(rgba)
     if not isinstance(source, (np.ndarray, Image.Image)):
         raise ValueError("A picture is the path of a PNG or JPEG, a Pillow image or a uint8 array")
-    key = id(source), roughness, metallic
+    key = id(source)
     fixed = isinstance(source, np.ndarray) and not source.flags.writeable
-    old = _arrays.get(key)
-    if old and fixed and old[1] is None:
-        return old[2]
-    now = np.asarray(source)
-    if old and old[1] is not None and np.array_equal(old[1], now):
-        return old[2]
-    made = Held(dots(source), roughness, metallic)
-    _arrays[key] = ref(source, lambda _: _arrays.pop(key, None)), None if fixed else now.copy(), made
-    return made
+    old = pictures.get(key)
+    if old and old.source() is source:
+        if fixed and old.before is None or old.before is not None and np.array_equal(old.before, source):
+            return key, old
+    made = Held(dots(source))
+    made.source = ref(source, lambda _: pictures.forget(key))
+    made.before = None if fixed else np.asarray(source).copy()
+    return key, made
 
 
 class Reel:
@@ -157,7 +175,6 @@ class Reel:
 
     def __init__(self, path):
         import media
-        with open(path, "rb"): pass             # a film notes what Python opens, to draw a shot again when it changes
         self.kept, self.want = OrderedDict(), 0
         # FFmpeg already indexes each timestamp. Reuse that index for both
         # the cache and the decoder when a movie changes frame rate.
@@ -194,14 +211,15 @@ class Reel:
 _reels, MOVIES = OrderedDict(), (".mp4", ".mov", ".m4v")
 
 
+def movie(source):
+    return isinstance(source, (str, Path)) and Path(source).suffix.lower() in MOVIES
+
+
 def playing(source, t):
     """The picture a movie shows at a second. Any other picture stays what it is."""
-    if not isinstance(source, (str, Path)) or Path(source).suffix.lower() not in MOVIES:
+    if not movie(source):
         return source
-    path = Path(source).expanduser()
-    if not path.is_file():
-        raise ValueError(f"No movie at {source}")
-    key = str(path.resolve()), path.stat().st_mtime_ns
+    path, key = asset(source, "movie")
     if key not in _reels:
         for old in [k for k in _reels if k[0] == key[0]]+list(_reels)[:-15]:        # the same movie before it changed, and the longest unused
             if old in _reels: _reels.pop(old).frames.close()
@@ -212,7 +230,8 @@ def playing(source, t):
 
 def panel(source, width=1, height=None, corner=0, depth=.004, roughness=.55, metallic=0):
     """The mesh of a picture: upright, facing -y, the middle of its lower edge at the origin."""
-    return held(source, float(roughness), float(metallic)).panel(float(width), height and float(height), float(corner), float(depth))
+    key, picture = held(source)
+    return picture.panel(key, float(width), height and float(height), float(corner), float(depth), float(roughness), float(metallic))
 
 
 def shine(glow):

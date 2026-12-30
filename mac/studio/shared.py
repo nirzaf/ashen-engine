@@ -19,6 +19,7 @@ import unicodedata
 from .schema import Problem
 
 ROOT = Path(__file__).resolve().parents[2]
+ENGINE = tuple(f"{ROOT/k}{os.sep}" for k in ("mac", "linux", "gpu", "Ashen Core", "Ashen Bridge", ".build"))
 NEW = ".new-"
 _mine = threading.local()
 
@@ -48,7 +49,19 @@ def put(path, what, **how):
         elif isinstance(what, bytes):
             new.write_bytes(what)
         else:
+            if "cells" in what.info and new.suffix == ".png":
+                from PIL.PngImagePlugin import PngInfo
+                how["pnginfo"] = PngInfo()
+                how["pnginfo"].add_text("cells", json.dumps(what.info["cells"]))
             what.save(new, **how)
+
+
+def copy(path, to):
+    """A copy that takes no room of its own where the disk can do that."""
+    if sys.platform == "darwin":
+        import ctypes
+        if ctypes.CDLL(None).clonefile(os.fsencode(Path(path).resolve()), os.fsencode(to), 0) == 0: return
+    Path(path).copy(to)
 
 
 def read(path):
@@ -192,13 +205,33 @@ def slug(text, other, most=40, *, capitals=False):
     return f"{(name or other)[:most-5]}-{sha256(text.encode()).hexdigest()[:4]}" if lost else name or other
 
 
-def trim(folder, room):
-    """Drop what was used longest ago once a folder holds more than `room` bytes. The newest always stays."""
-    size = 0
-    for k, old in enumerate(sorted(Path(folder).iterdir(), key=lambda q: -q.stat().st_mtime)):
-        size += sum(q.stat().st_size for q in old.iterdir()) if old.is_dir() else old.stat().st_size
+_trimmed = {}
+
+
+def drop(folder):
+    """Take a folder away whole, so nobody who reads it meanwhile finds half of it."""
+    with suppress(OSError):                                      # another process was quicker
+        shutil.rmtree(folder.rename(folder.with_name(f"old-{os.getpid()}-{time.monotonic_ns()}")), ignore_errors=True)
+
+
+def trim(folder, room, new=0, ours=".*"):
+    """Drop what was used longest ago once a folder holds more than `room` bytes. The newest always stays, and so does what
+    has a name unlike `ours`. Looking through it takes a while, so a process does that once, and then every few minutes or
+    when the `new` bytes it has put there come to an eighth of the room."""
+    now, (then, grown) = time.monotonic(), _trimmed.get(folder, (-1e9, 0))
+    if now-then < 300 and grown+new < room/8:
+        _trimmed[folder] = then, grown+new
+        return
+    _trimmed[folder] = now, 0
+    found, size = [], 0
+    for old in Path(folder).iterdir():
+        with suppress(FileNotFoundError):                        # another process may tidy up at the same time
+            if re.fullmatch(ours, old.name, re.S):
+                found.append((old.stat().st_mtime, sum(q.stat().st_size for q in old.iterdir()) if old.is_dir() else old.stat().st_size, old))
+    for k, (_, big, old) in enumerate(sorted(found, reverse=True)):
+        size += big
         if size > room and k:
             if old.is_dir():
-                shutil.rmtree(old, ignore_errors=True)
+                drop(old)
             else:
                 old.unlink(missing_ok=True)

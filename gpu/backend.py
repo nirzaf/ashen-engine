@@ -8,7 +8,7 @@ import numpy as np
 import warp as wp
 
 from ashen_core.scene import unit, vector
-from studio.flatten import flatten, material_row, swarm_materials
+from studio.flatten import flatten, mirror, material_row, plain_finish, swarm_materials
 import kernels
 import film
 
@@ -28,7 +28,24 @@ def device_for(name):
     return wp.get_device(name)
 
 
+def check_atmosphere(scene):
+    nature = getattr(scene, "_nature", None) or {}
+    world = getattr(scene, "world", None) or {}
+    if nature.get("vols"):
+        raise ValueError("Use OpenGL or Metal for volumes such as fire, smoke and falling water")
+    if nature.get("water"):
+        raise ValueError("Use OpenGL or Metal for moving water and waves")
+    if nature.get("weather") or world.get("rain") or world.get("snow") or world.get("wet"):
+        raise ValueError("Use OpenGL or Metal for weather such as rain, snow and puddles")
+    sky = getattr(scene, "atmosphere", ())
+    if len(sky) > 10 and sky[10,2] > 0:
+        raise ValueError("Use OpenGL or Metal for water, volumes and weather")
+    if len(sky) and (sky[0,0] > 1 or sky[0,1] > 0):
+        raise ValueError("Use OpenGL or Metal for a second sun or moon and for layers of mist")
+
+
 def view_for(scene, camera, aspect):
+    check_atmosphere(scene)
     vp = camera.matrix(aspect)
     view = kernels.View()
     view.eye = wp.vec3(*camera.eye)
@@ -42,13 +59,14 @@ def view_for(scene, camera, aspect):
     view.horizon = wp.vec3(*vector(scene.horizon, "horizon"))
     view.zenith = wp.vec3(*vector(scene.zenith, "zenith"))
     clouds, stars = getattr(scene, "clouds", 0), getattr(scene, "stars", 0)
-    plane = 0.0 if scene.reflection_z is None else scene.reflection_z
+    shown = mirror(scene, camera.eye)
+    plane = 0.0 if shown is None else shown
     if (not np.isfinite([scene.ambient, scene.fog, scene.surface_time, clouds, stars, plane]).all()
             or min(scene.ambient, scene.fog) < 0):
         raise ValueError("Use finite lighting, time and plane, and nonnegative ambient and fog")
     view.power, view.ambient, view.fog = scene.sun.power, scene.ambient, scene.fog
     view.time, view.clouds, view.stars = scene.surface_time, clouds, stars
-    view.mirror, view.plane = int(scene.reflection_z is not None), plane
+    view.mirror, view.plane = int(shown is not None), plane
     return view
 
 
@@ -102,7 +120,7 @@ def _placements(objects):
                 or m.positions.flags.writeable or m.normals.flags.writeable):
             return None
         if hasattr(item, "records"):
-            if item.records.shape != (item.count, 32):
+            if item.records.shape != (item.count, 36):
                 return None
             # The last column of each normal row holds material values.
             position = item.records[:, :12]
@@ -136,9 +154,10 @@ def _materials(objects):
             continue
         out = rows[start:start+size]
         if hasattr(item, "records"):
-            swarm_materials(out.reshape(item.count, -1, 9), item.records)
+            finish = plain_finish(item.material) if getattr(item.material, "matter", 0) else None
+            swarm_materials(out.reshape(item.count, -1, 9), item.records, finish)
         else:
-            out[:] = material_row(item.material)
+            out[:] = material_row(item.material, plain=True)
         # Only the first triangle of each copy needs validation.
         if not np.isfinite(out[::len(item.mesh.positions)//3]).all():
             raise ValueError("Expected finite geometry and materials")
@@ -237,6 +256,11 @@ class Renderer:
             self._pixels = self._linear = self._geometry = self._token = self._parts = None
 
     def _world(self, scene, shadows, token):
+        # A Python shot can add a city at any moment, even without traffic.
+        if any(getattr(item.mesh, "alive", 0) == 20 for item in scene.objects):
+            raise ValueError("Use the OpenGL or Metal renderer for a city with streets and rooms")
+        if any(getattr(item, "light", False) for item in scene.objects):
+            raise ValueError("light=True needs ./run.sh on a Mac or Linux. The CUDA backend draws solid things only")
         if token is not None and token is self._token and shadows == self._shadows:
             self._stats["geometry_reuses"] += 1
             return self._geometry

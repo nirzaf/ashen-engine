@@ -1,0 +1,12 @@
+{
+  "version":"1", "duration":1.6,
+  "camera":{"eye":[-40,-7.35,1.48],"target":[-44,-11,1.06],"fov":30},
+  "light":{"direction":[0.81,0.6,0.29],"power":3.5,"color":[1,0.78,0.52],"ambient":0.48,
+           "horizon":[0.6,0.72,0.91],"zenith":[0.17,0.32,0.5],"fog":0.009},
+  "materials":{"stone":{"color":"#968e82"}},
+  "objects":{
+    "street":{"shape":"city","size":160,"seed":5,"height":24,"traffic":0,"people":0,"wet":true,"material":"stone"},
+    "crowd":{"shape":"crowd","count":56,"path":[[-62,-10.8,0.16],[-11,-10.8,0.16]],"width":2.65,"seed":7}
+  },
+  "tracks":{"camera.eye":[[0,[-40,-7.35,1.48]],[1.6,[-42.4,-7.35,1.48]]],"camera.target":[[0,[-44,-11,1.06]],[1.6,[-46.4,-11,1.06]]]}
+}

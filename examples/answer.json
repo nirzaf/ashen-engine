@@ -1,0 +1,10 @@
+{
+  "version":"1","duration":2,
+  "camera":{"eye":[0.19,-1.14,1.63],"target":[0,0,1.55],"fov":16},
+  "light":{"direction":[0.76,-0.61,0.48],"color":[1,0.84,0.7],"power":2.7,"ambient":0.46,"horizon":[0.12,0.17,0.23]},
+  "materials":{"coat":{"color":"#345064"}},"objects":{"speaker":{"shape":"crowd","places":[[0,0]],"who":{
+    "like":52,"height":1.69,"wear":"jacket","age":33,"pose":{"head":[0,0,9]},
+    "feel":[[0,"doubt"],[0.7,"rest"],[1.8,{"smile":0.63}]],
+    "speech":[{"at":0.4,"sound":"rest"},{"at":0.6,"sound":"M"},{"at":0.8,"sound":"E"},{"at":1.2,"sound":"rest"}]
+  }}}
+}

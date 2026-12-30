@@ -1,40 +1,49 @@
 # Running Ashen on Linux
 
-Linux renders headless through OpenGL and EGL. No display, desktop session or GPU is needed: on a server without a GPU, Mesa's llvmpipe rasteriser draws every frame on the CPU. A GPU with an EGL driver (NVIDIA, AMD or Intel) is used when present. The same `./run.sh` commands as on the Mac produce the same take folders: PNGs, an MP4, `settings.json` and `receipt.json`.
+Ashen draws through OpenGL and EGL without a display. With no usable GPU driver, Mesa llvmpipe can draw on the CPU. Check the device before committing to a long film. [Optional CUDA](gpu/README.md) covers a smaller set of shots.
 
 [Cinematic rendering](docs/cinematic-rendering-guide.md) · [Release notes](docs/release-notes.md) · [Compatibility](docs/rendering-parity.md)
 
 ## Set up
 
-You need x86_64 or aarch64 Linux with glibc 2.28 or newer, [uv](https://docs.astral.sh/uv/), a C++17 compiler, internet access for the first launch and the Mesa EGL libraries.
+Use x86_64 or ARM64 Linux with glibc 2.28 or newer, [uv](https://docs.astral.sh/uv/getting-started/installation/) and internet at setup. Install what’s missing.
+
+| Need | Debian or Ubuntu | Fedora |
+| --- | --- | --- |
+| GL, EGL and Mesa | `sudo apt install libgl1 libegl1 libegl-mesa0 libgl1-mesa-dri` | `sudo dnf install libglvnd-glx mesa-libEGL mesa-dri-drivers` |
+| ARM64 builds of ModernGL and glcontext | `sudo apt install build-essential libgl-dev libx11-dev` | `sudo dnf install gcc-c++ libglvnd-devel libX11-devel` |
+| C++17 for dressed people, cloth, sculpture or turning pictures into places | `sudo apt install g++` | `sudo dnf install gcc-c++` |
+| Spoken dialogue | `sudo apt install espeak-ng` | `sudo dnf install espeak-ng` |
+
+Already have the engine? Work in its folder and skip the download. For the original Bridge flight clone the [full repository](https://github.com/embwl0x/ashen-engine). Otherwise extract the [Linux engine](https://github.com/embwl0x/ashen-engine/releases/latest/download/Ashen-Linux-Engine.tar.gz) in a fresh folder.
 
 ```sh
-sudo apt install libegl1 libgl1-mesa-dri g++          # Debian, Ubuntu
-sudo dnf install mesa-libEGL mesa-dri-drivers gcc-c++      # Fedora
+folder="$(mktemp -d ./Ashen.XXXXXXXX)" &&
+curl -fL https://github.com/embwl0x/ashen-engine/releases/latest/download/Ashen-Linux-Engine.tar.gz -o "$folder/engine.tar.gz" &&
+tar xzf "$folder/engine.tar.gz" -C "$folder" &&
+cd "$folder/ashen-engine"
 ```
 
-The cinematic presets and precision controls below require this checkout. The upstream [Linux engine](https://github.com/embwl0x/ashen-engine/releases/latest/download/Ashen-Linux-Engine.tar.gz) does not include them. From the repository root, run
+From the folder containing `run.sh`, run
 
 ```sh
 ./run.sh setup
-./run.sh agent preview start --quality film
+./run.sh agent capabilities
+./run.sh agent preview start --size draft
 ```
 
-On Linux `./run.sh` hands over to [linux/run.sh](linux/run.sh). The launcher creates `.venv-linux/`, `.build/` and `takes/` locally. You can move or rename the folder. A second one uses what the first has downloaded and needs no internet. After an interrupted setup, run the same command again. It installs CPython 3.14.11 and the hash-locked packages in [linux.lock](linux.lock): the versions pinned by the original Bridge kit (Pillow, NumPy, SciPy, ModernGL and glcontext) plus imageio-ffmpeg, which bundles the FFmpeg used for MP4 export. `./run.sh setup` and `./run.sh doctor` print the OpenGL device and render a small shadowed test scene. `./run.sh test` runs the Linux checks. `./run.sh update` gets the newest release and keeps takes and your own files. [More about updates](ONBOARDING.md#stay-up-to-date).
-
-On aarch64 the launcher builds ModernGL and glcontext from their pinned source releases. Install a C/C++ toolchain and the OpenGL and X11 development headers first. On Debian or Ubuntu, run `sudo apt install build-essential libgl-dev libx11-dev`. The managed Python provides its own headers.
+The [launcher](linux/run.sh) installs CPython 3.14.11 and [locked packages](linux.lock) including FFmpeg in `.venv-linux/`. Repeat setup after an interruption. Setup and `./run.sh doctor` report the device and check shadows. Open the preview at `file`, read `receipt` and [make the film](AGENTS.md#first-picture). Keep `takes/` with this folder. [Updates](ONBOARDING.md#stay-up-to-date)
 
 ### Cloth and strands
 
-Install a C++17 compiler for shots that use `studio.cloth` (`sudo apt install g++` on Debian or Ubuntu, `sudo dnf install gcc-c++` on Fedora). Try [Standard](examples/standard.py), a windblown banner above a field of stones.
+Check `cloth.status` and `sculpting.status` in capabilities. Each solver builds in `.build/` on first use with g++ or clang++. Expect `build_on_use` or `cached`. For `compiler_required` install the compiler above. For `source_unavailable` check the files in [NATIVE](mac/studio/cloth.py). After reviewing [Standard](examples/standard.py), try `./run.sh shot examples/standard.py preview --size 320x180 --at 2.2`.
 
-```sh
-./run.sh shot examples/standard.py preview --quality film --size 320x180 --at 2.2
-```
+### Pictures, sculptures and voices
 
-The `cloth.status` field in `./run.sh agent capabilities` reports `cached` for an existing solver or `build_on_use` when a compiler is on PATH. For `compiler_required`, install the compiler above. For `source_unavailable`, check that `mac/metal/Cloth.cpp` and `linux/native/simd/simd.h` are readable. This check does not compile or load the solver.
-
-The first cloth step builds the CPU solver in `.build/` with `g++` or `clang++`. Later runs reuse it until the solver, vector header or CPU architecture changes. Other shots need no extra setup. The Linux test suite exercises the build and needs the compiler.
+- Check `places`, then try `./run.sh agent bring citadel`. For your own [place](PICTURES.md#a-whole-picture-as-a-place), run `./run.sh agent bring PICTURE --kind place`. Outline foreground objects by hand. Linux lacks Apple's Vision. Filling hidden areas needs a compiler even if `places` is true.
+- To turn one drawing or photo of a figure on a plain backdrop into a [figure that walks](PICTURES.md#one-command-repeated), try `./run.sh agent bring fox`, then `./run.sh agent bring PICTURE`. It needs the compiler above and no other download. The joints and the shape are worked out on the CPU. The sheet takes a minute or two and about 2 GB of memory. On the CPU a film can take hours, so begin with `--size draft --quality standard --fps 24`. A figure from [several sides](PICTURES.md#a-person-from-several-pictures) needs a Mac.
+- To [sculpt](SCULPTING.md) here try `./run.sh agent sculpt NAME --start traveler`. Open `look`, read `do` and review `next`. To [export](MODELS.md#open-it-somewhere-else) try `./run.sh agent export NAME --format glb`. Read `left_behind`.
+- For a [spoken line](PERFORMANCE.md), check `sound.dialogue` and `espeak-ng --voices`. Run `./run.sh agent render dialogue --mix @examples/dialogue.mix.json`. Set the voice in the mix and match mouth keys in the scene.
 
 ### Environment variables
 
@@ -44,15 +53,18 @@ The first cloth step builds the CPU solver in `.build/` with `g++` or `clang++`.
 | `ASHEN_EGL_DEVICE=1` | Pick another EGL device when a machine exposes several |
 | `ASHEN_FFMPEG=/usr/bin/ffmpeg` | Use your own FFmpeg (it needs libx264, and libx265 for HEVC and small copies) |
 
+### Draw on another device
+
+When a card is too full or fails, close other programs that use it, or draw somewhere else:
+
+1. `./run.sh doctor` names the device in use.
+2. With several GPUs try `ASHEN_EGL_DEVICE=1 ./run.sh doctor`, then 2 and so on, until it names the one you want.
+3. To draw on the CPU run `LIBGL_ALWAYS_SOFTWARE=1 GALLIUM_DRIVER=llvmpipe ./run.sh doctor`. It should name llvmpipe. If it still names an NVIDIA card, add `__EGL_VENDOR_LIBRARY_FILENAMES=/usr/share/glvnd/egl_vendor.d/50_mesa.json`.
+4. Put the same settings before your own command, such as `ASHEN_EGL_DEVICE=1 ./run.sh agent bring PICTURE`. The CPU gives the same scene and is much slower.
+
 ### NVIDIA GPUs on Google Colab and in containers
 
 Colab and many GPU containers mount NVIDIA's EGL library without registering it with libglvnd, so EGL quietly falls back to llvmpipe on the CPU. `./run.sh doctor` and the Bridge launcher print a hint when they see an NVIDIA GPU next to a software rasteriser. Run `sudo linux/register-nvidia-egl.sh` once to write `/usr/share/glvnd/egl_vendor.d/10_nvidia.json`, then check `./run.sh doctor` names the GPU. Thanks to [halthinks/ashen-engineX](https://github.com/halthinks/ashen-engineX) for finding this.
-
-## Bridge
-
-Bridge needs the full repository. Every mode from the [Mac guide](MAC.md#bridge) works: `photo`, `gate`, `crossing` and `full` at 30 fps or with `--fps 60`, and the small drafts `still` and `preview`, which are always 6 fps. Add `--edit Lower.json` or `--format mp4|webm|both|png`. `./run.sh compare OLD NEW` and `./run.sh encode takes/NAME` work too.
-
-Linux runs the original Reach passes and GLSL shaders from `Ashen Bridge/` through the original Core renderer, unchanged, so a Linux take shows the original OpenGL look rather than the Mac's Metal re-implementation. [linux/bridge.py](linux/bridge.py) adds the Mac fork's 60 fps frame plan, the four scene settings, the release checks, the resource audit and the receipt. Full-size modes draw 1920 × 1080 with eight jittered passes per frame. The original release refuses software rasterisers because its takes were matched to one GPU. The Linux launcher allows llvmpipe and records it in the receipt (`software_rasteriser`). Pass `--require-gpu` to stop instead.
 
 ## Shots, agent scenes and Core
 
@@ -67,31 +79,52 @@ Linux runs the original Reach passes and GLSL shaders from `Ashen Bridge/` throu
 Python shots, data-only agent scenes and MCP use the shared Studio timeline. The [OpenGL host](linux/lib/ashen_core/renderer.py) supplies the Linux [GLSL shaders](linux/core.glsl). Plain Core scenes keep the rc6 shading and shadow response. The Meridian regression compares two real renders against a limit of 0.5 mean absolute channel levels out of 255. Studio adds lamps, beams in dusty air, glass, brushing, character surfaces, pictures, smoke and custom hooks. See [render evidence](QUALITY.md) and the [platform comparison](docs/rendering-parity.md).
 
 Movie export accepts H.264 High, HEVC Main 10 SDR or PQ, ProRes 422 and ProRes 422 HQ. Use `--codec png16` for a silent RGB16 image sequence. A supported FFmpeg build is required. Check `./run.sh agent capabilities` for separate software and NVENC probes. The [delivery guide](docs/professional-export.md) covers quality, bitrate, HDR, gradients and restarting an interrupted export.
+For Python, review the script and imports before running. For JSON use [the launcher or MCP](STUDIO.md#one-json-request). Studio writes a new take with `scene.json` or `shot.py`, `receipt.json` and the requested output. FFmpeg encodes H.264 MP4, HEVC MP4 (`--codec hevc`) or ProRes MOV (`--codec prores`). For [audio](SOUND.md) deliver the returned `file`. Use `./run.sh agent score MOVIE` to rescore.
 
 The launcher translates a subset of Metal in `COMMON`, `SKY`, `MOVE`, `MATERIAL`, `SURFACE` and `POST` hooks to GLSL. The translation handles the vector and matrix types, `constexpr`, `saturate`, `f` and `h` literal suffixes, scalar vector and array initialisers, `in.field` and `image.read`. It cannot translate everything Metal allows, such as comparisons between whole vectors. If a hook fails to compile, the error names the line. Add a `GLSL_SKY`, `GLSL_MOVE`, `GLSL_MATERIAL`, `GLSL_SURFACE`, `GLSL_POST` or `GLSL_COMMON` string to the shot with a GLSL version of that hook. Linux uses it and the Mac ignores it. In GLSL hooks write `vec3` and `fragIn.tag`, and read the frame with `imageRead(uvec2)`.
 
+### Plants and cover
+
+Try `./run.sh agent board growth`. OpenGL uses the same [plants and cover](STUDIO.md#plants-and-cover) as Metal. Both cut the leaf outlines in the picture and its shadows and move them with the wind. Keep groves small here as OpenGL expands the triangles of each copy.
+
+[Land](STUDIO.md#land) can carry woods and streets. Try `./run.sh agent preview examples/inlet.json --size draft`. OpenGL also draws [fire, waves and weather](STUDIO.md#fire-water-and-weather).
+
+### City, flight and pieces
+
+[Daylight](STUDIO.md#daylight) uses the same sky rows, bodies and layers on OpenGL. The first body casts shadows. OpenGL estimates light in shade from the open sky.
+
+Start with [Metropolis](examples/metropolis.json) at street level. For a town, adapt [Harbour](examples/harbour.py). Names are starting settings. Try `./run.sh agent describe town harbour` and change the row. Set `snow` for tracks or `wet` for reflections. In Python use `s.city(seed=4, wet=True)`. OpenGL draws the reflected view at half width and height. For the NVIDIA Warp backend use the small tower tile with `count` or `scale`.
+
+```sh
+./run.sh agent preview metropolis --size draft --at .8
+./run.sh agent board flight --fps 24
+./run.sh agent render beacon --size draft --fps 24 --impacts
+./run.sh agent describe s.city,s.fly,object.build,object.break
+```
+
+[Flight](examples/flight.json) banks around a moving pillar. [Beacon](examples/beacon.json) assembles and breaks on cue. OpenGL poses each shutter sample separately, so [one name can replace another](examples/sunburst.py) during a frame. Before packing a moving swarm without shadows it drops copies outside both the picture and its reflection. Frozen geometry and shots with a `MOVE` hook keep every copy.
+
 ## Import a model
 
-Use [the model workflow](MODELS.md) with a local GLB, glTF, FBX, OBJ, STL or PLY file. Keep its textures beside it.
+Use [the model workflow](MODELS.md) with a local GLB, glTF, FBX, OBJ, STL, PLY or USD file. Keep its textures beside it. For a single GLB model leave out `--kind`.
 
 ```sh
 ./run.sh agent bring robot.glb
 ```
 
-Check the returned sheet and use the revision in `scene` for a preview with `--quality film`. Use the returned model name in JSON or `s.model`. To correct a model's scale, run `./run.sh agent bring robot --height 1.8` with its name and height in metres. Use the local CLI to read files and change import settings. MCP and agent call can use saved names.
+Check `models` in capabilities. Open `look`, resolve `missing` textures with `change` and check `notes`. When ready, use the revision in `scene` for a preview with `--quality film`. Use the returned model name in JSON or `s.model`. To correct a model's scale, run `./run.sh agent bring robot --height 1.8` with its name and height in metres. Use the local CLI to read files and change import settings. Use saved model names in scenes over MCP or `agent call`.
 
-OpenGL draws base color, roughness, metallic, occlusion, normal and glow maps. Skinning and shape changes run on the CPU before upload. Large animated meshes can be expensive, especially with many subframes. Each pose expands to triangles and shares the eight-million-triangle limit with the rest of the scene.
+OpenGL draws base colour, roughness, metallic, occlusion, normal and glow maps. glTF maps can have separate UV sets (0–7), transforms, wrapping and filters. [Mesh instances](MODELS.md) share geometry and follow animated nodes. Check `notes` for unsupported attributes. Skinning and shape changes run on the CPU before upload. Large animated meshes can be expensive, especially with many subframes. Each pose counts against the [geometry budget](#what-differs-from-the-mac).
+
+For a whole scene follow `world` if offered or run `./run.sh agent bring FILE --kind scene`. [Connect](CONNECT.md) also takes scenes out and keeps edits in step. On Linux, bricks, bark and windows drawn by the shader leave in plain colours.
 
 ## Films and titles
 
-```sh
-./run.sh agent film lightkeeper
-./run.sh agent watch movie.mp4
-```
+Review the Python shots in [Lightkeeper](examples/lightkeeper/film.json) first. Run `./run.sh agent film lightkeeper`. Follow `next` while drawing. Open `look` and check `found` if present. Review any existing movie with `./run.sh agent watch MOVIE`.
 
-[Films](FILMS.md) are made as on the Mac: the same list of shots, answers, sheet and `--stop`. A finished film draws 24 subframes a frame, which takes long without a GPU. Put `"look": {"subframes": 8}` in `film.json` for about a third of the time.
+[Films](FILMS.md) use the same shot list, sheet and `--stop` as on the Mac. At full size Film starts at 24 subframes per frame. This can be slow without a GPU. Put `"look": {"subframes": 8}` in `film.json` for fewer samples. Review the draft, then use `./run.sh agent film lightkeeper --final` for the finished example.
 
-Titles use the fonts in `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts` and `~/.fonts`, by name. A name close to one you have is an error that lists the close ones. A font with nothing like it here, such as Futura from a film made on a Mac, is replaced by a plain one such as Liberation Sans or DejaVu Sans, and a line on stderr says so (for a film, in `pieces/log.txt`). A computer with no fonts uses the one Pillow carries, which has English letters only. For Arabic and Hebrew titles, the engine orders each line before adding letter spacing. Arabic letters in the same word and font stay joined. Arabic, Hebrew and Indic titles need FriBidi: `sudo apt install libfribidi0`.
+Titles use the fonts in `/usr/share/fonts`, `/usr/local/share/fonts`, `~/.local/share/fonts` and `~/.fonts`, by name. A name close to one you have is an error that lists the close ones. A font with nothing like it here, such as Futura from a film made on a Mac, is replaced by a plain one such as Liberation Sans or DejaVu Sans, and a line on stderr says so (for a film, in `pieces/log.txt`). Pillow provides a limited fallback for flat titles. For Arabic and Hebrew titles, the engine orders each line before adding letter spacing. Arabic letters in the same word and font stay joined. For mixed directions or joining scripts install FriBidi with `sudo apt install libfribidi0` on Debian or Ubuntu.
 
 ### Solid letters
 
@@ -104,7 +137,7 @@ Use the JSON shape `text` or Python's `s.text` for letters that stand in the sce
 
 Edit `objects.type.text` in [Solid letters](examples/solid-letters.json). Capitals stand on the baseline facing −Y. The depth, bevel and spacing are fractions of capital height. [Titles](examples/titles.py) uses `letters=True` to animate each shaped cluster around its own center.
 
-The launcher installs pinned HarfBuzz Python bindings and Shapely. Solid letters use outline fonts from the same folders as titles. Fonts and line widths can differ from the Mac. For mixed writing directions, install FriBidi (`sudo apt install libfribidi0` on Debian or Ubuntu). Each line takes its direction from the first strong character. Numbers keep their reading order and the objects returned by `s.text(..., letters=True)` stay in source order. Without FriBidi, use separate objects for different directions. Set `bevel` to zero to reduce triangle count or keep thin strokes sharp.
+The launcher installs pinned HarfBuzz Python bindings and Shapely. Solid letters use outline fonts from the same folders as titles. A shop sign in a script that no font here has, such as 茶 without a Japanese font, stays a lit board, and a line on stderr says which letter is missing. `sudo apt install fonts-noto-cjk` brings Chinese, Japanese and Korean. Fonts and line widths can differ from the Mac. Each line takes its direction from the first strong character. Numbers keep their reading order and the objects returned by `s.text(..., letters=True)` stay in source order. Without FriBidi, use separate objects for different directions. Set `bevel` to zero to reduce triangle count or keep thin strokes sharp.
 
 ## Quality
 
@@ -142,16 +175,30 @@ Use `--lighting reflections` or `gi` for screen-space passes and `--lighting ray
 
 These measurements predate the cinematic changes. Measured on 22 December 2026 in a 4-core x86_64 cloud VM without a GPU (Mesa 25.2.8 llvmpipe, 15 GB memory). A machine with a GPU is far faster.
 
-| Render | Frames | Time |
-| --- | ---: | ---: |
-| `./run.sh core render meridian --width 1920 --height 1080 --output takes/meridian-1080.png` | 1 | 1.3 s |
-| `./run.sh shot examples/observatory.py --size full --samples 4` | 1 | 2.8 s |
-| `./run.sh shot examples/observatory.py render --size draft --fps 24` with score | 144 | 48.3 s |
-| `./run.sh still` | 1 | 13.2 s (1.2 s drawing) |
-| `./run.sh preview` | 48 | 57.2 s (41.1 s drawing) |
-| `./run.sh photo` | 1 | 48.8 s (36.1 s drawing) |
+```sh
+./run.sh agent preview portrait.json --quality high --lifelike
+```
 
-Bridge setup (terrain, visibility and shadow maps) takes about 12 seconds per take. At the photo's 36 seconds per 1080p frame, `./run.sh full` would take about 2.4 hours and `./run.sh full --fps 60` about 4.8 hours on this VM. Peak memory for the photo was 1.3 GB.
+A Mac traces light through skin and into eyes instead, and has no such option.
+
+Metal, eyes, skin and polished leather look flat under an even sky, because there is nothing in it to mirror. `light.panels` puts soft boxes and black flags around the scene that only shiny things see:
+
+```json
+"light": {"panels": [
+  {"toward": [0, -1, 0], "size": [360, 180], "color": "#8a8a8e", "power": 0.6},
+  {"toward": [-0.1, -1, 0.2], "size": [18, 13], "power": 60},
+  {"toward": [-1, -0.3, 0], "size": [14, 80], "color": "#f4f8ff", "power": 4},
+  {"toward": [0, 0, -1], "size": [180, 180], "color": "#202022"}
+]}
+```
+
+Use up to 16 panels. `turn` rotates one in degrees. `toward` is the direction from the scene to the middle of the panel and `size` its width and height in degrees. `[360, 180]` goes all the way round and `[180, 180]` covers one half, such as the ground. A later panel covers those before it. Panels light nothing and never show in the picture, so keep the lamps and put a panel where each soft box would stand. A small bright one makes the spark in an eye and a large dim one a soft sheen on steel. With panels, metal also mirrors them from below instead of taking the bottom of the picture for the ground. They count as far away and do not move with the camera. Without panels every picture stays as it was. A Mac ignores them.
+
+With raster lighting, `--samples` requests 1, 2 or 4 spatial samples per pixel. The default is 1 for draft or at least 12 subframes, otherwise 4. The driver can round up, for example from 2 to 4 on Mesa llvmpipe. Check `device.samples` in the receipt for the actual count. High and Reflections use one depth and normal per pixel. Increase `--subframes` to smooth edges in those modes.
+
+## Bridge
+
+Only the full repository has the artwork. Use `./run.sh photo` for the arch or `./run.sh full --fps 60` for the eight-second flight. [Linux Bridge](linux/bridge.py) uses the original OpenGL passes. Full-size modes draw 1920 × 1080 with eight samples at 30 or 60 fps. Draft `still` and `preview` use 6 fps. Add `--require-gpu` to reject software rendering. See [Bridge controls](MAC.md#bridge) for edits, formats, comparison and encoding.
 
 ## What differs from the Mac
 
@@ -173,4 +220,4 @@ Bridge setup (terrain, visibility and shadow maps) takes about 12 seconds per ta
 
 ## Who made it
 
-[nirzaf](https://github.com/nirzaf) brought Ashen to Linux and NVIDIA CUDA ([pull request 3](https://github.com/embwl0x/ashen-engine/pull/3)) and added Film and High quality ([4](https://github.com/embwl0x/ashen-engine/pull/4)), then [much more](https://github.com/embwl0x/ashen-engine/pulls?q=is%3Apr+author%3Anirzaf+is%3Amerged): 3D models, solid letters, cloth, steadier lamps and faster drawing. [qxp1X](https://github.com/qxp1X) made movies keep their color tags with FFmpeg 8 ([5](https://github.com/embwl0x/ashen-engine/pull/5)) and got X11 displays working ([6](https://github.com/embwl0x/ashen-engine/pull/6)). To help, read the [contributing guide](CONTRIBUTING.md).
+[nirzaf](https://github.com/nirzaf) brought Ashen to Linux and NVIDIA CUDA ([pull request 3](https://github.com/embwl0x/ashen-engine/pull/3)) and added Film and High quality ([4](https://github.com/embwl0x/ashen-engine/pull/4)), then [much more](https://github.com/embwl0x/ashen-engine/pulls?q=is%3Apr+author%3Anirzaf+is%3Amerged): 3D models, solid letters, cloth, [places from pictures](https://github.com/embwl0x/ashen-engine/pull/50), spoken dialogue, steadier lamps and faster drawing. [qxp1X](https://github.com/qxp1X) made movies keep their color tags with FFmpeg 8 ([5](https://github.com/embwl0x/ashen-engine/pull/5)) and got X11 displays working ([6](https://github.com/embwl0x/ashen-engine/pull/6)). [ptyll](https://github.com/ptyll) brought sculpting to Linux ([52](https://github.com/embwl0x/ashen-engine/pull/52)) and made the color of a stroke stay on that stroke ([53](https://github.com/embwl0x/ashen-engine/pull/53)). To help, read the [contributing guide](CONTRIBUTING.md).

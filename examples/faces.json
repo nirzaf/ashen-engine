@@ -1,0 +1,9 @@
+{
+  "version":"1","duration":1,
+  "camera":{"eye":[0.37,-1.12,1.59],"target":[0.015,0,1.54],"fov":18},
+  "light":{"direction":[0.83,-0.53,0.38],"power":2.7,"color":[1,0.8,0.65],"ambient":0.38,
+           "horizon":[0.14,0.18,0.20],"zenith":[0.06,0.08,0.14]},
+  "materials":{"wall":{"color":"#324443"}}, "objects":{"portrait":{"shape":"crowd","places":[[0,0]],"who":{
+    "like":45,"wear":"coat","height":1.69,"age":62,"face":{"jaw":"wide"},"hair":{"length":6,"grey":0.65}
+  }}}
+}

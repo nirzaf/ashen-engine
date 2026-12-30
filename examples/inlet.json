@@ -1,0 +1,7 @@
+{
+  "version":"1", "duration":2,
+  "camera":{"eye":[0,-600,104],"target":[0,3300,510],"fov":44},
+  "light":{"time":9,"haze":0.12},
+  "materials":{"stone":{"made":"rock"}},
+  "objects":{"inlet":{"shape":"land","land":{"like":"fjord","snow":940},"material":"stone"}}
+}

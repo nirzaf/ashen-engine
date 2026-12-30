@@ -1,0 +1,8 @@
+{"version":"1","duration":3,"season":"autumn",
+ "camera":{"eye":[0,-6,1.2],"target":[0,1,2.1],"fov":52},
+ "light":{"time":8.7,"wind":[1.4,0.5]},
+ "materials":{"soil":{"made":"moss"}},
+ "objects":{
+   "land":{"shape":"box","material":"soil","position":[0,0,-1],"scale":[40,40,1]},
+   "oak":{"shape":"plant","kind":{"like":"oak","autumn":"#dc7821"},"height":6,"position":[-1,0,0]},
+   "wood":{"shape":"plant","kind":"birch","cover":{"on":"land","count":84,"seed":6}}}}

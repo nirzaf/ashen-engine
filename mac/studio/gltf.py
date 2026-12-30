@@ -196,6 +196,15 @@ class File:
             out = np.maximum(out/np.float32(np.iinfo(found.dtype).max), np.float32(-1))
         return out
 
+    def binds(self, skin, count):
+        """One inverse bind matrix per joint, in joint order."""
+        if "inverseBindMatrices" not in skin:
+            return np.tile(np.eye(4), (count, 1, 1))
+        rows = self.rows(skin["inverseBindMatrices"], 16)[:count]
+        if len(rows) != count or not np.isfinite(rows).all():
+            raise Broken("The file is damaged: a skin needs a finite inverse bind matrix for each bone")
+        return rows.reshape(-1, 4, 4).transpose(0, 2, 1).astype("f8")
+
 
 # ---- shapes -------------------------------------------------------------------------------
 def corners(file, part, count):
@@ -223,6 +232,23 @@ def corners(file, part, count):
     return tri[(tri[:, 0] != tri[:, 1]) & (tri[:, 1] != tri[:, 2]) & (tri[:, 2] != tri[:, 0])]
 
 
+def weights(file, has, n, bones=None):
+    """A stage may share a mesh between skins. Its unweighted points follow joint zero."""
+    who, share = [], []
+    for k in range(32):
+        if f"JOINTS_{k}" not in has: break
+        who.append(file.raw(has[f"JOINTS_{k}"])[0].astype("i8"))
+        share.append(np.nan_to_num(file.rows(has[f"WEIGHTS_{k}"], 4, n)).astype("f8"))
+        if who[-1].shape != share[-1].shape or who[-1].min(initial=0) < 0:
+            raise Broken("The file is damaged: its bones and weights do not match")
+    if not who: return None
+    b, w = np.concatenate(who, 1), np.concatenate(share, 1)
+    p, k = np.nonzero(w > 1e-6)
+    if len(p) and b[p, k].max() >= (65536 if bones is None else bones):
+        raise Broken("The file is damaged: a point hangs from a bone that is not there")
+    return held(p, w[p, k], b[p, k], n, bones or 0)
+
+
 @careful
 def form(file, part, skin, channels):
     has = part["attributes"]
@@ -246,21 +272,8 @@ def form(file, part, skin, channels):
         N = np.nan_to_num(N, posinf=0, neginf=0)
     if skin is not None:
         joints, binds = skin
-        who, share = [], []
-        for k in range(32):
-            if f"JOINTS_{k}" not in has:
-                break
-            who.append(file.raw(has[f"JOINTS_{k}"])[0].astype("i8"))
-            share.append(np.nan_to_num(file.rows(has[f"WEIGHTS_{k}"], 4, n)).astype("f8"))
-            if who[-1].shape != share[-1].shape or who[-1].min(initial=0) < 0:
-                raise Broken("The file is damaged: its bones and weights do not match")
-        skin = None
-        if who:
-            b, w = np.concatenate(who, 1), np.concatenate(share, 1)
-            p, k = np.nonzero(w > 1e-6)
-            if len(p) and b[p, k].max() >= len(joints):
-                raise Broken("The file is damaged: a point hangs from a bone that is not there")
-            skin = held(p, w[p, k], b[p, k], n, len(joints)), joints, binds
+        table = weights(file, has, n, len(joints))
+        skin = None if table is None else (table, joints, binds)
     for channel, to in zip(channels, part.get("targets", ())):
         move, tilt = (np.nan_to_num(file.rows(to[k], 3, n)) if k in to else np.zeros((n, 3), "f4") for k in ("POSITION", "NORMAL"))
         index = np.flatnonzero(move.any(1) | tilt.any(1))
@@ -582,10 +595,7 @@ def read(data, path):
         joints = np.array([whole(j) for j in one["joints"]], int)
         if not len(joints) or joints.max() >= n:
             raise Broken("The file is damaged: a skin has a bone that is not there")
-        binds = file.rows(one["inverseBindMatrices"], 16)[:len(joints)].reshape(-1, 4, 4).transpose(0, 2, 1).astype("f8") if "inverseBindMatrices" in one else np.tile(np.eye(4), (len(joints), 1, 1))
-        if len(binds) != len(joints) or not np.isfinite(binds).all():
-            raise Broken("The file is damaged: a skin has too few numbers")
-        skins[k] = joints, binds
+        skins[k] = joints, file.binds(one, len(joints))
     holders, skipped, copies = {}, {}, {}
     total = 0
     for i, node in enumerate(nodes):

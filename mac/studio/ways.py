@@ -8,16 +8,20 @@
 
 The first copy, or the key before, is where a way begins. `lay` opens groups and copies into the flat scene that the
 renderer draws. What was written stays as it was written."""
-from functools import lru_cache
+from bisect import bisect_left
+from functools import lru_cache, partial
+from operator import itemgetter
 import re
 
 import numpy as np
 
 from .sculpt import rotate
+from .joins import Frame, WORLD, place
 
 MOST, THINGS = 4000, 128
 POINTS = ("eye", "target", "position", "to", "aim", "area_position")
 PLACED = ("position", "rotation", "scale")
+KEY_TIME = itemgetter(0)
 
 
 def problem(path, message):
@@ -115,8 +119,11 @@ def spread(copies, start, path_):
 
 def told(change, field):
     """Whether what is said about one copy speaks of this field."""
-    for word in field.split("."):
-        change = change.get("objects", {}).get(word, change.get(word)) if isinstance(change, dict) else True
+    from .hand import words
+    for word in words(field):
+        if not isinstance(change, dict): return True
+        inside = "except" if word[0].isdigit() else "objects"
+        change = change.get(inside, {}).get(word, change.get(word))
         if change is None:
             return False
     return True
@@ -132,21 +139,36 @@ def lay(data, apart=()):
     by itself or is pointed at becomes an object of its own, such as bay.3.light."""
     tracks = data.get("tracks", {})
     if not any({"copies", "objects", "except"} & item.keys() for item in data["objects"].values()):
-        return data
+        return dict(data)
     from .agent import merge
     from .schema import ID, mapping, thing, validate
-    out = dict(data, objects={}, groups={}, layout={}, paths={}, split={}, said={}, tracks={k: v for k, v in tracks.items() if not k.startswith("objects.")})
+    out = dict(data, objects={}, groups={}, layout={}, paths={}, numbers={}, split={}, said={}, tracks={k: v for k, v in tracks.items() if not k.startswith("objects.")})
     views = [data["camera"], *data.get("views", {}).values()]
-    named = [*apart, *(v["focus"] for v in views if isinstance(v.get("focus"), str)),
+    named = [*apart, *(v["fly"]["subject"] for v in views if "subject" in v.get("fly",{})),
+             *(v["focus"] for v in views if isinstance(v.get("focus"), str)),
              *(w for keys in tracks.values() for _, v in keys if isinstance(v, dict) for w in (v.get("around"), v.get("follow")) if isinstance(w, str))]
+
+    def attachments(item):
+        if not isinstance(item, dict): return
+        if isinstance(item.get("on"), str): named.append(item["on"])
+        for field in ("objects", "except"):
+            if isinstance(item.get(field), dict):
+                for part in item[field].values(): attachments(part)
+
+    for item in [*views, *data.get("lamps", {}).values(), *data.get("volumes", {}).values(), *data["objects"].values()]:
+        attachments(item)
 
     def track(kind, key, field, said):
         name = f"{kind}.{key}.{field}"
         out["tracks"][name], out["said"][name] = tracks[said], said
         out["split"][name] = [kind, key, *field.split(".", 1 if field.startswith("shapes.") else -1)]
 
-    def place(key, where, item, own, chain, many=1):
-        if "except" in item and "copies" not in item:
+    def place(key, where, item, own, chain, many=1, source=None, order=(), patch=None):
+        # Singling out a copy only starts a new event if it says so.
+        patch = patch or {}
+        if source is None or patch.keys() & {"build","break"}:
+            source = key
+        if "except" in item and "copies" not in item and item.get("shape")!="crowd":
             raise problem(where+".except", "This speaks of single copies. Give the object copies first")
         if "copies" in item:
             R, T, names = spread(item["copies"], item.get("position", (0, 0, 0)), where+".copies")
@@ -179,13 +201,17 @@ def lay(data, apart=()):
                 one = merge(item, q)
                 validate(one, thing, there)
                 place(f"{key}.{name}", there, one, {**{f: s for f, s in shared.items() if not told(q, f)}, **single.get(name, {})},
-                      (*chain, (R[i:i+1], T[i:i+1])), many)
+                      (*chain, (R[i:i+1], T[i:i+1])), many, source, (*order,[i]), q)
             if not rest:
                 return
+            out["numbers"][key] = [names[i] for i in rest]       # row numbers change when a copy stands alone
             own, chain, many = shared, (*chain, (R[rest], T[rest])), many*len(rest)
+            order = (*order,rest)
         if many > MOST:
             raise problem(where, f"The copies of a group and of its parts multiply. Use {MOST} or fewer in all")
         out["paths"][key] = where
+        if order:
+            out.setdefault("origins", {})[key] = source,order
         if "objects" not in item:
             out["objects"][key] = item
             if chain:
@@ -193,10 +219,10 @@ def lay(data, apart=()):
             for field, said in own.items():
                 track("objects", key, field, said)
             return
-        if extra := item.keys()-{"objects", *PLACED}:
+        if extra := item.keys()-{"objects", "build", "break", "cover", "pivot", "on", *PLACED}:
             raise problem(f"{where}.{min(extra)}", "A group has objects, copies, except, position, rotation and scale. Put this on its parts")
         validate(item["objects"], mapping(thing, THINGS, ID, 1), where+".objects")
-        out["groups"][key] = {k: item[k] for k in PLACED if k in item}
+        out["groups"][key] = {k: item[k] for k in (*PLACED,"break","build","cover","pivot","on") if k in item}
         out["layout"][key] = chain
         parts = {}
         for field, said in own.items():
@@ -208,7 +234,8 @@ def lay(data, apart=()):
             else:
                 raise problem("$.tracks."+said, f"{key} is a group. Move it by "+", ".join(f"objects.{key}.{k}" for k in PLACED)+", or one of its parts: "+", ".join(item["objects"]))
         for part in sorted(item["objects"]):
-            place(f"{key}.{part}", f"{where}.objects.{part}", item["objects"][part], parts.get(part, {}), (*chain, key), many)
+            place(f"{key}.{part}", f"{where}.objects.{part}", item["objects"][part], parts.get(part, {}), (*chain, key),
+                  many, f"{source}.{part}", order, patch.get("objects",{}).get(part))
 
     owned = {}
     for name in tracks:
@@ -233,7 +260,9 @@ def alone(flat, key, item):
     if not chain:
         return
     person = item.get("person", {})
+    from .schema import CITY
     for field, word in ((f, w) for f, w in (("drop", "drop" in item), ("splashes", "splashes" in item), ("place", item["shape"] == "place"),
+                                          ("city", item["shape"]=="city" and bool(CITY.keys() & item.keys())),
                                           ("person.ground", "ground" in person), ("person.grasp", "grasp" in person)) if w):
         raise problem(f"{where}.{field}", "Put this in an object of its own, outside of groups and copies")
     from .dynamics import SHAPES
@@ -244,17 +273,10 @@ def alone(flat, key, item):
 
 def frames(data, key, posed):
     """The turn and the shift of every copy of a thing, in the pose of one moment."""
-    R, T = np.eye(3)[None], np.zeros((1, 3))
+    frame = WORLD
     for link in data.get("layout", {}).get(key, ()):
-        if isinstance(link, tuple):
-            r, t = link
-            T = ((R[:, None] @ t[None, :, :, None])[..., 0]+T[:, None]).reshape(-1, 3)
-            R = (R[:, None] @ r[None]).reshape(-1, 3, 3)
-        else:
-            group = posed["groups"][link]
-            T = R @ np.asarray(group.get("position", (0, 0, 0)), float)+T
-            R = R @ (rotate(*group.get("rotation", ())).astype(float)*np.asarray(group.get("scale", 1.)))
-    return R, T
+        frame = frame.then(Frame(*link) if isinstance(link,tuple) else Frame(*place(posed["groups"][link])))
+    return frame.R,frame.T
 
 
 def put(one, R, T):
@@ -263,9 +285,14 @@ def put(one, R, T):
         from .swarm import Swarm
         return Swarm.of(one, R, T)
     move = lambda p: np.asarray(p) @ R[0].T+T[0]
-    one.transform, one.position = R[0] @ one.transform, move(one.position)
+    if "known" in vars(one):
+        one.transform, one.position = R[0] @ one.transform, move(one.position)
+        return one
     if hasattr(one, "joints"):
         one.joints = {k: move(v) for k, v in one.joints.items()}
+    one.transform, one.position = R[0] @ one.transform, move(one.position)
+    if hasattr(one,"joint_axes"):
+        one.joint_axes = {k:R[0]@v for k,v in one.joint_axes.items()}
     if hasattr(one, "frames"):
         one.frames = {k: (f := R[0] @ v)/np.linalg.norm(f, axis=0) for k, v in one.frames.items()}
     if hasattr(one, "whole"):
@@ -342,10 +369,10 @@ class Track(list):
 
     def both(self, t):
         """The value at t, and the degrees the ways before it have turned what they carry."""
-        for i, (at, _) in enumerate(self.keys):
-            if t <= at:
-                return self.leg(i, t) if i and t < at else self.end(i)
-        return self.end(len(self.keys)-1)
+        i = bisect_left(self.keys, t, key=KEY_TIME)
+        if i == len(self.keys):
+            return self.end(i-1)
+        return self.leg(i, t) if i and t < self.keys[i][0] else self.end(i)
 
     def at(self, t):
         return self.both(t)[0].tolist()
@@ -375,7 +402,8 @@ def tracks(data, where):
             start = data
             for word in parts:
                 start = start.get(word, {})
-            keys = Track(keys, start.get(field, start.get("position", [0, 0, 0]) if field == "to" else [0, 0, 0]), data.get("ease") == "smooth", where, data.get("said", {}).get(name, name))
+            find = partial(where, on=start["on"]) if where and parts[0] in ("camera", "views") and "on" in start else where
+            keys = Track(keys, start.get(field, start.get("position", [0, 0, 0]) if field == "to" else [0, 0, 0]), data.get("ease") == "smooth", find, data.get("said", {}).get(name, name))
         out[name] = keys
     return out
 
@@ -423,6 +451,15 @@ def carrier(shot, name):
     """What tells where the scene has a thing, or the first of its copies, at any time: its turn and size as a matrix, and its place."""
     data = shot.data; groups = [k for k in data.get("layout", {}).get(name, ()) if isinstance(k, str)]
 
+    if shot.joined:
+        tracks = shot.near(name)
+        def at(t):
+            frame = shot.sample(min(max(t,0.),data["duration"]),tracks).origin(name)
+            return frame.R[0],frame.T[0]
+        at.moves = bool(any(k.startswith(("objects.","groups.","lamps.")) for k in tracks) or name in shot.drops or "on" in data["objects"][name] or
+                        any("on" in data["groups"][k] for k in groups))
+        return at
+
     def at(t):
         t = min(max(t, 0.), data["duration"]); item = standing(data, "objects", name, t); R, T = frames(data, name, {"groups": {k: standing(data, "groups", k, t) for k in groups}})
         if name in shot.drops: item["position"] = shot.drops[name].state(t)[0]
@@ -430,7 +467,7 @@ def carrier(shot, name):
     at.moves = name in shot.drops or any(f"{kind}.{key}.{field}" in data.get("tracks", {}) for kind, key in (("objects", name), *(("groups", k) for k in groups)) for field in PLACED); return at
 
 
-def whereabouts(shot, name, t):
+def whereabouts(shot, name, t, graph=None):
     """Where a thing of the scene is at a moment, for a camera or another thing that goes with it."""
     data, asking = shot.data, shot.asking
     if name in asking:
@@ -443,11 +480,23 @@ def whereabouts(shot, name, t):
         item = posed(kind, name)
         if name in shot.drops:
             item["position"] = shot.drops[name].state(t)[0]
+        if getattr(shot,"joined",False):
+            frame = (graph or shot.sample(t,shot.near(name))).single(name,"")
+            if item.get("shape")=="crowd":
+                crowd = shot.crowds[name]
+                start,_,_ = crowd.places(t,frame.R,frame.T,lambda k:shot.where(k,t))
+                return start[:,crowd.present].mean(1)
+            if kind=="groups" or item["shape"]=="person": return frame.T
+            return frame.point(went(shot,name,item,t,rotate(*item.get("rotation",())),posed))
         at = np.asarray(item.get("position", (0, 0, 0)), float)
+        R, T = frames(data, name, {"groups": {k: posed("groups", k) for k in data.get("layout", {}).get(name, ()) if isinstance(k, str)}})
         if kind == "objects":
             turn = rotate(*item.get("rotation", ()))
+            if item["shape"] == "crowd":
+                crowd = shot.crowds[name]
+                start, _, _ = crowd.places(t, R @ (turn*item.get("scale", 1.)), R @ at+T, lambda k: shot.where(k,t))
+                return start[:,crowd.present].mean(1)
             at = at+turn @ (went(shot, name, item, t, turn, posed)*np.asarray(item.get("scale", 1.)))
-        R, T = frames(data, name, {"groups": {k: posed("groups", k) for k in data.get("layout", {}).get(name, ()) if isinstance(k, str)}})
         return R @ at+T
     asking.append(name)
     try:

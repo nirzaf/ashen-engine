@@ -23,4 +23,4 @@ if [[ ! -d "$app" || "$key" != "$(cat .build/app.key 2>/dev/null)" ]]; then
     mv "$new/Ashen.app" "$app"
     printf '%s\n' "$key" > .build/app.key
 fi
-if [[ "${1-}" == "--build" ]]; then echo "$PWD/$app"; else open -a "$PWD/$app" "$PWD"; fi
+if [[ "${1-}" == "--build" ]]; then echo "$PWD/$app"; elif [[ -t 1 ]]; then open -a "$PWD/$app" "$PWD"; else open -g -a "$PWD/$app" "$PWD"; fi    # an agent never puts a window over what somebody does

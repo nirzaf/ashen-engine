@@ -12,6 +12,7 @@ from functools import cached_property, lru_cache
 from hashlib import sha1
 import json
 from pathlib import Path
+import sys
 from zipfile import BadZipFile
 
 import numpy as np
@@ -20,9 +21,11 @@ from scipy.ndimage import binary_dilation, distance_transform_edt, gaussian_filt
 
 from .bring import part_from
 from .model import Moved, Solid
+from .once import reads
 from .paint import Paint, bleed
 from .schema import Problem
 from .shared import alone, put, read, said
+from .threads import Library
 
 DOES = ("breathe", "look", "blink", "float", "sway", "flutter", "glow")
 LOOK = np.dtype([("at", "<u4"), ("p", "<f4", 3), ("n", "<f4", 3)])
@@ -36,9 +39,29 @@ smooth = lambda x, a, b: (lambda q: q*q*(3-2*q))(np.clip((x-a)/(b-a), 0, 1))
 AWAY = "Pictures become places on a Mac, and this computer cannot build one. Build it on a Mac with the same version of Ashen, then copy its folder from takes/places there to takes/places here"
 
 
+@lru_cache(None)
+def _linux_library():
+    """On Linux the painting of hidden parts is compiled on first use, as cloth is. Vision has no counterpart here."""
+    import hashlib, platform, shutil, subprocess, tempfile
+    from .cloth import LIBRARY
+    include = LIBRARY.parents[1]/"linux/native"; source = include/"picture.cpp"; header = include/"dispatch/dispatch.h"
+    key = hashlib.sha256(source.read_bytes()+header.read_bytes()).hexdigest()[:16]
+    target = LIBRARY.parent/f"picture-{platform.machine()}-{key}.so"
+    if target.is_file(): return target
+    compiler = shutil.which("g++") or shutil.which("clang++")
+    if not compiler: raise Problem("place", "A place from a picture on Linux needs a C++17 compiler. Install g++ or clang++ and retry")
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=target.parent) as work:          # concurrent builds never open a half-linked library
+        output = Path(work)/"picture.so"
+        build = subprocess.run([compiler, "-std=c++17", "-O3", "-fPIC", "-shared", "-pthread", "-I", include, source, "-o", output], capture_output=True, text=True)
+        if build.returncode: raise Problem("place", f"Could not build the picture helpers with {compiler}. {build.stderr.strip()[-400:]}")
+        output.replace(target)
+    return target
+
+
 def native():
     from .cloth import LIBRARY
-    try: lib = ct.CDLL(str(LIBRARY)); lib.ashen_picture_fill; return lib
+    try: lib = Library(_linux_library()) if sys.platform == "linux" else ct.CDLL(str(LIBRARY)); lib.ashen_picture_fill; return lib
     except (OSError, AttributeError): raise Problem("place", AWAY) from None
 
 
@@ -63,6 +86,33 @@ def fill(rgb, hole, known, most=1300):
     native().ashen_picture_fill(a.ctypes.data_as(ct.c_void_p), gap.ctypes.data_as(ct.c_void_p), ok.ctypes.data_as(ct.c_void_p), size[0], size[1])
     big = np.stack([np.asarray(Image.fromarray(a[..., c]).resize((w, h), Image.BICUBIC)) for c in range(3)], 2) if k < 1 else a[..., :3]
     return np.where(hole[..., None], np.clip(big, 0, 1), rgb)
+
+
+def spread(a, hole):
+    """Values round a hole carried smoothly into it: what they are in the hole."""
+    from scipy.sparse import coo_matrix, diags
+    from scipy.sparse.linalg import splu
+    own = np.full(hole.shape, -1); y, x = np.nonzero(hole); own[y, x] = np.arange(len(y)); h, w = hole.shape; links, b, n = [], np.zeros((len(y), a.shape[2])), np.zeros(len(y))
+    for dy, dx in ((0, 1), (1, 0), (0, -1), (-1, 0)):
+        Y, X = y+dy, x+dx; ok = (Y >= 0) & (Y < h) & (X >= 0) & (X < w); Y, X = np.clip(Y, 0, h-1), np.clip(X, 0, w-1); mine = ok & hole[Y, X]; edge = ok & ~hole[Y, X]; n += ok; links.append((np.flatnonzero(mine), own[Y, X][mine])); b[edge] += a[Y, X][edge]
+    r, c = (np.concatenate(k) for k in zip(*links)); return splu((diags(n)-coo_matrix((np.ones(len(r)), (r, c)), (len(y),)*2)).tocsc()).solve(b)
+
+
+def strands_through(rgb, hole, known, size):
+    """Hair goes on in a hole the way it runs round it: every spot takes its colour from both ends of the strand it lies on. `size` is how many pixels a centimetre has."""
+    known = known & ~hole
+    if not hole.any() or not known.any(): return rgb
+    y, x = np.nonzero(hole); m = int(size); box = np.s_[max(0, y.min()-m):y.max()+m, max(0, x.min()-m):x.max()+m]; whole, rgb, hole, known = rgb, rgb[box], hole[box], known[box]; free = hole | ~known
+    g = blur(rgb.mean(2)*known, 1.)/np.maximum(blur(known.astype(float), 1.), 1e-3); gy, gx = np.gradient(g); sure = (distance_transform_edt(known) > 3).astype(float); s = .24*size; m = blur(sure, s)+1e-6; c, d, e = (blur(v*sure, s)/m for v in (gx*gx-gy*gy, 2*gx*gy, gx*gx+gy*gy))
+    near = distance_transform_edt(~free) < 4; open_ = free | near; field = np.dstack((c, d))/(e+1e-7)[..., None]; field[open_] = spread(field, open_); way = .5*np.arctan2(field[..., 1], field[..., 0])+np.pi/2; y, x = np.nonzero(hole); tint = np.where(free[..., None], 0., rgb); tint[free] = spread(rgb, free); got, much = tint[y, x]/(8*size), 1/(8*size)      # along the strands is across their slope
+    for sign in (1, -1):
+        p = np.stack((y, x), 1).astype(float); ahead = sign*np.stack((np.sin(way[y, x]), np.cos(way[y, x])), 1); run, bent = np.zeros((2, len(y))); go = np.arange(len(y))
+        for _ in range(4*max(hole.shape)):
+            q = np.clip(np.round(p[go]).astype(int), 0, np.array(hole.shape)-1); on = open_[q[:, 0], q[:, 1]]; go, q = go[on], q[on]
+            if not len(go): break
+            t = way[q[:, 0], q[:, 1]]; v = np.stack((np.sin(t), np.cos(t)), 1); v *= np.sign((v*ahead[go]).sum(1)+1e-9)[:, None]; v = .7*ahead[go]+.3*v; v /= np.linalg.norm(v, axis=1, keepdims=True); bent[go] += np.arccos(np.clip((v*ahead[go]).sum(1), -1, 1)); ahead[go] = v; p[go] += v; run[go] += 1
+        w = np.exp(-(bent/1.6)**4)/(1+run); w[go] = 0; got = got+w[:, None]*np.stack([map_coordinates(rgb[..., k], p.T, order=1, mode="nearest") for k in range(3)], 1); much = much+w      # one that goes round and round in the hole tells nothing
+    out = whole.copy(); part = out[box]; part[y, x] = got/much[:, None]; return out
 
 
 def finer(rgb, k, strength=1.):
@@ -584,6 +634,7 @@ def lids(t, blinks, name):
 def stamp(reading): return sha1(json.dumps(reading, sort_keys=True).encode()+Path(__file__).read_bytes()).hexdigest()
 
 
+@reads
 @lru_cache(maxsize=6)
 def _ready(here, key):
     here = Path(here); place = Place(said(here/"reading.json"), here)

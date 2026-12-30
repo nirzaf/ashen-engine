@@ -21,7 +21,7 @@ final class Strip: NSView {
     var hovered: ((String, String)?) -> Void = { _ in }
     var toggled: (() -> Void)?
 
-    private enum Kind { case take(Take), stack(Take, Int, String), growing(Growing) }
+    private enum Kind { case take(Take), stack(Take, Int, String), growing(Growing), others }
     private struct Cell { var id: String; var x: CGFloat; var wide: CGFloat; var kind: Kind; var title: String; var group: Int }
 
     private final class Face {
@@ -45,7 +45,7 @@ final class Strip: NSView {
     }
 
     private let thumbs = Thumbs(), scroller = NSScrollView(), paper = Paper(), playhead = CALayer(), pins = CALayer()
-    private var works: [Work] = [], live: [Growing] = []
+    private var works: [Work] = [], aside: [Work] = [], others = false, far = 0, live: [Growing] = []
     private var cells: [Cell] = [], faces: [String: Face] = [:]
     private var on: String?, beside: String?, open: Int?
     private var reel: (path: String, count: Int, frames: [Int: CGImage]) = ("", 0, [:]), generator: AVAssetImageGenerator?
@@ -104,9 +104,9 @@ final class Strip: NSView {
 
     // What is in it.
 
-    func set(works: [Work], live: [Growing], on: String?, beside: String?, found: [Found], calm: Bool) {
+    func set(works: [Work], aside: [Work], others: Bool, far: Int, live: [Growing], on: String?, beside: String?, found: [Found], calm: Bool) {
         let moved = on != self.on
-        self.works = works; self.live = live; self.on = on; self.beside = beside; self.found = found
+        self.works = works; self.aside = aside; self.others = others; self.far = far; self.live = live; self.on = on; self.beside = beside; self.found = found
         open = works.first { w in w.takes.contains { $0.path == on } }?.id
         for id in grown.keys where !live.contains(where: { $0.id == id }) { grown[id] = nil }
         lay(!calm)
@@ -145,7 +145,13 @@ final class Strip: NSView {
         guard bounds.width > 0 else { return }
         let old = Dictionary(cells.map { ($0.id, $0.x) }, uniquingKeysWith: { a, _ in a }), was = scroller.contentView.bounds.minX
         var x: CGFloat = 14, out: [Cell] = []
-        out.reserveCapacity(works.count+(works.first { $0.id == open }?.takes.count ?? 0))
+        out.reserveCapacity(works.count+(others ? aside.count : 0)+(works.first { $0.id == open }?.takes.count ?? 0))
+        // The other worktrees have one entry, and what they made comes out beside it when somebody opens it.
+        if !aside.isEmpty { out.append(Cell(id: "others", x: x, wide: 40, kind: .others, title: "Other work", group: -2)); x += 40+16 }
+        if others {
+            for work in aside { x += stack(work, x, &out) }
+            x += 24
+        }
         for g in live {
             let w = g.film ? reelWide : wide(Double(g.width)/Double(max(1, g.height)))
             out.append(Cell(id: g.id, x: x, wide: w, kind: .growing(g), title: g.title, group: -1))
@@ -162,9 +168,7 @@ final class Strip: NSView {
                 }
                 x += 15
             } else {
-                let take = work.front, w = wide(take.aspect)
-                out.append(Cell(id: take.path, x: x, wide: w, kind: work.takes.count > 1 ? .stack(take, work.takes.count, work.title) : .take(take), title: work.title, group: work.id))
-                x += w+(work.takes.count > 2 ? 18 : work.takes.count > 1 ? 15 : 12)
+                x += stack(work, x, &out)
             }
         }
         cells = out
@@ -194,6 +198,13 @@ final class Strip: NSView {
         }
         set(time: time)
         pin()
+    }
+
+    /// A piece of work that is closed, and how much room it takes.
+    private func stack(_ work: Work, _ x: CGFloat, _ out: inout [Cell]) -> CGFloat {
+        let take = work.front, w = wide(take.aspect)
+        out.append(Cell(id: take.path, x: x, wide: w, kind: work.takes.count > 1 ? .stack(take, work.takes.count, work.title) : .take(take), title: work.title, group: work.id))
+        return w+(work.takes.count > 2 ? 18 : work.takes.count > 1 ? 15 : 12)
     }
 
     /// Bring what is on stage into sight.
@@ -247,6 +258,7 @@ final class Strip: NSView {
         case .take(let t): take = t
         case .stack(let t, let n, _): take = t; stack = min(2, n-1)
         case .growing(let g): grow(face, g)
+        case .others: entry(face)
         }
         for (k, u) in face.under.enumerated() {
             let d = CGFloat(2-k)
@@ -259,7 +271,7 @@ final class Strip: NSView {
         face.length.isHidden = length.isEmpty
         if !length.isEmpty { face.length.string = length; face.length.frame = CGRect(x: 0, y: Strip.high-16, width: cell.wide-6, height: 13) }
         if reeled { unroll(take, face, cell.wide) } else if !face.frames.isEmpty { face.frames.forEach { $0.removeFromSuperlayer() }; face.frames = [] }
-        let key = Thumbs.key(take)
+        let key = thumbs.key(take)
         if face.key != key {
             face.key = key
             face.face.contents = nil
@@ -272,6 +284,26 @@ final class Strip: NSView {
                 }
             }
         }
+    }
+
+    /// The door to what others make: how many pieces of work there are, and a light while something is drawn there.
+    private func entry(_ face: Face) {
+        face.length.isHidden = true
+        let key = "\(aside.count) \(others) \(far > 0)"
+        guard face.key != key else { return }
+        face.key = key
+        let (count, open, busy) = (aside.count, others, far > 0)
+        let image = NSImage(size: NSSize(width: 40, height: Strip.high), flipped: false) { _ in
+            let symbol = NSImage(systemSymbolName: open ? "chevron.left" : "square.stack", accessibilityDescription: nil)?
+                .withSymbolConfiguration(.init(pointSize: 15, weight: .medium).applying(.init(paletteColors: [.white])))
+            if let symbol { symbol.draw(at: NSPoint(x: 20-symbol.size.width/2, y: 36-symbol.size.height/2), from: .zero, operation: .sourceOver, fraction: 0.85) }
+            let words = NSAttributedString(string: count > 999 ? "999+" : "\(count)", attributes: [.font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium), .foregroundColor: NSColor(white: 1, alpha: 0.85)])
+            words.draw(at: NSPoint(x: 20-words.size().width/2, y: 9))
+            if busy { NSColor(srgbRed: 1, green: 0.7, blue: 0.38, alpha: 1).setFill(); NSBezierPath(ovalIn: NSRect(x: 29, y: 48, width: 6, height: 6)).fill() }
+            return true
+        }
+        face.face.contentsGravity = .resize
+        face.face.contents = image.layerContents(forContentsScale: scale)
     }
 
     private func layers(_ n: Int, _ face: Face, _ wide: CGFloat, _ each: CGFloat) {
@@ -288,7 +320,7 @@ final class Strip: NSView {
 
     /// A film lies open as its own frames.
     private func unroll(_ take: Take, _ face: Face, _ wide: CGFloat) {
-        let n = max(1, Int((wide/self.wide(take.aspect)).rounded(.up))), each = wide/CGFloat(n), key = Thumbs.key(take)
+        let n = max(1, Int((wide/self.wide(take.aspect)).rounded(.up))), each = wide/CGFloat(n), key = thumbs.key(take)
         layers(n, face, wide, each)
         if reel.path != key || reel.count != n {
             generator?.cancelAllCGImageGeneration()
@@ -297,6 +329,7 @@ final class Strip: NSView {
             _ = same
             let g = Pixels.frames(of: take.media, side: Int(Double(Thumbs.height)*max(1, take.aspect)), loose: take.seconds/Double(n)/3)
             generator = g
+            guard take.seconds > 0 else { return }           // nobody knows how long it is
             let times = (0..<n).map { CMTime(seconds: take.seconds*(Double($0)+0.5)/Double(n), preferredTimescale: 600) }
             g.generateCGImagesAsynchronously(forTimes: times.map { NSValue(time: $0) }) { [weak self] asked, image, _, _, _ in
                 guard let image else { return }
@@ -350,7 +383,7 @@ final class Strip: NSView {
         return cell.x+CGFloat(min(1, t/take.seconds))*cell.wide-scroller.contentView.bounds.minX
     }
 
-    static func clock(_ s: Double) -> String { String(format: "%d:%02d", Int(s.rounded())/60, Int(s.rounded())%60) }
+    static func clock(_ s: Double) -> String { Drawer.length(s) }
 
     // Hands.
 
@@ -374,6 +407,7 @@ final class Strip: NSView {
         switch cell.kind {
         case .take(let t), .stack(let t, _, _): picked?(t, event.modifierFlags.contains(.option))
         case .growing(let g): growing?(g)
+        case .others: toggled?()
         }
     }
 
@@ -415,6 +449,33 @@ final class Strip: NSView {
         case .take(let t): hovered((cell.title, Words.ago(t.date)))
         case .stack(let t, let n, _): hovered((cell.title, "\(n) takes, \(Words.ago(t.date))"))
         case .growing(let g): hovered((g.title, "Being drawn"))
+        case .others: hovered(("Other work", door))
         }
+    }
+    private var door: String { "\(aside.count) \(aside.count == 1 ? "piece" : "pieces") from other worktrees"+(far > 0 ? ", \(far) being drawn" : "") }
+
+    // For who does not see it: every piece of work is a button.
+
+    private final class Said: NSAccessibilityElement {
+        var act: () -> Void = {}
+        override func accessibilityPerformPress() -> Bool { act(); return true }
+    }
+    private var spoken: [Said] = []          // held here, because who reads it only borrows it
+    override func accessibilityChildren() -> [Any]? {
+        spoken = cells.prefix(200).map { cell in
+            let one = Said()
+            one.setAccessibilityRole(.button)
+            one.setAccessibilityParent(self)
+            one.setAccessibilityEnabled(true)
+            one.setAccessibilityFrameInParentSpace(CGRect(x: cell.x-scroller.contentView.bounds.minX, y: bounds.height-top-Strip.high, width: cell.wide, height: Strip.high))
+            switch cell.kind {
+            case .take(let t): one.setAccessibilityLabel("\(cell.title), \(Words.ago(t.date))\(cell.id == on ? ", on stage" : "")"); one.act = { [weak self] in self?.picked?(t, false) }
+            case .stack(let t, let n, _): one.setAccessibilityLabel("\(cell.title), \(n) takes, \(Words.ago(t.date))"); one.act = { [weak self] in self?.picked?(t, false) }
+            case .growing(let g): one.setAccessibilityLabel("\(g.title), being drawn"); one.act = { [weak self] in self?.growing?(g) }
+            case .others: one.setAccessibilityLabel("Other work, \(door)"); one.act = { [weak self] in self?.toggled?() }
+            }
+            return one
+        }
+        return spoken
     }
 }

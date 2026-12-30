@@ -8,7 +8,7 @@ import re
 
 import numpy as np
 
-from .found import BATCH, Broken, Form, Found, alone, careful, together
+from .found import BATCH, Broken, Form, Found, alone, beside, careful, together
 from .paint import straight
 
 PIECE = 1 << 24                                     # bytes of text that are read as one
@@ -211,11 +211,15 @@ def obj(data, path):
     notes, book = [], {}
     for name in dict.fromkeys(books):
         near = (path.parent/name.replace("\\", "/"), path.parent/PureWindowsPath(name).name, path.with_suffix(".mtl"))
-        where = next((p for p in near if p.is_file() and p.resolve().is_relative_to(path.parent)), None)
-        if where is None:
-            notes.append(f"Its materials are in {name[:80]}, which is not beside it. Put it there and bring the model again")
+        for where in near:
+            where = where.resolve()
+            if not where.is_relative_to(path.parent.resolve()): continue
+            beside.asked.add(where)
+            if where.is_file():
+                book.update(materials(where.read_bytes().decode("utf-8", "replace"), "blender" in maker.lower()))
+                break
         else:
-            book.update(materials(where.read_bytes().decode("utf-8", "replace"), "blender" in maker.lower()))
+            notes.append(f"Its materials are in {name[:80]}, which is not beside it. Put it there and bring the model again")
     worn = {m: m for _, m in used if m is not None}
     form = Form(P, points, sizes, normals=normals, groups=smooth, soft=SMOOTH if smooth is None else None, sheets={} if places is None else {"": places},
                 colors=None if ink is None else np.column_stack((ink if ink.max(initial=0) <= 1 else ink/255, np.ones(len(ink), "f4")))[points], slots=slots)
@@ -399,14 +403,22 @@ def written(data, at, parts, _):
                 return None
             if name == "vertex":
                 return t.rows(own, 0, len(props), "points")
-            ahead = 0                               # single numbers can come before the list
-            while props[ahead][1] is None:
-                ahead += 1
-            sizes = t.rows(own, ahead, 1, "faces")[:, 0]
-            if not ((sizes >= 0) & (sizes < 1 << 20)).all() or (t.count[own] < ahead+1+sizes).any():
-                raise Broken("The file is damaged: a face has fewer corners than it says")
-            sizes = sizes.astype("i4")
-            word = np.repeat(t.first[own]+ahead+1-(np.cumsum(sizes)-sizes), sizes)+np.arange(sizes.sum())
+            ahead = np.zeros(len(own), int)
+            for prop, many, _ in props:
+                if not many:
+                    ahead += 1
+                    continue
+                if (ahead >= t.count[own]).any():
+                    raise Broken("The file is damaged: a face is missing a list")
+                at = t.first[own]+ahead
+                sizes = values(t.text, t.start[at], t.end[at])
+                if not ((sizes >= 0) & (sizes < 1 << 20) & (sizes == np.floor(sizes))).all() or (t.count[own] < ahead+1+sizes).any():
+                    raise Broken("The file is damaged: a face has fewer corners than it says")
+                sizes = sizes.astype("i4")
+                if prop in ("vertex_indices", "vertex_index"): break
+                ahead += 1+sizes
+            else: return None
+            word = np.repeat(at+1-(np.cumsum(sizes)-sizes), sizes)+np.arange(sizes.sum())
             corner = values(t.text, t.start[word], t.end[word])
             if not (np.abs(corner) < 1 << 31).all():
                 raise Broken("The file is damaged: a face is not made of whole numbers")
@@ -417,7 +429,7 @@ def written(data, at, parts, _):
             table = np.concatenate(got)
             out[name] = {p: table[:, k].astype(kind) for k, (p, _, kind) in enumerate(props)}
         elif name == "face" and got:
-            out[name] = {next(p for p, many, _ in props if many): tuple(np.concatenate(c) for c in zip(*got))}
+            out[name] = {"vertex_indices": tuple(np.concatenate(c) for c in zip(*got))}
         begin += count
     return out
 
@@ -463,13 +475,15 @@ def packed(data, at, parts, order):
             own.update({p: (np.full(count, sizes[k], "i4"), rows[f"{k}"].reshape(-1).astype("i4")) for k, (p, many, t) in enumerate(props) if many and t[0] != "f"})
             at += count*kind.itemsize
             continue
-        own.update(uneven(data, at, count, props, order))
-        break                                       # what follows the faces is not needed
+        got, at = uneven(data, at, count, props, order)
+        own.update(got)
+        if "face" in out and "vertex" in out:
+            break
     return out
 
 
 def uneven(data, at, count, props, order):
-    """Faces with different numbers of corners. Each says where the next begins, so this one walk goes face by face."""
+    """Rows of different lengths. Each says where the next begins. Keep only the face indices."""
     steps, skip = [], 0
     for k, (name, many, t) in enumerate(props):
         size = np.dtype(t).itemsize
@@ -488,6 +502,8 @@ def uneven(data, at, count, props, order):
         at += skip
         if at > end:
             raise Broken("The file is damaged or not complete: it ends too early")
+    if own is None:
+        return {}, at
     k, head, size = own
     every = np.frombuffer(data, "u1")
     sizes = every[begin[:, None]+np.arange(head)].reshape(-1).view(order+props[k][1]).astype("i4")
@@ -495,4 +511,4 @@ def uneven(data, at, count, props, order):
     corner = np.empty((len(place), size), "u1")
     for b in range(size):
         corner[:, b] = every[place+b]
-    return {props[k][0]: (sizes, corner.reshape(-1).view(order+props[k][2]).astype("i4"))}
+    return {props[k][0]: (sizes, corner.reshape(-1).view(order+props[k][2]).astype("i4"))}, at

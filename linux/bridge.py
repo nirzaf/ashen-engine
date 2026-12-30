@@ -71,6 +71,8 @@ class RenderAudit:
             path = Path(os.fsdecode(args[0])).resolve()
             if path == Path(os.devnull):
                 return
+            if path.parts[1:2] in (("proc",), ("sys",)) and not (args[2] or 0) & (os.O_WRONLY | os.O_RDWR):
+                return      # what the system says of itself, such as the free memory
             if (args[2] or 0) & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC):
                 if path == self.out or (path.parent == self.out and path.suffix == ".tmp"):
                     return

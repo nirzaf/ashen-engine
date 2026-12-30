@@ -1,0 +1,9 @@
+{
+  "version":"1", "duration":2,
+  "camera":{"eye":[0,-130,1.7],"target":[0,34,18],"fov":55,
+            "fly":{"to":[22,-49,69],"via":[[0,-103,3]]}},
+  "light":{"direction":[0.3,0.8,-0.06],"color":[0.5,0.65,1],"power":0.4,"ambient":0.075,
+           "horizon":[0.32,0.28,0.33],"zenith":[0.02,0.03,0.09]},
+  "materials":{"stone":{"color":"#bba480"}},
+  "objects":{"town":{"shape":"city","material":"stone","wet":true,"height":57}}
+}

@@ -3,4 +3,64 @@ Copyright 2026 embw_l0x
 
 An independent adaptation of Ashen Engine, copyright 2026 Nick. Ashen Engine was created and directed by Nick, with AI-assisted development. His notices are in Ashen Core/NOTICE and Ashen Bridge/NOTICE, and his artwork has its own terms in the NOTICES.md beside each.
 
-The work of nirzaf (https://github.com/nirzaf) and qxp1X (https://github.com/qxp1X) on the Linux version is copyright of its authors.
+The work of nirzaf (https://github.com/nirzaf), qxp1X (https://github.com/qxp1X) and ptyll (https://github.com/ptyll) on the Linux version is copyright of its authors.
+
+How people walk and run was measured on 100STYLE by Ian Mason, Sebastian Starke and Taku Komura (CC BY 4.0), https://zenodo.org/records/8127870
+Dances and everyday movements were measured on data obtained from mocap.cs.cmu.edu. The database was created with funding from NSF EIA-0196217. No recording is part of Ashen.
+
+Surface measurements from ambientCG (CC0 1.0), https://ambientcg.com/
+
+The age, sex and weight shapes for the head come from MakeHuman (CC0 1.0).
+The head model is adapted from ICT-FaceKit.
+
+MIT License
+
+Copyright (c) 2020 USC Institute for Creative Technologies
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
+The body mesh, shape targets and rig are from MakeHuman (CC0), gathered in Anny by NAVER LABS Europe.
+
+The two formulas for how light scatters in the down of a face (downLight in
+linux/core.glsl) follow tuyIsik and tuyFaz in src/cizici/yuzey.wgsl of nobody
+(https://github.com/EddizEge/nobody),
+commit 285b40c7970913da2d9d978711de83ea645ffe45. Its numbers for particular
+heads are not used.
+
+MIT License
+
+Copyright (c) 2026 Ediz Ege Mercan
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

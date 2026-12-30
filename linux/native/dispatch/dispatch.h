@@ -1,9 +1,12 @@
 #pragma once
 // Lightweight Apple <dispatch/dispatch.h> compatibility header for Linux C++17.
-// Provides dispatch_apply_f backed by a persistent worker thread pool.
+// dispatch_apply_f shares a loop with as many threads as ashen_crew() allows. Library in mac/studio/threads.py
+// calls that, because Ashen hands out all cores in one place. Without it every loop runs on the thread that asked.
+#include <algorithm>
 #include <atomic>
 #include <condition_variable>
 #include <cstddef>
+#include <exception>
 #include <mutex>
 #include <thread>
 #include <vector>
@@ -11,98 +14,93 @@
 #define DISPATCH_APPLY_AUTO nullptr
 
 namespace ashen_dispatch {
-inline bool &in_worker() {
+struct Loop {
+    size_t count;
+    void *ctx;
+    void (*fn)(void *, size_t);
+    std::atomic<size_t> next{0};
+    size_t inside = 0;                       // threads that help
+
+    void run() {
+        for (size_t i; (i = next.fetch_add(1, std::memory_order_relaxed)) < count;) fn(ctx, i);
+    }
+};
+
+inline bool &in_loop() {
     thread_local bool flag = false;
     return flag;
 }
 
 class Pool {
 public:
-    Pool() {
-        unsigned hw = std::thread::hardware_concurrency();
-        unsigned count = hw > 1 ? hw - 1 : 0;
-        workers_.reserve(count);
-        for (unsigned i = 0; i < count; ++i) {
-            workers_.emplace_back([this]() { loop(); });
-        }
-    }
-
     ~Pool() {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             stop_ = true;
-            ++generation_;
         }
-        cv_start_.notify_all();
-        for (auto &t : workers_) {
-            if (t.joinable()) t.join();
+        start_.notify_all();
+        for (auto &t : workers_) t.join();
+    }
+
+    void crew(int more) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            most_ += more;
         }
+        if (more > 0) start_.notify_all();
     }
 
     void apply(size_t n, void *ctx, void (*fn)(void *, size_t)) {
-        if (n <= 1 || workers_.empty() || in_worker()) {
-            for (size_t i = 0; i < n; ++i) fn(ctx, i);
-            return;
-        }
-        std::lock_guard<std::mutex> call_lock(call_mutex_);
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            ctx_ = ctx;
-            fn_ = fn;
-            count_ = n;
-            next_.store(0, std::memory_order_relaxed);
-            remaining_.store(workers_.size() + 1, std::memory_order_relaxed);
-            ++generation_;
-        }
-        cv_start_.notify_all();
-        drain();
-        if (remaining_.fetch_sub(1, std::memory_order_acq_rel) != 1) {
-            std::unique_lock<std::mutex> lock(mutex_);
-            cv_done_.wait(lock, [this]() { return remaining_.load(std::memory_order_acquire) == 0; });
-        }
+        Loop loop{n, ctx, fn};
+        if (n <= 1 || in_loop()) return loop.run();
+        std::unique_lock<std::mutex> lock(mutex_);
+        const size_t want = std::min(size_t(std::max(most_, 0)), n - 1);
+        // The system may refuse a thread. The others do its share.
+        try {
+            while (workers_.size() < want) workers_.emplace_back([this] { serve(); });
+        } catch (const std::exception &) {}
+        loops_.push_back(&loop);
+        lock.unlock();
+        if (want) start_.notify_all();
+        in_loop() = true;
+        loop.run();
+        in_loop() = false;
+        lock.lock();
+        loops_.erase(std::find(loops_.begin(), loops_.end(), &loop));
+        done_.wait(lock, [&] { return loop.inside == 0; });
     }
 
 private:
-    void drain() {
-        bool prev = in_worker();
-        in_worker() = true;
-        for (;;) {
-            size_t i = next_.fetch_add(1, std::memory_order_relaxed);
-            if (i >= count_) break;
-            fn_(ctx_, i);
-        }
-        in_worker() = prev;
+    // Several calls can go on at once. Whoever is free helps where the fewest do.
+    Loop *open() {
+        Loop *best = nullptr;
+        for (Loop *l : loops_) if (l->next < l->count && (!best || l->inside < best->inside)) best = l;
+        return best;
     }
 
-    void loop() {
-        size_t seen = 0;
+    void serve() {
+        in_loop() = true;
+        std::unique_lock<std::mutex> lock(mutex_);
         for (;;) {
-            {
-                std::unique_lock<std::mutex> lock(mutex_);
-                cv_start_.wait(lock, [this, seen]() { return stop_ || generation_ != seen; });
-                if (stop_) return;
-                seen = generation_;
-            }
-            drain();
-            if (remaining_.fetch_sub(1, std::memory_order_acq_rel) == 1) {
-                std::lock_guard<std::mutex> lock(mutex_);
-                cv_done_.notify_one();
-            }
+            Loop *loop = nullptr;
+            start_.wait(lock, [&] { return stop_ || (busy_ < most_ && (loop = open())); });
+            if (stop_) return;
+            ++busy_;
+            ++loop->inside;
+            lock.unlock();
+            loop->run();
+            lock.lock();
+            --busy_;
+            if (--loop->inside == 0) done_.notify_all();
         }
     }
 
-    std::mutex call_mutex_;
     std::mutex mutex_;
-    std::condition_variable cv_start_;
-    std::condition_variable cv_done_;
+    std::condition_variable start_, done_;
     std::vector<std::thread> workers_;
-    void *ctx_ = nullptr;
-    void (*fn_)(void *, size_t) = nullptr;
-    size_t count_ = 0;
-    size_t generation_ = 0;
+    std::vector<Loop *> loops_;
+    int most_ = 0, busy_ = 0;
     bool stop_ = false;
-    std::atomic<size_t> next_{0};
-    std::atomic<size_t> remaining_{0};
 };
 
 inline Pool &pool() {
@@ -111,7 +109,11 @@ inline Pool &pool() {
 }
 } // namespace ashen_dispatch
 
+// So many more threads may help from now on, or fewer.
+extern "C" __attribute__((used, visibility("default"))) inline void ashen_crew(int more) {
+    ashen_dispatch::pool().crew(more);
+}
+
 inline void dispatch_apply_f(size_t n, void *, void *ctx, void (*fn)(void *, size_t)) {
     ashen_dispatch::pool().apply(n, ctx, fn);
 }
-

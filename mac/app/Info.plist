@@ -23,6 +23,21 @@
 		<key>CFBundleTypeRole</key><string>Viewer</string>
 		<key>LSHandlerRank</key><string>None</string>
 		<key>LSItemContentTypes</key><array><string>public.folder</string></array>
+	</dict><dict>
+		<key>CFBundleTypeName</key><string>Movie or picture</string>
+		<key>CFBundleTypeRole</key><string>Viewer</string>
+		<key>LSHandlerRank</key><string>Alternate</string>
+		<key>LSItemContentTypes</key><array>
+			<string>public.mpeg-4</string><string>com.apple.quicktime-movie</string><string>com.apple.m4v-video</string>
+			<string>public.png</string><string>public.jpeg</string><string>public.heic</string><string>public.heif</string><string>public.tiff</string>
+			<string>org.webmproject.webp</string><string>public.avif</string><string>com.compuserve.gif</string><string>com.microsoft.bmp</string>
+			<string>com.ilm.openexr-image</string><string>com.adobe.photoshop-image</string><string>public.camera-raw-image</string>
+		</array>
+	</dict><dict>
+		<key>CFBundleTypeName</key><string>Ashen scene</string>
+		<key>CFBundleTypeRole</key><string>Viewer</string>
+		<key>LSHandlerRank</key><string>Alternate</string>
+		<key>LSItemContentTypes</key><array><string>public.python-script</string><string>public.json</string></array>
 	</dict></array>
 </dict>
 </plist>

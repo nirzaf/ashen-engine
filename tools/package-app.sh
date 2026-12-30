@@ -27,7 +27,8 @@ export UV_PYTHON_INSTALL_DIR="$work/python" MACOSX_DEPLOYMENT_TARGET=13.0
 uv() { command uv tool run --quiet --from uv==0.14.0 uv "$@"; }
 uv python install --quiet --no-bin 3.14.11
 mkdir -p .python .venv-metal/bin
-ditto "$(dirname "$(dirname "$(uv python find --managed-python --no-project 3.14.11 | xargs realpath)")")" .python/cpython
+found=$(uv python find --managed-python --no-project 3.14.11)
+ditto "$(dirname "$(dirname "$(realpath "$found")")")" .python/cpython
 python=.python/cpython/bin/python3.14
 rm -f .python/cpython/lib/python3.14/EXTERNALLY-MANAGED
 uv pip install --quiet --python "$python" --python-platform aarch64-apple-darwin --only-binary :all: --require-hashes --link-mode copy -r mac-arm64.lock

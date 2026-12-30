@@ -6,11 +6,21 @@ from pathlib import Path
 from ashen_core.renderer import SCALES, capabilities, render_size
 from encode import CODECS, available_codecs, encoding_plan
 from frame_rates import STUDIO_FPS
-from .schema import Problem, choice, number
+from .schema import Problem, check_paths, choice, number
 
 _spec = importlib.util.spec_from_file_location("studio.metal_quality", Path(__file__).resolve().parents[3] / "mac/studio/quality.py")
 _metal = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_metal)
+estimate = _metal.estimate
+# Linux composites every SDR codec in RGB16 before encoding.
+SDR_BITS = {codec: 16 for codec in CODECS if codec != "hdr"}
+
+
+class Options(dict):
+    def __missing__(self, key):
+        # Shared help reads the Mac flags too. Only list the settings OpenGL accepts.
+        return _metal.OPTIONS[key]
+
 
 RGB16 = True
 FILM = dict(subframes=4, shutter=180, bloom=.085, detail=.16)
@@ -23,7 +33,7 @@ PRESETS = {
     "cinema": dict(lighting="ray", gi_samples=8, bounces=1, ray_depth=2, subframes=4, shutter=0, bloom=.075, detail=.12),
     "master": dict(lighting="ray", gi_samples=24, bounces=2, ray_depth=3, subframes=8, shutter=0, bloom=.075, detail=.12),
 }
-OPTIONS = {key: value for key, value in _metal.OPTIONS.items() if key != "scale"}
+OPTIONS = Options((key, value) for key, value in _metal.OPTIONS.items() if key not in ("scale", "paths"))
 OPTIONS.update({
     "scale": {**choice(*SCALES), "description": "Native size or GPU spatial upscaling from 75 percent (quality) or 50 percent (performance)"},
     "quality": {**choice(*PRESETS), "description":
@@ -45,13 +55,16 @@ OPTIONS.update({
 })
 EXPORT = {"encoder": choice("software","nvenc"), "crf": number(1,51,"integer"),
           "bitrate": number(100000,1000000000,"integer")}
+OPTIONS["lifelike"] = {"type": "boolean", "description":
+                       "Sculpted people in a closer light: sunlight wanders through skin and glows through thin places, hair darkens "
+                       "inside, and the light from all around takes the colors of the sky. Off unless asked for."}
 
 
 def feature_report():
     from .cloth import linux_status
     codecs = available_codecs()
     return {**capabilities(), "codecs": codecs, "hdr_10bit": "hdr" in codecs,
-            "scales": list(SCALES), "cloth": linux_status(), "bring": True, "sculpt": True,
+            "scales": list(SCALES), "cloth": linux_status(), "sculpting": linux_status("sculpting"), "bring": True, "sculpt": True,
             "smoke": True, "smoke_blending": "alpha", "living_shaders": True,
             "contact_shadows": True, "max_lamps": 64, "gi_bounces": 2,
             "optics": ["transmission", "brush", "thickness"], "nvenc": available_codecs("nvenc"),
@@ -64,6 +77,7 @@ def feature_report():
 
 
 def resolve(args, action, size, w, h, frames, fps):
+    check_paths(args, OPTIONS)
     quality = args.get("quality", "film")
     preset = PRESETS[quality]
     caps = capabilities()
@@ -94,7 +108,7 @@ def resolve(args, action, size, w, h, frames, fps):
     if "focus" in args and not aperture:
         raise Problem("focus", "Choose a positive aperture in mm to use a focus distance")
     subframes = args.get("subframes", 8 if aperture else preset.get("subframes", 4 if args.get("shutter") else 1))
-    shutter = args.get("shutter", preset.get("shutter", 0)) if subframes > 1 else 0
+    shutter = _metal.angle(args.get("shutter", preset.get("shutter", 0)), fps) if subframes > 1 else 0
     if subframes == 1 and (aperture or args.get("shutter")):
         raise Problem("subframes", "Choose at least 2 subframes for shutter motion or lens blur")
     default = 1 if lighting != "raster" or size == "draft" or subframes >= 12 else preset.get("samples", 4)
@@ -113,6 +127,8 @@ def resolve(args, action, size, w, h, frames, fps):
     if ray:
         settings.update(ray_depth=args.get("ray_depth",preset.get("ray_depth",2)),
                         bounces=args.get("bounces",preset.get("bounces",1)))
+    if args.get("lifelike"):
+        settings["lifelike"] = True
     if film:
         settings.update(subframes=subframes, aperture=aperture, focus=args.get("focus"),
                         bloom=args.get("bloom", preset.get("bloom", .06)), detail=args.get("detail", preset.get("detail", .1)))
@@ -149,4 +165,6 @@ def resolve(args, action, size, w, h, frames, fps):
                 precision="FP16 scene, FP32 accumulation" if film or lighting!="raster" or scale!="native" or settings["exposure"] else
                           "FP16 display RGB" if codec else "RGB8",
                 output_precision="linear FP16" if codec=="hdr" else "RGB16" if codec else "RGB8")
+    if "exposure" in args:
+        plan["manual_exposure"] = True
     return plan, settings

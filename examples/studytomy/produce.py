@@ -14,8 +14,9 @@ import time
 
 ASHEN = Path(os.environ.get("ASHEN", Path(__file__).resolve().parents[2]))
 HERE = Path(__file__).resolve().parent
-sys.path[:0] = [str(ASHEN / "linux"), str(ASHEN / "linux" / "lib"), str(ASHEN / "Ashen Bridge" / "Bridge")]
+sys.path[:0] = [str(ASHEN / "linux"), str(ASHEN / "linux" / "lib"), str(ASHEN / "Ashen Bridge" / "Bridge"), str(ASHEN / "mac")]
 
+import ready  # noqa: E402, F401
 import gl  # noqa: E402
 gl.install()
 import numpy as np  # noqa: E402

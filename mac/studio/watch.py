@@ -1,14 +1,17 @@
 """Eyes and ears for an agent. A film becomes one picture that shows how it goes, and a
 list of what a person would notice: a jump, a hole, a dead stretch, a sound off its mark."""
 from pathlib import Path
+import json
 import math
 import sys
 
 import numpy as np
 from PIL import Image, ImageDraw
 
+from . import flicker
 from .schema import Problem
 from .shared import font
+from .threads import together
 
 W, H = 240, 135                   # small enough to go through a film quickly, fine enough to see a pop
 WIDE = 1600
@@ -58,6 +61,7 @@ class Reel:
         if not about["width"]:
             raise Problem("film", f"{self.path.name} holds no pictures")
         self.fps, self.seconds, self.size = about["fps"], about["seconds"], (about["width"], about["height"])
+        self.sound = about["sound"]
         w, h = (W, max(2, round(W*self.size[1]/self.size[0]/2)*2)) if self.size[0] >= self.size[1] else (max(2, round(W*self.size[0]/self.size[1]/2)*2), W)
         self.shape = h, w
         # Where the shots are known, a Mac keeps the pictures for the sheet on the way instead of reading the film twice.
@@ -69,39 +73,61 @@ class Reel:
         # A film at 120 frames a second still shows its jumps at 60.
         step = max(1, round(self.fps/60))
         self.bright, self.high, self.low, self.flat = [], [], [], []
-        self.change, self.cells = [0.], []
-        before = kept = None
+        self.change, self.cells, self.odd = [0.], [], []
         self.rate = self.fps/step
         # A film that stands still shimmers a little from its compression. Pictures half a second apart tell the difference.
         samples, self.drift = [], []
         times = self.index[1] if self.index else None
         interval = max(1, round(self.rate/2))/self.rate
-        next_sample = -math.inf
-        for i, frame in enumerate(self.frames(w, h, gray=True, **more)):
-            if i % step:
-                continue
-            x = frame.astype(np.float32)
-            self.bright.append(float(x.mean()))
-            self.high.append(float((x > 250).mean()))
-            self.low.append(float(np.percentile(x, 96)))
-            if i//step % 6 == 0:
-                self.flat.append(self.empty(x))
-            t = times[i] if times is not None else i/self.fps
-            if t >= next_sample-1e-6:
-                samples.append(i//step)
-                next_sample = t+interval
-                if kept is not None:
-                    self.drift.append(float(np.abs(x-kept).mean()))
-                kept = x
-            if before is not None:
-                d = np.abs(x-before)
-                self.change.append(float(d.mean()))
-                self.cells.append(self.tiles(d))
-            before = x
+
+        def read():
+            """A lamp is too small for this size, so it is read twice as large. Some seconds of that at a time are enough to hold."""
+            large, piece, before, first, kept, next_sample = [], 50*flicker.EVERY, None, None, None, -math.inf
+            for i, frame in enumerate(self.frames(2*w, 2*h, gray=True, **more)):
+                if i % step:
+                    continue
+                large.append(frame)
+                if len(large) == piece+flicker.LONG:
+                    yield large
+                    large = large[piece:]
+                x = flicker.halved(frame[None].astype(np.float32))[0]
+                self.bright.append(float(x.mean()))
+                self.high.append(float((x > 250).mean()))
+                self.low.append(float(np.percentile(x, 96)))
+                if i//step % 6 == 0:
+                    self.flat.append(self.empty(x))
+                t = times[i] if times is not None else i/self.fps
+                if t >= next_sample-1e-6:
+                    samples.append(i//step)
+                    next_sample = t+interval
+                    if kept is not None:
+                        self.drift.append(float(np.abs(x-kept).mean()))
+                    kept = x
+                if before is not None:
+                    d = np.abs(x-before)
+                    self.change.append(float(d.mean()))
+                    self.cells.append(self.tiles(d))
+                    if first is not None:                 # how far the one between them is from both
+                        self.odd.append(self.tiles(np.abs(before-.5*(first+x))))
+                first, before = before, x
+            yield large
+
+        # What was read last is gone through while the next is read.
+        pieces, large, self.restless = read(), None, []
+        while True:
+            coming, seen = together(lambda f: f(), (lambda: next(pieces, None), lambda: large and flicker.flicker(large)))
+            if large:
+                self.restless.append(seen)
+            if coming is None:
+                break
+            large = coming
         if not self.bright:
             raise Problem("film", f"{self.path.name} holds no pictures")
         self.change, self.bright, self.high, self.low = (np.array(a) for a in (self.change, self.bright, self.high, self.low))
         self.cells = np.array([np.zeros((9, 16))]+self.cells, np.float32)
+        blank = [np.zeros((9, 16))]
+        self.odd = np.array(blank+self.odd+blank if self.odd else blank*len(self.bright), np.float32)
+        self.restless = np.concatenate(self.restless)
         self.count = len(self.bright)
         self.times = times[::step] if times is not None else np.arange(self.count)/self.rate
         self.samples = np.asarray(samples)
@@ -145,6 +171,13 @@ class Reel:
             out[i] = np.sort([[found_again(a, b, *p) for p in places] for a, b in zip(four, four[1:])], 1)
         return out
 
+    def alone(self, k, spot):
+        """How much better the two frames beside a frame know each other there than either knows it."""
+        h, w = self.shape
+        a, b, c = (f.astype(np.float32) for f in self.frames(w, h, at=self.times[[k-1, k, k+1]], gray=True))
+        y, x = (spot[0]+.5)*h/9, (spot[1]+.5)*w/16
+        return found_again(a, c, y, x)-max(found_again(a, b, y, x), found_again(b, c, y, x))
+
     def empty(self, x):
         """The share of the picture with nothing in it."""
         h, w = (x.shape[0]//9)*9, (x.shape[1]//16)*16
@@ -153,9 +186,13 @@ class Reel:
 
     def usual(self, a, span=7):
         """The middle value of what surrounds each frame, without the frame itself."""
-        pad = np.pad(a, [(span, span)]+[(0, 0)]*(a.ndim-1), mode="edge")
-        around = np.stack([pad[span+k:len(pad)-span+k] for k in range(-span, span+1) if k], 0)
-        return np.median(around, 0)
+        out = np.empty_like(a)
+        offsets = np.r_[-span:0, 1:span+1]
+        for start in range(0, len(a), 2048):
+            end = min(start+2048, len(a))
+            around = np.clip(np.arange(start, end)[:, None]+offsets, 0, len(a)-1)
+            out[start:end] = np.median(a[around], 1, overwrite_input=True)
+        return out
 
 
 def finding(kind, at, what, fix, wrong=True, **more):
@@ -168,12 +205,13 @@ def runs(mask):
     return list(zip(edges[::2], edges[1::2]))
 
 
-def pictures(reel, shots, meant, fade_out):
+def pictures(reel, shots, meant, fade_out, draft=False):
     """What stands out in the picture, shot by shot."""
     found, times = [], reel.edges
     # A frame that is not like its neighbours on either side.
     usual = reel.usual(reel.change)
     small = reel.usual(reel.cells)
+    usual_odd = reel.usual(reel.odd)
     allowed = np.zeros(reel.count, bool)
     for at in meant:
         a = reel.boundary(at)
@@ -205,6 +243,8 @@ def pictures(reel, shots, meant, fade_out):
             # Fast things are found a little further on and a lamp that flickers leaves every edge in place.
             # What cannot be found again came from nowhere.
             kept = [k for k in kept if (m := same[int(inside[k])][:, 0])[1] < .72 and m[1] < min(m[0], m[2])-.12]
+            # Nor can what comes in over the edge of the picture be found before, and that is no jump.
+            kept = [k for k in kept if whole[k] or (part[k][1:-1, 1:-1]).any()]
             if len(kept) > 6:
                 t = times[inside[kept[0]]]
                 found.append(finding("jump", t, f"The picture jumps {len(kept)} times in {name}, first at {clock(times[min(inside[kept])])}.",
@@ -215,6 +255,29 @@ def pictures(reel, shots, meant, fade_out):
                     spot = spots[k]
                     found.append(finding("jump", t, f"Something jumps from one frame to the next {where(spot, 16, 9)} of {name} at {clock(t)}, {t-s['start']:.2f} s into the shot.",
                                          "Let it move or grow over a few frames, or put a cue there if the hit is meant.", shot=name, pair=True))
+            # One frame that is not like the two beside it, while those are like each other: a picture that broke.
+            odd = reel.odd[inside]
+            stray = np.where(allowed[inside][:, None, None], 0, odd/(usual_odd[inside]+1.5))[:, 1:-1, 1:-1]
+            broken = []
+            for k in np.argsort(-stray.reshape(len(inside), -1).max(1))[:12]:
+                i, j = np.unravel_index(int(stray[k].argmax()), stray[k].shape)
+                if stray[k, i, j] < 2.4 or not 0 < inside[k] < reel.count-1: break
+                if reel.alone(int(inside[k]), (i+1, j+1)) > .12: broken.append((float(times[inside[k]]), (i+1, j+1)))
+            if broken:
+                t, spot = broken[0]
+                more = f" So do {len(broken)-1} more, at "+", ".join(clock(q) for q, _ in sorted(broken[1:])) if broken[1:] else ""
+                found.append(finding("odd frame", t, f"One frame {where(spot, 16, 9)} of {name} at {clock(t)} is unlike the frames before and after it.{more}.".replace("..", "."),
+                                     f"Look closer with --near {t:.2f}. Where nothing in the shot does this, draw that shot with \"look\":{{\"subframes\":4,\"samples\":2}}, which takes every frame by itself.", shot=name, pair=True))
+            # Light that comes and goes from frame to frame along the way of what it is on.
+            first, last = -(-lead_in//flicker.EVERY), (tail-1-flicker.LONG)//flicker.EVERY+1
+            for much, most, (k, i, j), (when, *_) in flicker.places(reel.restless[first:max(first, last)])[:3]:
+                if much < flicker.MUCH:
+                    break
+                t0, t, t1 = (times[n*flicker.EVERY] for n in (first+when.start, first+k+flicker.LONG//flicker.EVERY//2, first+when.stop-1+flicker.LONG//flicker.EVERY))
+                down, across = reel.restless.shape[1:]
+                x, y = round((j+1)/(across+1)*reel.size[0]), round((i+1)/(down+1)*reel.size[1])
+                found.append(finding("flicker", t, f"Light flickers from one frame to the next {where((i, j), across, down)} of {name}, around pixel {x},{y}, from {clock(t0)} to {clock(t1)}. It goes up and down again and again, by {most/255:.0%} of full brightness or more.",
+                                     f"Look closer with --near {t:.2f}. Bright things thinner than a pixel, a hard edge or shadow finer than a pixel and random numbers that change per frame do this. Make them thicker or steady, or draw it with more subframes.", wrong=not draft, shot=name, pair=True))
             # Frames that stand still while the rest moves.
             still = d < .012
             if .04 < still.mean() < .8 and np.median(d[~still]) > .35:
@@ -272,7 +335,9 @@ def heavy(blocks, rate):
         whole = len(power)//step*step
         tenths.append(power[:whole].reshape(-1, step).sum(1))
         left = power[whole:]
-    sums = np.concatenate((*tenths, [left.sum()] if len(left) else []))
+    if len(left):
+        tenths.append([left.sum()])
+    sums = np.concatenate(tenths) if tenths else np.zeros(0)
     sums = np.pad(sums, (0, max(0, 4-len(sums))))
     return -.691+10*np.log10(np.maximum(np.convolve(sums, np.ones(4), "valid")/(4*step), 1e-10))
 
@@ -294,32 +359,49 @@ def hits(env):
     return [i*.005 for i in np.flatnonzero((rise == maximum_filter1d(rise, 41)) & (rise > .45*top) & (rise > .03) & (rise > .5*before))]
 
 
+SHARP = ("impact", "tick", "drum", "ice")              # sounds that begin at once
+
+
 def listen(path, reel, cues, silent):
     """What stands out in the sound, and where it stands to the picture."""
     import media
-    about = media.info(path)
-    if not about["sound"]:
+    if not reel.sound:
         note = [] if silent else [finding("no sound", 0, "The film has no sound.", "Add {\"sound\": {\"soundtrack\": \"cinematic\"}} with set, or false if it is meant to be silent.", wrong=False)]
         return note, None
-    x, rate = media.sound(path), 48000
-    found = []
-    loud, peak = overall(heavy((x[i:i+rate*20] for i in range(0, len(x), rate*20)), rate)), float(np.abs(x).max(initial=0))
-    small = np.abs(x).max(1) if len(x) else np.zeros(1)
-    flat = int((small > .9985).sum())
+    rate, samples, flat, first, peak = 48000, 0, 0, 0, 0.
+    found, wave = [], []
+
+    def blocks():
+        nonlocal samples, flat, first, peak
+        for x in media.sound_blocks(path):
+            small = np.abs(x).max(1)
+            peak = float(np.maximum(peak, small.max()))
+            clipped = small > .9985
+            count = int(clipped.sum())
+            if count and not flat:
+                first = samples+int(clipped.argmax())
+            flat += count
+            samples += len(x)
+            # Whole seconds align with the 5 ms windows. Only the last window can be short.
+            wave.append(np.sqrt(np.add.reduceat((x**2).mean(1), np.arange(0, len(x), 240))/240))
+            yield x
+
+    loud = overall(heavy(blocks(), rate))
     info = dict(lufs=round(loud, 1), peak_db=round(20*math.log10(max(peak, 1e-5)), 1))
     if flat > 48:
-        at = int(np.argmax(small > .9985))/rate
+        at = first/rate
         found.append(finding("clipping", at, f"The sound hits the ceiling and crackles, first at {clock(at)}.", "Lower music or effects in sound, such as {\"sound\": {\"music\": 0.7}}."))
     elif loud < -27:
         found.append(finding("quiet", 0, f"The sound is quiet at {loud:.0f} LUFS. Films online sit near -14.", "Raise music or effects in sound.", wrong=False))
-    env = np.sqrt(np.add.reduceat((x**2).mean(1), np.arange(0, len(x), 240))/240) if len(x) else np.zeros(1)
+    env = np.concatenate(wave) if wave else np.zeros(1)
     for a, b in runs(env < 10**(-62/20)):
         t0, t1 = a*.005, b*.005
         if t1-t0 > 1.5 and t0 > .3 and t1 < reel.seconds-.3:
             found.append(finding("silence", t0, f"It falls silent from {clock(t0)} to {clock(t1)}.", "Let the music or a room tone run on, unless the silence is meant.", wrong=False))
             break
-    if abs(len(x)/rate-reel.seconds) > .25:
-        found.append(finding("length", min(len(x)/rate, reel.seconds), f"The sound lasts {len(x)/rate:.2f} s and the picture {reel.seconds:.2f} s.", "Give both the same length."))
+    seconds = samples/rate
+    if abs(seconds-reel.seconds) > .25:
+        found.append(finding("length", min(seconds, reel.seconds), f"The sound lasts {seconds:.2f} s and the picture {reel.seconds:.2f} s.", "Give both the same length."))
     # A cue that is meant for a hit in the picture but misses it by a little.
     usual = reel.usual(reel.change)
     for c in cues:
@@ -333,6 +415,14 @@ def listen(path, reel, cues, silent):
             off = float(reel.times[near.start+int(rise.argmax())])-c["at"]
             if abs(off) > .07:
                 found.append(finding("timing", c["at"], f"The {c['kind']} at {clock(c['at'])} sounds {abs(off):.2f} s {'before' if off > 0 else 'after'} the picture hits.", f"Move the cue by {off:+.2f} s.", moved=round(off, 3)))
+    drowned = []
+    for c in cues:                                       # a blow has to stand out from what sounds just before it
+        a = round(c["at"]/.005)
+        if c["kind"] in SHARP and c.get("gain", 1) and not c.get("exact") and 12 <= a < len(env)-10:
+            if 20*np.log10((env[a:a+10].max()+1e-5)/(np.median(env[a-12:a-1])+1e-5)) < 6.5 and not any(abs(c["at"]-d["at"]) < .3 and d.get("gain", 1) > c.get("gain", 1) for d in cues): drowned.append(c)
+    if drowned:
+        found.append(finding("drowned", drowned[0]["at"], f"The {drowned[0]['kind']} at {clock(drowned[0]['at'])} can hardly be heard"+(f", and {len(drowned)-1} more." if drowned[1:] else "."),
+                             "Raise its gain, or lower the music.", wrong=False, times=[c["at"] for c in drowned]))
     info["wave"], info["hits"] = env, hits(env)
     return found, info
 
@@ -355,7 +445,14 @@ def grid(reel, shots):
     return n, rows_of, cell_w, cell_h, [[s["start"]+(s["end"]-s["start"])*(k+.5)/n for k in range(n)] for s in shots]
 
 
+def cells(movie, w, h, frames):
+    """Keep the position and second of each frame with the sheet, even when a film moves."""
+    movie = Path(movie)
+    return json.dumps(dict(movie=movie.name, stamp=movie.stat().st_mtime_ns, cell=[w,h], frames=frames)).encode()
+
+
 def sheet(path, reel, shots, found, info, cues, title=""):
+    frames = []
     n, rows_of, cell_w, cell_h, at = grid(reel, shots)
     pairs = [f for f in found if f.get("pair")][:3]
     frame = 1/reel.fps
@@ -389,11 +486,12 @@ def sheet(path, reel, shots, found, info, cues, title=""):
         draw.text((x0+8+draw.textlength(s["name"], font=face)+10, y0+3), f"{clock(s['start'])} to {clock(s['end'])}", fill=DIM, font=font(13))
         for k in range(n):
             out.paste(get(at[i][k]), (x0+k*cell_w, y0+label))
+            frames.append((x0+k*cell_w, y0+label, reel.near(at[i][k])))
     y = head+lines*(cell_h+label+gap)
     timeline(draw, (8, y, WIDE-8, y+graph-8), reel, shots, found, info, cues)
     y += graph
     if pairs:
-        draw.text((8, y), "Look here. Four frames in a row around each jump.", fill=HOT, font=font(15))
+        draw.text((8, y), "Look here. Four frames in a row around each place.", fill=HOT, font=font(15))
         y += label
         for p, row in zip(pairs, around):
             draw.text((8, y+2), f"{p['shot']}  {clock(p['at'])}", fill=INK, font=font(14, p["shot"]))
@@ -401,8 +499,9 @@ def sheet(path, reel, shots, found, info, cues, title=""):
                 x = k*(cell_w+4)
                 if x+cell_w <= WIDE:
                     out.paste(get(t), (x, y+label))
+                    frames.append((x, y+label, reel.near(t)))
             y += cell_h+label+gap
-    out.save(path, quality=88)
+    out.save(path, quality=88, comment=cells(reel.path, cell_w, cell_h, frames))
 
 
 def timeline(draw, box, reel, shots, found, info, cues):
@@ -433,7 +532,7 @@ def timeline(draw, box, reel, shots, found, info, cues):
         if f["wrong"]:
             x = place(f["at"])
             draw.line([(x, y0), (x, y1-20)], fill=HOT, width=2)
-    step = next(s for s in (.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600) if reel.seconds/s <= 16)
+    step = next((s for s in (.5, 1, 2, 5, 10, 20, 30, 60, 120, 300, 600) if reel.seconds/s <= 16), 600*math.ceil(reel.seconds/9600))
     for k in range(int(reel.seconds/step)+1):
         draw.text((place(k*step), y1-16), clock(k*step) if reel.seconds >= 60 else f"{k*step:g}", fill=DIM, font=font(12), anchor="ma" if 0 < k else "la")
     draw.text((x0, y0-6), "sound", fill=DIM, font=font(11))
@@ -453,8 +552,9 @@ def cuts(reel):
     return [i for i in kept[:199] if same[i][1][2] < .62 and same[i][1][4] < min(same[i][0][4], same[i][2][4])-.12]
 
 
-def film(path, look, *, shots=None, cues=(), silent=False, fade_out=0, title="", known=()):
-    """Watch a movie from start to end. Gives the sheet and what stands out, the worst first. `known` was found before."""
+def film(path, look, *, shots=None, cues=(), silent=False, fade_out=0, title="", known=(), draft=False):
+    """Watch a movie from start to end. Gives the sheet and what stands out, the worst first. `known` was found before.
+    A draft has fewer samples, so its light may flicker where the full size does not."""
     path = Path(path)
     reel = Reel(path, shots)
     if not shots:
@@ -462,7 +562,7 @@ def film(path, look, *, shots=None, cues=(), silent=False, fade_out=0, title="",
         shots = [dict(name=f"shot {i+1}" if len(edges) > 2 else path.stem, start=reel.edges[a], end=reel.edges[b], fade=0) for i, (a, b) in enumerate(zip(edges, edges[1:]))]
     heard, info = listen(path, reel, cues, silent)
     meant = [c["at"] for c in cues if c["kind"] not in ("footstep", "rise")]+(info["hits"] if info else [])
-    found = pictures(reel, shots, meant, fade_out)
+    found = pictures(reel, shots, meant, fade_out, draft)
     found = sorted([*map(dict, known), *found, *heard], key=lambda f: (not f["wrong"], f["at"]))
     kinds = {}
     for f in sorted(found, key=lambda f: f["at"]):               # the second of a kind gets a number, so that `fine` can name each
@@ -503,4 +603,4 @@ def close(path, look, *, shot=None, at=None):
         words = f"{times[k]:.3f} s"
         draw.rectangle([x, y, x+draw.textlength(words, font=font(16))+12, y+24], fill=(16, 18, 22))
         draw.text((x+6, y+3), words, fill=INK, font=font(16))
-    out.save(look, quality=90)
+    out.save(look, quality=90, comment=cells(path, w, h, [(k%3*w, k//3*h, float(t)) for k,t in enumerate(times)]))

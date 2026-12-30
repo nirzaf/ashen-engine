@@ -1,0 +1,19 @@
+{
+  "version":"1", "duration":1,
+  "camera":{"eye":[1,-6,1.5],"target":[0,0,0.84],"fov":29},
+  "light":{"direction":[-0.85,-0.3,0.28],"horizon":[0.76,0.37,0.21],"zenith":[0.04,0.07,0.18]},
+  "materials":{
+    "lamp":{"color":"#ffae56","emission":1.1},
+    "brass":{"color":"#e6ab67","metallic":0.91,"roughness":0.23},
+    "slate":{"color":"#252f42","reflection":0.73}
+  },
+  "objects":{
+    "bay":{"position":[-2,0,0],"copies":{"count":5,"step":[1,0,0]},
+      "objects":{
+        "light":{"shape":"sphere","material":"lamp","position":[0,0,1],"scale":[0.24,0.24,0.24]},
+        "rim":{"shape":"ring","material":"brass","position":[0,0,1],"rotation":[90,0,0],"scale":[0.44,0.44,0.44],"tube":0.08},
+        "stem":{"shape":"cylinder","material":"brass","scale":[0.055,0.055,0.58]}
+      }},
+    "floor":{"shape":"box","material":"slate","position":[0,0,-1],"scale":[30,30,1]}
+  }
+}

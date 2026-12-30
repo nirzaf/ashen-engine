@@ -1,20 +1,30 @@
 """Plan finite actions in rig space. Any shutter sample can seek directly to a pose."""
 from bisect import bisect_right
 from dataclasses import dataclass
-from functools import lru_cache
-from math import ceil, pi, sin
+from functools import cached_property,lru_cache
+from math import ceil, isfinite, pi, sin
 
 import numpy as np
 
 from .schema import Problem
 from .sculpt import rotate
+from .steps import WALK,RUN,tread
 
 
+STEPS = "walk","run","stairs","turn"
+MAX_STEPS = 2048
 PLANT = .09  # Fraction of a transfer spent resting on both feet at each end.
 
 
 def cycle_seconds(motion, tempo):
     return (.72 if motion=="run" else 1.04)/tempo
+
+
+def going(opts):
+    """How a person walks or runs without a route: the gait, how far a round takes them in rig millimetres and its seconds."""
+    run, size = opts["motion"]=="run", opts.get("height",1.75)/1.75
+    stride, period = (1820 if run else 1160)*opts.get("stride",1)*opts.get("leg_length",1), cycle_seconds(opts["motion"],opts.get("tempo",1))
+    return (RUN if run else WALK).at(stride/period/1000*size**.5),stride,period
 
 
 def travelled(opts, time):
@@ -24,8 +34,8 @@ def travelled(opts, time):
         pose = route.pose(time,opts.get("hips",1))
         return pose.origin,rotate(z=pose.heading),unit
     motion, incline = opts.get("motion","idle"), opts.get("incline",0)
-    stride = 0 if motion=="idle" or opts.get("in_place") else (1820 if motion=="run" else 1160)*opts.get("stride",1)*opts.get("leg_length",1)
-    origin = np.array([0.,-stride*time/cycle_seconds(motion,opts.get("tempo",1)),0.])
+    _,stride,period = (None,0,1) if motion=="idle" or opts.get("in_place") else going(opts)
+    origin = np.array([0.,-stride*time/period,0.])
     return rotate(x=-incline)@origin if incline else origin,np.eye(3),unit
 
 
@@ -34,19 +44,18 @@ def treads(opts, seconds):
     route, hips = plan_route(opts), opts.get("hips",1)
     if route:
         for m in route.moves:
-            if m.kind not in ("walk","stairs","turn"):
+            if m.kind not in STEPS:
                 continue
             for k in range(m.count):
-                t = m.start+(k+1-PLANT)*m.seconds/m.count
+                t = m.landing(k)
                 side = (-1 if m.angle<0 else 1)*(-1)**k
-                yield t,side,.48 if m.angle else .82,route.pose(t,hips).feet[side][0]
+                yield t,side,.48 if m.angle else 1 if m.kind=="run" else .82,route.pose(t,hips).feet[side][0]
     elif opts.get("motion") in ("walk","run"):
         from .person import step
         motion, incline = opts["motion"], opts.get("incline",0)
-        period = cycle_seconds(motion,opts.get("tempo",1))
-        stride = (1820 if motion=="run" else 1160)*opts.get("stride",1)*opts.get("leg_length",1)
+        gait, stride, period = going(opts)
         for side,phase in ((1,0),(-1,.5)):
-            foot = rotate(x=-incline)@step(0,motion,side,hips,stride)[3]["sole"]
+            foot = rotate(x=-incline)@step(0,gait,side,hips,stride)[0]
             first = (phase-opts.get("phase",0))%1*period
             for k in range(ceil((seconds-first)/period-1e-9)):
                 yield first+k*period,side,1 if motion=="run" else .8,foot
@@ -62,17 +71,14 @@ def footfalls(mover, do, heading, seconds):
     path.lay(seconds)
     long, turned = mover.long, np.radians(path.face(path.x))
     for leg in mover.walkers:
-        slow, fast = mover.lag[leg.name], mover.fast_lag[leg.name]
-        rounds = path.phase+slow*(1-path.quick)+fast*path.quick
+        rounds = path.rounds[leg.name]
         for i in np.flatnonzero(np.diff(np.floor(rounds))>0):
             k = np.floor(rounds[i+1])
             t = float(path.x[i]+(k-rounds[i])/(rounds[i+1]-rounds[i])*(path.x[i+1]-path.x[i]))
             if not 0<=t<seconds:
                 continue
             at,world,way,true,face,quick = path.read(t,path.at,path.world,path.way,path.true,turned,path.quick)
-            over = mover.gait.over*(1-quick)+mover.fast.over*quick
-            lag = slow*(1-quick)+fast*quick
-            before, here = (path.place(leg,k-n-lag+over) for n in (1,0))
+            before, here = (path.fall(leg,k-n)[0] for n in (1,0))
             # A foot that hardly moves makes no step. A shorter step and a smaller figure are softer.
             much = float(rise(.012*long,.45*long,np.linalg.norm(here[0]-before[0])+abs(here[1]-before[1])*max(leg.size,.1*long)))
             if much>.1:
@@ -80,34 +86,47 @@ def footfalls(mover, do, heading, seconds):
                 yield t,int(mover.sided(leg.name)),(.8+.2*quick)*much*min(1,max(.3,long/.88)),np.array([*spot,0.])
 
 
-def footstep_cues(shot, seconds):
-    """A cue for every step of everyone who walks, heard from where the camera is."""
-    from .moves import steered
-    from .scene import pose
-    from .sound import heard
-    from .ways import went
-    contacts = []
-    for name,item in shot.data["objects"].items():
-        steps = ()
-        if item["shape"]=="person":
-            opts = item.get("person",{})
-            steps = []
-            for t,side,gain,foot in treads(opts,seconds):
-                if t<seconds:
-                    p = pose(shot.data,min(t,shot.data["duration"]))
-                    now = p["objects"][name]
-                    gone = went(shot,name,now,t,rotate(*now.get("rotation",())),lambda kind,key: p[kind][key])
-                    _,facing,unit = travelled(opts,t)
-                    steps.append((t,side,gain,gone+facing@foot*unit))
-        elif item.get("do") and item["shape"] in ("figure","sculpture"):
-            bones = shot.meshes[name] if item["shape"]=="figure" else shot.sculptures[name].bones
-            if bones and bones.mover.walkers:
-                do,way = steered(item["do"],item.get("pose"))
-                steps = [(t,side,gain,rotate(0,0,way or 0)@foot) for t,side,gain,foot in footfalls(bones.mover,do,shot.headings.get(name),seconds)]
-        contacts += [(t,name,point,[dict(kind="footstep",count=1,pitch=.55*side,gain=gain)]) for t,side,gain,point in steps]
-    if not contacts:
-        raise Problem("footsteps","Include a walk, run, turn or stairs with a landing before the cut")
-    return heard(shot.data,shot.drops,seconds,contacts)
+def all_steps(shot,seconds):
+    """Read the cast within each stretch of a Python shot. Keep only landings in that stretch."""
+    from .act import timings
+    script = getattr(shot,"script",None)
+    source = script or shot
+    t = min(seconds,shot.data["duration"])
+    if script: t = float(np.nextafter(t,0.))
+    hands,steps = timings(source,t)
+    names,places = {},{}
+    for (who,end,_),contacts in sorted(steps.items(),key=lambda item:item[0][2]):
+        props,players = hands.samples[end]
+        if script and end not in names:
+            names[end] = {o.face_key:k for k,o in props.items() if hasattr(o,"face_key")}
+        name = names[end][who] if script else who
+        settings,seed,pos,heading = players[who]
+        if script and name not in shot.data["objects"]:
+            shot.data["objects"][name] = dict(shape="person",position=pos,rotation=(0,0,heading),person=settings,seed=seed)
+        item = shot.data["objects"][name]
+        # Deeds include position and heading. The placement still supplies scale and tilt.
+        turn = rotate(z=heading)
+        for at,side,gain,point in contacts:
+            if at>=seconds: continue
+            if script:
+                if at not in places: places[at] = script.cast(at)[1]
+                if who not in places[at]: continue
+            local = np.linalg.solve(turn,point-pos)
+            if script and not shot.joined:
+                # Sound uses the frame recorded at zero. Move the print there from the frame of the landing.
+                _,_,base,angle = places[at][who]
+                spot = base+rotate(z=angle)@local
+                local = rotate(z=-item["rotation"][2])@(spot-item["position"])
+            yield name,at,side,gain,local
+
+
+def deed_steps(shot,name,seconds):
+    return [(t,side,gain,point) for k,t,side,gain,point in all_steps(shot,seconds) if k==name]
+
+
+def footstep_cues(shot,seconds):
+    from .feet import cues
+    return cues(shot,seconds)
 
 
 def ease(t):
@@ -128,30 +147,78 @@ class Move:
     rise: float = 0.
     angle: float = 0.
     seat: float = 0.
+    size: float = 1.  # Height over 1.75 m.
+
+    @cached_property
+    def gait(self):
+        if self.kind in ("walk","run","stairs"):
+            return (RUN if self.kind=="run" else WALK).at(self.tread*self.count/self.seconds/1000*self.size**.5)
+
+    @property
+    def plant(self): return self.gait.duty-.5 if self.gait else PLANT
+
+    def span(self,n):
+        """When footprint n is stepped on and left, in transfers. A walk starts and ends on both feet, a run too."""
+        lands,leaves = n-self.plant,n+1+self.plant
+        return min(lands,self.count-.06) if n>0 else min(lands,0),max(leaves,self.count) if n==self.count-1 else max(leaves,.06)
+
+    def landing(self,k):
+        """The time at which transfer k puts its foot down."""
+        u = self.span(k+1)[0]-k
+        if self.rise:
+            lo,hi = 0.,1.
+            for _ in range(40):
+                mid = (lo+hi)/2
+                if riser(mid)<u: lo = mid
+                else: hi = mid
+            u = hi
+        return float(self.start+(k+u)*self.seconds/self.count)
+
+
+def riser(u):
+    """On stairs the body waits over the new foot, then hurries the other one past the riser."""
+    return u-.076*np.sin(2*pi*u)
+
+
+def finite(value, path):
+    try:
+        if isfinite(value): return value
+    except OverflowError:
+        pass
+    raise Problem(path,"Give a finite distance in metres, angle in degrees or time in seconds, such as walk 3 m")
+
+
+def poses(steps, beats=0, path="person.route"):
+    """Bound both footfalls and the samples used to balance the body between them."""
+    if finite(steps,path)>MAX_STEPS or 3*beats>7*MAX_STEPS+1:
+        raise Problem(path,f"Keep a route within {MAX_STEPS} steps and {7*MAX_STEPS+1} poses. Shorten the walk or turn, use fewer beats or split it across shots.")
+    return max(17,7*steps+1,3*beats)
 
 
 def plan_route(settings, path="person"):
     moves = settings.get("route")
     if not moves:
         return None
-    if (settings.get("motion")=="run" or settings.get("in_place") or
-            settings.get("phase",0) or settings.get("incline",0)):
-        raise Problem(path+".route","Use a route without run, phase, incline or in_place")
+    if settings.get("in_place") or settings.get("phase",0) or settings.get("incline",0):
+        raise Problem(path+".route","Use a route without phase, incline or in_place")
+    poses(len(moves),path=path+".route")
     commands = tuple(tuple(sorted(move.items())) for move in moves)
     return _plan(commands, settings.get("height",1.75), settings.get("tempo",1),
-                 settings.get("leg_length",1), settings.get("stride",1), path)
+                 settings.get("leg_length",1), settings.get("stride",1), path, settings.get("motion")=="run")
 
 
 @lru_cache(maxsize=64)
-def _plan(commands, height, tempo, leg_length, stride, path):
+def _plan(commands, height, tempo, leg_length, stride, path, run):
     unit = height/1750
-    step_length = 580*leg_length*stride
+    step_length = (910 if run else 580)*leg_length*stride
     moves = []
     origin = np.zeros(3)
     heading = start = seat = 0.
+    steps = 0
     for index, pairs in enumerate(commands):
         spec = dict(pairs)
         key = f"{path}.route[{index}]"
+        for value in spec.values(): finite(value,key)
         if seat and not ("stand" in spec or "wait" in spec):
             raise Problem(key,"Stand before another move")
         if "wait" in spec:
@@ -174,14 +241,16 @@ def _plan(commands, height, tempo, leg_length, stride, path):
             if not angle:
                 raise Problem(key,"Give a nonzero angle in degrees")
             count = 2*ceil(abs(angle)/60)
+            steps += count
+            poses(steps,path=key)
             move = Move("turn",start,count*.335/tempo,origin,heading,count,angle=angle)
             heading += angle
         else:
             if "walk" in spec:
                 distance = spec["walk"]/unit
-                n = max(1,ceil(distance/step_length-1e-9))
-                kind,tread,rise = "walk",distance/n,0.
-                seconds = .52/tempo
+                n = max(1,ceil(finite(abs(distance)/step_length,key)-1e-9))
+                kind,tread,rise = "run" if run else "walk",distance/n,0.
+                seconds = cycle_seconds(kind,tempo)/2
             else:
                 n = abs(spec["stairs"])
                 if not n:
@@ -194,20 +263,21 @@ def _plan(commands, height, tempo, leg_length, stride, path):
                     limit = min(.23,215*leg_length*unit)
                     raise Problem(key,f"For this figure use tread {low:.5g} to {high:.5g} m and rise up to {limit:.5g} m")
                 kind,seconds = "stairs",.62/tempo
-            move = Move(kind,start,(n+1)*seconds,origin,heading,n+1,tread,rise)
+            steps += n+1
+            poses(steps,path=key)
+            move = Move(kind,start,(n+1)*seconds,origin,heading,n+1,tread,rise,size=height/1.75)
             origin = origin + rotate(z=heading) @ [0,-n*tread,n*rise]
         moves.append(move)
-        start += move.seconds
-    return Route(moves,origin,heading,seat,start,unit)
+        start = finite(start+move.seconds,key)
+    return Route(moves,origin,heading,seat,start,unit,steps)
 
 
 class Route:
-    def __init__(self,moves,origin,heading,seat,duration,unit):
+    def __init__(self,moves,origin,heading,seat,duration,unit,steps):
         self.moves = moves + [Move("hold",duration,1.,origin,heading,seat=seat)]
         self.starts = tuple(m.start for m in self.moves)
         self.summary = dict(duration_s=round(duration,6),end_m=(origin*unit).round(6).tolist(),
-                            heading=heading, ends_seated=bool(seat),
-                            steps=sum(m.count for m in moves if m.kind in ("walk","turn","stairs")))
+                            heading=heading, ends_seated=bool(seat),steps=steps)
 
     def pose(self,time,hips):
         index = max(0,bisect_right(self.starts,time)-1)
@@ -219,29 +289,37 @@ class Route:
             if m.kind in ("sit","stand"):
                 seated = ease(t if m.kind=="sit" else 1-t)
             feet = {s:(np.array([s*width,0.,0.]),s*6,0.,True) for s in (-1,1)}
-            return Pose(m,index,m.origin,m.heading,feet,seated=seated)
+            # Before a step the weight leaves the middle, and afterwards it settles there.
+            shared = ease(min((max(q.start-time,time-q.start-q.seconds) for q in self.moves if q.kind in STEPS),default=1.)/.7)
+            return Pose(m,index,m.origin,m.heading,feet,seated=seated,shared=shared)
 
         # The first and last transfers cover half a step each. Position
         # and velocity match the constant-speed middle and both rest poses.
         k = min(m.count-1,int(t*m.count))
         u = t*m.count-k
+        if m.rise:
+            u = riser(u)
         side = (-1 if m.angle<0 else 1)*(-1)**k
         progress = k-.5+u
         if k==0:
             progress = .5*u*u
         elif k==m.count-1:
             progress = m.count-1-.5*(1-u)**2
+        strength = ease(t*m.count)*ease((1-t)*m.count)
+        # The hips pass over a foot before the middle of its time on the ground.
+        if m.gait: progress += (m.gait.duty-2*m.gait.over)*strength
         step = np.array([0.,-m.tread,m.rise])
         origin = m.origin+rotate(z=m.heading) @ (step*progress)
         angle = m.angle*ease(t)
         heading = m.heading+angle
         up = min(1.,max(0.,(u-PLANT)/(1-2*PLANT)))
         loft = sin(pi*up)**2
-        feet = {}
+        feet,rounds = {},{}
         for s in (-1,1):
             swinging = s==side
             phase = up if swinging else 0.
             pitch = 0.
+            stands = not swinging or u<=PLANT or u>=1-PLANT-1e-10
             if m.kind=="turn":
                 # The inside foot opens the turn, then the other closes.
                 before = (k+int(not swinging))//2
@@ -251,32 +329,38 @@ class Route:
                     point[2] += 49*loft
             else:
                 yaw = 0.
-                a,b = (max(0,k-1),min(m.count-1,k+1)) if swinging else (k,k)
-                x = z = ease(phase)
-                if m.rise and swinging:
-                    # The trailing foot crosses two risers. Stagger its lifts
-                    # so the knee does not snap up through both at toe-off.
+                # Count from this foot's last landing, including the two feet at rest.
+                n = k-swinging
+                # Converting the sound cue back from seconds can lose the last bit.
+                if n+2<=m.count and k+u>=m.span(n+2)[0]-1e-10: n += 2
+                elif n>0 and k+u<m.span(n)[0]-1e-10: n -= 2
+                lands,leaves = m.span(n)
+                stands = k+u<=leaves
+                phase = 0. if stands else (k+u-leaves)/(m.span(n+2)[0]-leaves)
+                v = m.gait.duty*max(0.,k+u-lands)/(leaves-lands) if stands else m.gait.duty+(1-m.gait.duty)*phase
+                rounds[s] = v
+                roll,lift,x,_ = tread(m.gait,v,1750)
+                a,b = (min(m.count-1,max(0,i)) for i in (n,n+2))
+                z = 0.
+                if m.rise and not stands:
+                    # Clear the near riser before coming forward, and the next before landing.
                     climb = phase if m.rise>0 else 1-phase
                     z = ease(climb/.37)
-                    if b-a==2:
-                        z = .5*(z+ease((climb-.33)/.36))
+                    if b-a==2: z = .5*(z+ease((climb-.33)/.36))
                     x = ease((climb-.28)/.72)
-                    if m.rise<0:
-                        x,z = 1-x,1-z
+                    if m.rise<0: x,z = 1-x,1-z
+                    lift += 72*sin(pi*phase)**2
                 point = np.array([s*width,0.,0.])+step*(a-progress)
                 point[1] -= m.tread*(b-a)*x
-                point[2] += m.rise*(b-a)*z
-                if swinging:
-                    point[2] += (72 if m.rise else 79)*loft
-                    if not m.rise:
-                        pitch = -22*sin(2*pi*phase)*sin(pi*phase)
-            feet[s] = point,yaw+6*s,pitch,not swinging or u<=PLANT or u>=1-PLANT
+                point[2] += m.rise*(b-a)*z+lift
+                pitch = roll*strength
+            feet[s] = point,yaw+6*s,pitch,bool(stands)
 
-        strength = ease(t*m.count)*ease((1-t)*m.count)
         weight = -side*sin(pi*u)**2
         swing = (feet[-1][0][1]-feet[1][0][1])/580
         return Pose(m,index,origin,heading,feet,weight=weight,swing=swing,
-                    activity=strength,lift=loft,lead=max(-22,min(22,m.angle*.18))*sin(pi*t))
+                    gait=m.gait,rounds=rounds,seconds=2*m.seconds/m.count,stride=2*abs(m.tread),
+                    activity=strength,lift=loft,shared=0.,lead=max(-22,min(22,m.angle*.18))*sin(pi*t))
 
 
 @dataclass
@@ -292,3 +376,47 @@ class Pose:
     lift: float = 0.
     lead: float = 0.
     seated: float = 0.
+    # How far both feet share the weight. It is 0 while they step.
+    shared: float = 1.
+    # How the feet go round: the gait, the place of each in its round, the seconds that takes and the way it covers.
+    gait: object = None
+    rounds: dict = None
+    support: dict = None
+    seconds: float = 1.
+    stride: float = 0.
+
+
+def balance(dt,gravity,height,lever,hip,support,load,reserve,free,knee=None):
+    """Minimise support error and joint moments together. Distances are horizontal metres,
+    moments divided by body weight. The two unknowns at each knot are hip and trunk travel."""
+    from scipy.sparse import diags, eye, vstack
+    from scipy.linalg import solveh_banded
+    n = len(hip)
+    basis = eye(2*n,format="csr")
+    x,y = basis[::2],basis[1::2]
+    del basis
+    # Reflect the end samples for zero velocity. The pressure centre leads a falling mass.
+    d = diags([1.,-2.,1.],[-1,0,1],shape=(n,n),format="csr")
+    d[0,0] = d[-1,-1] = -1
+    acc = d/(dt*dt)
+    centre = x+lever*y
+    z = np.asarray(height).reshape(-1,1)
+    acceleration = acc@centre
+    pressure = centre-acceleration.multiply(z/gravity)
+    # Angular acceleration and gravity both contribute to the moment about the hip.
+    torque = lever*(y-acceleration.multiply(.35*z/gravity))
+    anchor = np.asarray(free)[:,None]
+    costs = [(pressure, support-load, 6*anchor),
+             (torque, -load, 1.), (centre, support-load, 1.3*anchor/reserve),
+             (x, hip, 1.4+14*(1-anchor)),(y, 0, .42),
+             (acc@x,0,.022/reserve),(acc@y,0,.012/reserve)]
+    if knee is not None:
+        # Below the thigh, the knee carries the upper links and their load with a shorter lever.
+        costs.append((.86*centre-acceleration.multiply(.46*z/gravity),.86*knee-load,.9*anchor/reserve))
+    A = vstack([a.multiply(w) for a,_,w in costs],format="csr")
+    b = np.vstack([np.broadcast_to(v*w,hip.shape) for _,v,w in costs])
+    H = A.T@A
+    band = np.zeros((6,2*n))
+    for k,row in enumerate(band): row[:2*n-k] = H.diagonal(-k)
+    result = solveh_banded(band,A.T@b,lower=True)
+    return result[::2],result[1::2]

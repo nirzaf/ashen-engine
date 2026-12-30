@@ -1,0 +1,19 @@
+{
+  "version":"1", "duration":2,
+  "camera":{"eye":[2.2,-11,1.1],"target":[5.7,-16,0.83],"fov":36},
+  "views":{"rise":{"eye":[-23,-55,38],"target":[8,30,24],"fov":51}},
+  "cuts":[{"at":0.625,"view":"rise"}],
+  "light":{"direction":[-0.55,-0.76,0.58],"power":3.3,"color":[1,0.84,0.64],"ambient":0.48,"fog":0.002,"clouds":0.13},
+  "materials":{"stone":{"color":"#ffffff"},"gold":{"color":"#ffcb76","emission":2}},
+  "objects":{
+    "town":{"shape":"city","material":"stone","seed":8,"blocks":{"-1,1":"park","1,1":"empty","-1,-1":"houses","1,-1":"houses"}},
+    "spire":{"shape":"building","position":[35.2,35.2,0.16],"height":58,"seed":3,"build":{"from":0.67,"to":1.62}},
+    "sign":{"shape":"text","material":"gold","position":[35.2,25,51],"text":"AURORA","size":3.2,"build":{"from":1.48,"to":1.77}},
+    "roadster":{"shape":"car","color":"#d61016","position":[5.7,-16,0.015]}
+  },
+  "tracks":{
+    "objects.roadster.position":[[2,{"along":[[5.7,30,0.015]]}]],
+    "camera.eye":[[2,{"follow":"roadster"}]],"camera.target":[[2,{"follow":"roadster"}]],
+    "views.rise.eye":[[0.625,[-23,-55,38]],[2,[-39,-43,33]]]
+  }
+}

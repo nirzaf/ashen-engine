@@ -1,8 +1,8 @@
 import CoreGraphics
 import Foundation
 
-/// A part of a take drawn again by the engine, as sharp as the screen, however close somebody goes.
-/// The engine keeps the scene ready while questions come and leaves by itself when none do.
+/// Where the engine answers about a take. Above all it draws a part of one again, as sharp as the screen, however close
+/// somebody goes. The engine keeps the scene ready while questions come and leaves by itself when none do.
 final class Closer {
     struct Ask: Equatable {
         var take: Take, at: Double                     // and the second in its film or scene
@@ -14,19 +14,24 @@ final class Closer {
     enum Answer { case picture(CGImage), notHere, no }  // there is none at this moment of a film, or none of this take at all
 
     private let queue = DispatchQueue(label: "ashen.closer", qos: .userInitiated)
-    private var run: Process?, questions: FileHandle?, answers: FileHandle?, root = ""
+    private var run: Process?, questions: Int32 = -1, answers: FileHandle?, pipe: Pipe?, root = ""
     private var next = 0, count = 0
     private var was: (key: String, image: CGImage)?    // the moment as the take has it
     private let lock = NSLock()
 
-    /// The folder of the engine that made a take, if that engine can draw closer.
-    static func engine(of take: Take) -> String? {
-        guard let r = take.path.range(of: "/takes/") else { return Folder.last.flatMap { able($0) && FileManager.default.fileExists(atPath: take.path+"/film.json") ? $0 : nil } }
-        let root = String(take.path[..<r.lowerBound])
-        guard able(root), !take.isLook else { return nil }
-        return ["/film.json", "/shot.py", "/scene.json"].contains { FileManager.default.fileExists(atPath: take.path+$0) } ? root : nil
+    /// The folder of the engine that answers about a take. `bench` is one that can change what is in a scene.
+    static func engine(of take: Take, bench: Bool = false) -> String? {
+        guard !take.isLook, Reader.source(take) != nil, let folder = Folder.engine(for: take.from ?? take.path) else { return nil }
+        return able(folder, bench: bench || take.scene != nil) ? folder : Folder.engine.flatMap { able($0, bench: bench || take.scene != nil) ? $0 : nil }
     }
-    static func able(_ root: String) -> Bool { FileManager.default.fileExists(atPath: root+"/mac/studio/closer.py") }
+    static func able(_ root: String, bench: Bool = false) -> Bool { FileManager.default.fileExists(atPath: root+(bench ? "/mac/studio/bench.py" : "/mac/studio/closer.py")) }
+    /// How the engine is told which take is meant.
+    private static func who(_ take: Take) -> [String: Any] {
+        guard let scene = take.scene else { return ["take": take.from ?? take.path, "media": take.movie ?? take.media] }
+        var words: [String: Any] = ["take": take.path, "media": take.media, "scene": scene, "shape": take.aspect]
+        words["receipt"] = take.receipt
+        return words
+    }
 
     /// Only the newest question is answered. `no` when it cannot be drawn or no longer looks like the take.
     func ask(_ ask: Ask, _ done: @escaping (Answer) -> Void) {
@@ -43,51 +48,95 @@ final class Closer {
     private var newest: Int { lock.lock(); defer { lock.unlock() }; return next }
 
     private func draw(_ ask: Ask, _ root: String) -> Answer {
-        for _ in 0..<2 {                                // it may have gone to rest just now
-            if run?.isRunning != true || root != self.root { start(root) }
-            guard let questions, let answers else { return .no }
-            count += 1
-            let out = Library.cache.appendingPathComponent("closer-\(count % 2).jpg").path
-            let words: [String: Any] = ["take": ask.take.path, "media": ask.take.media, "at": ask.at, "out": out,
-                                        "box": [ask.box.minX, ask.box.minY, ask.box.width, ask.box.height], "size": [Int(ask.size.width), Int(ask.size.height)]]
-            guard let line = try? JSONSerialization.data(withJSONObject: words), (try? questions.write(contentsOf: line+Data([10]))) != nil else { run = nil; continue }
-            var said = Data()
-            let until = Date().addingTimeInterval(60)
-            while said.last != 10 {
-                var there = pollfd(fd: answers.fileDescriptor, events: Int16(POLLIN), revents: 0)
-                if poll(&there, 1, Int32(max(0, until.timeIntervalSinceNow)*1000)) < 1 {          // it hangs. The next question gets another one
-                    if let run { kill(run.processIdentifier, SIGKILL) }
-                    run = nil
-                    return .no
-                }
-                let more = answers.availableData
-                if more.isEmpty { break }
-                said += more
-            }
-            if said.last != 10 { run = nil; continue }
-            let answer = (try? JSONSerialization.jsonObject(with: said)) as? [String: Any] ?? [:]
-            guard answer["file"] != nil else { return answer["here"] == nil ? .no : .notHere }
-            return Pixels.picture(out, side: 8192).map { .picture($0) } ?? .no
+        let what: [String: Any] = ["at": ask.at, "out": out(), "box": [ask.box.minX, ask.box.minY, ask.box.width, ask.box.height], "size": [Int(ask.size.width), Int(ask.size.height)]]
+        let answer = talk(what.merging(Closer.who(ask.take)) { a, _ in a }, root)
+        guard let file = answer["file"] as? String else { return answer["here"] == nil ? .no : .notHere }
+        return Pixels.picture(file, side: 8192).map { .picture($0) } ?? .no
+    }
+
+    /// Any other question, for the bench. Each is answered, in turn, and an answer with `no` says why there is none.
+    func ask(_ what: [String: Any], about take: Take, in root: String, _ done: @escaping ([String: Any], CGImage?) -> Void) {
+        queue.async { [self] in
+            var words = what.merging(Closer.who(take)) { a, _ in a }
+            if what["do"] == nil { words["out"] = out() }
+            let answer = talk(words, root, patience: what["do"] as? String == "keep" ? 900 : 180)
+            let image = what["do"] == nil ? (answer["file"] as? String).flatMap { Pixels.picture($0, side: 8192) } : nil
+            DispatchQueue.main.async { done(answer, image) }
         }
-        return .no
+    }
+
+    /// Nobody waits for it any more. Whatever runs ends, and nothing is asked again.
+    func stop() {
+        lock.lock(); next += 1; over = true; let run = helper; lock.unlock()
+        run?.end()
+    }
+    private var over = false, helper: Process?         // under the lock, because the queue waits for an answer meanwhile
+    private var isOver: Bool { lock.lock(); defer { lock.unlock() }; return over }
+
+    private func out() -> String { count += 1; return Library.cache.appendingPathComponent("closer-\(count % 2).jpg").path }
+
+    /// Ask, and wait for the answer. Asking and answering have one time together, and an engine that hangs is ended. One that
+    /// went to rest just now is started again, and a question that was asked twice is answered with the same thing.
+    private func talk(_ words: [String: Any], _ root: String, patience: Double = 60) -> [String: Any] {
+        guard let line = try? JSONSerialization.data(withJSONObject: words)+Data([10]) else { return [:] }
+        let until = Date().addingTimeInterval(patience)
+        for _ in 0..<2 where !isOver {
+            if run?.isRunning != true || root != self.root { start(root) }
+            guard let answers else { return [:] }
+            if put(line, until), let said = hear(answers, until) { return (try? JSONSerialization.jsonObject(with: said)) as? [String: Any] ?? [:] }
+            run?.end()
+            run = nil
+            if Date() >= until { return [:] }
+        }
+        return [:]
+    }
+    private func wait(_ file: Int32, _ what: Int32, _ until: Date) -> Bool {
+        var there = pollfd(fd: file, events: Int16(what), revents: 0)
+        return poll(&there, 1, Int32(max(0, until.timeIntervalSinceNow)*1000)) > 0
+    }
+    private func put(_ line: Data, _ until: Date) -> Bool {
+        var rest = line[...]
+        while !rest.isEmpty {
+            guard wait(questions, POLLOUT, until) else { return false }
+            let n = rest.withUnsafeBytes { write(questions, $0.baseAddress, $0.count) }
+            if n < 0, errno != EAGAIN, errno != EINTR { return false }
+            rest = rest.dropFirst(max(0, n))
+        }
+        return true
+    }
+    private func hear(_ from: FileHandle, _ until: Date) -> Data? {
+        var said = Data()
+        while said.last != 10 {
+            guard wait(from.fileDescriptor, POLLIN, until) else { return nil }
+            let more = from.availableData
+            if more.isEmpty { return nil }
+            said += more
+        }
+        return said
     }
 
     private func start(_ root: String) {
-        try? questions?.close()
+        try? pipe?.fileHandleForWriting.close()
         let run = Process(), ask = Pipe(), say = Pipe()
         run.executableURL = URL(fileURLWithPath: root+"/run.sh")
         run.arguments = ["closer"]
+        run.environment = Engine.own
         run.currentDirectoryURL = URL(fileURLWithPath: root)
         run.standardInput = ask; run.standardOutput = say; run.standardError = FileHandle.nullDevice
-        fcntl(ask.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
+        let to = ask.fileHandleForWriting.fileDescriptor
+        _ = fcntl(to, F_SETNOSIGPIPE, 1)
+        _ = fcntl(to, F_SETFL, fcntl(to, F_GETFL) | O_NONBLOCK)          // so that one who does not listen cannot hold us
         self.root = root
-        do { try run.run() } catch { self.run = nil; questions = nil; answers = nil; return }
-        self.run = run; questions = ask.fileHandleForWriting; answers = say.fileHandleForReading
+        self.run = nil; pipe = nil; answers = nil
+        do { try run.run() } catch { return }
+        self.run = run; pipe = ask; questions = to; answers = say.fileHandleForReading
+        lock.lock(); helper = run; let late = over; lock.unlock()
+        if late { run.end() }
     }
 
     /// What a scene is made of may have changed since the take. Then the take is right and the new picture is not.
     private func same(_ image: CGImage, _ ask: Ask) -> Bool {
-        let key = "\(ask.take.media) \(ask.at) \(ask.tile)"
+        let key = "\(ask.take.media) \(ask.take.date) \(ask.at) \(ask.tile)"
         if was?.key != key {
             guard let whole = ask.take.isFilm ? Pixels.frame(ask.take.media, at: ask.at, side: 8192, exact: true) : Pixels.picture(ask.take.media, side: 8192) else { return false }
             was = (key, whole)
@@ -107,4 +156,9 @@ final class Closer {
         if off/n < 5 { return true }                    // flat places have no shape to compare
         return ab/max(1e-6, (aa*bb).squareRoot()) > 0.8
     }
+}
+
+extension Process {
+    /// Only while it is this one that runs. The system gives the number of one that has ended to somebody else.
+    func end() { if isRunning { kill(processIdentifier, SIGKILL) } }
 }

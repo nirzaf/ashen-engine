@@ -1,0 +1,14 @@
+{
+  "version":"1", "duration":2,
+  "camera":{"eye":[1,-4,1.17],"target":[0,0,0.91],"fov":29},
+  "light":{"direction":[0.65,-0.4,0.55],"power":3,"ambient":0.46,"color":[1,0.8,0.61]},
+  "materials":{"clay":{"color":"#826757"}},
+  "objects":{
+    "floor":{"shape":"box","position":[0,0,-0.1],"scale":[60,60,0.1],"material":"clay"},
+    "pair":{"shape":"crowd","places":[[-0.47,0,0,25],[0.43,0,0,-18]],"who":[
+      {"like":0,"wear":["jacket","jeans","trainers","bag"],"color":"#245b66","hair":"bob"},
+      {"like":4,"hair":{"like":"tied","length":32},"color":"#9c3833",
+       "wear":[{"length":103,"flare":20,"pleats":12,"belt":5,"made":"silk","sleeve":28},"heels","shades"]}
+    ]}
+  }
+}

@@ -7,19 +7,20 @@ import numpy as np
 from ashen_core import Mesh, box, cylinder, ring
 
 SHAPES = ("key", "pool", "spray", "reeds", "dust", "smoke")
+RIGID = ("box","cylinder","sphere","ring","key","mug","carrier","bottle")
 G = 9.81
 
 
 def FIELDS(array, number, record, ID):
     """Object fields, independent of the schema module's initialization order."""
-    drop = record(dict(support={"type":"string", "pattern":ID}, at=number(0,60),
+    drop = record(dict(support={"type":"string", "pattern":ID}, at=number(0,3600),
                        mass=number(.001,500), friction=number(.01,2),
                        restitution=number(0,.85), velocity=array(number(-30,30))), "support")
     splash = record(dict(at=number(0,60), xy=array(number(-500,500),2,2),
                          strength=number(.05,2)), "at","xy")
     return {"drop":{**drop, "description":"Release a rigid shape above a static box. Use kg, seconds and XYZ velocity in m/s."},
             "splashes":{"anyOf":[array(splash,1,32),{"type":"string","pattern":ID}],
-                        "description":"Local metre splash events with at, xy, strength. Or a person ID for automatic route landings."}}
+                        "description":"Local metre splash events with at, xy, strength. Or the ID of somebody whose steps fall in it."}}
 
 
 def check(data):
@@ -35,7 +36,9 @@ def check(data):
             spec = item["drop"]
             support = spec["support"]
             contact = objects.get(support,{})
-            if shape not in ("box","cylinder","sphere","ring","key","mug","carrier","bottle") or moves(name):
+            if "on" in item or "on" in contact:
+                raise Problem(path+".drop",'Place the falling object and its support in world coordinates, without "on"')
+            if shape not in RIGID or moves(name):
                 raise Problem(path+".drop","Use a rigid primitive without transform tracks")
             if support in laid or contact.get("shape")!="box" or "drop" in contact or moves(support) or any(contact.get("rotation",[])):
                 raise Problem(path+".drop.support","Choose a stationary box with no rotation or drop")
@@ -47,12 +50,13 @@ def check(data):
             actor = item["splashes"]
             if isinstance(actor,str):
                 figure = objects.get(actor,{}) if actor not in laid else {}
-                if (figure.get("shape")!="person" or not figure.get("person",{}).get("route")
-                        or moves(actor) or any(figure.get("rotation",[0,0,0])[:2])):
-                    raise Problem(path+".splashes","Use a route character without extra transform tracks or tilt, or supply timed events")
+                opts = figure.get("person",{})
+                if not (figure.get("shape")=="person" and "rig" not in opts and (opts.keys()&{"route","do"} or opts.get("motion","idle")!="idle")
+                        or figure.get("shape") in ("figure","sculpture") and figure.get("do") or isinstance(figure.get("goal"),list)):
+                    raise Problem(path+".splashes","Name somebody who walks, dances or has a list to do, outside groups and copies, or supply timed events")
                 if moves(name):
-                    raise Problem(path+".splashes","Use a stationary emitter with automatic route timing")
-        if shape in SHAPES[1:] and (any(item.get("rotation",[])) or f"objects.{name}.rotation" in tracks):
+                    raise Problem(path+".splashes","Use a stationary emitter with automatic steps")
+        if shape in SHAPES[1:] and not ("on" in item and shape in ("spray","dust","smoke")) and (any(item.get("rotation",[])) or f"objects.{name}.rotation" in tracks):
             raise Problem(path+".rotation","Keep weather and water world aligned. Use light.wind to aim the breeze")
 
 
@@ -65,10 +69,12 @@ class Flight:
 
 class Drop:
     """Rigid translation against the top of a stationary box, with fixed orientation."""
-    def __init__(self, item, mesh, support, path="drop", until=float("inf")):
+    def __init__(self, item, mesh, support, path="drop", until=float("inf"), broken=None):
         from .schema import Problem
-        from .sculpt import rotate
+        from .joins import place
         spec = item["drop"]
+        self.broken = float("inf") if broken is None else broken
+        until = min(until,self.broken)
         self.mass = spec.get("mass",.12)
         mu = spec.get("friction",.4)
         self.decel = mu*G
@@ -78,9 +84,10 @@ class Drop:
         p = np.array(item.get("position",[0,0,0]),float)
         self.initial = p.copy()
         v = np.array(spec.get("velocity",[0,0,0]),float)
-        shape = mesh.positions * np.asarray(item.get("scale",1.))
-        shape = shape @ rotate(*item.get("rotation",())).T
-        base = np.asarray(support.get("position",[0,0,0]))
+        turn, at = place(item)
+        shape = mesh.positions @ turn.T + (at-p)
+        self.shape = shape[mesh.corners] if hasattr(mesh,"corners") else shape
+        _, base = place(support)
         scale = np.asarray(support.get("scale",[1,1,1]))
         floor = float(base[2]+scale[2]-shape[:,2].min())
         if p[2]<floor-1e-7:
@@ -88,7 +95,10 @@ class Drop:
         low = base[:2]-scale[:2]*.5-shape[:,:2].min(axis=0)
         high = base[:2]+scale[:2]*.5-shape[:,:2].max(axis=0)
         t = spec.get("at",0.)
+        built,self.until = support.get("lifetime",(0.,float("inf")))
         self.flights,self.hits = [],[]
+        self.slide = self.release = None
+        self.settle = float("inf")
         landing = None
         # Each flight is one closed-form arc. A contact changes velocity by
         # its normal impulse and a Coulomb-limited tangential impulse.
@@ -96,6 +106,8 @@ class Drop:
             self.flights.append(Flight(t,p.copy(),v.copy()))
             speed = sqrt(v[2]**2 + 2*G*max(0.,p[2]-floor))
             dt = (v[2]+speed)/G
+            if not built<=t+dt<self.until:
+                break
             p += v*dt
             p[2] = floor
             t += dt
@@ -107,29 +119,37 @@ class Drop:
             delta = speed+rebound
             tangent = float(np.linalg.norm(v[:2]))
             v[:2] *= max(0.,1-mu*delta/max(1e-12,tangent))
-            if speed>.01:
-                self.hits.append(dict(at=round(float(t),7),impulse_ns=round(float(self.mass*delta),6)))
+            contact = round(float(t),7)
+            if speed>.01 and contact<self.broken:
+                self.hits.append(dict(at=contact,impulse_ns=round(float(self.mass*delta),6)))
             v[2] = rebound
             if not rebound:
+                self.slide = Flight(float(t),p.copy(),v.copy())
+                self.settle = float(t+np.linalg.norm(v[:2])/self.decel)
                 break
-        self.slide = Flight(float(t),p.copy(),v.copy())
-        self.settle = float(t+np.linalg.norm(v[:2])/self.decel)
         self.starts = [arc.start for arc in self.flights]
+        if landing is None: return
+        if self.slide and self.until<float("inf"):
+            pos,vel,_ = self.state(self.until)
+            self.release = Flight(self.until,pos,vel)
         # Tangential travel is monotonic on a horizontal support. What it does after the shot is nobody's concern.
-        for at in (landing,min(self.settle,until)):
+        last = min(self.settle,self.until) if self.slide else self.starts[-1]
+        for at in (landing,min(last,until)):
             xy = self.state(at)[0][:2]
             if landing<=until and (np.any(xy<low-1e-6) or np.any(xy>high+1e-6)):
                 raise Problem(path+".support","Move the landing and slide fully over the box or widen it")
 
     def state(self,t):
+        t = min(t,self.broken)
         i = bisect_right(self.starts,t)-1
         if i<0:
             return self.initial,np.zeros(3),"waiting"
-        if t<self.slide.start:
-            arc = self.flights[i]
+        released = self.release is not None and t>=self.until
+        if released or not self.slide or t<self.slide.start:
+            arc = self.release if released else self.flights[i]
             dt = t-arc.start
             return (arc.position+dt*arc.velocity-[0,0,.5*G*dt**2],
-                    arc.velocity-[0,0,G*dt],"fall" if not i else "bounce")
+                    arc.velocity-[0,0,G*dt],"fall" if not i or released else "bounce")
         dt = min(self.settle,t)-self.slide.start
         span = self.settle-self.slide.start
         u = min(1.,dt/span) if span else 1.
@@ -137,9 +157,11 @@ class Drop:
                 (1-u)*self.slide.velocity,"slide" if t<self.settle else "rest")
 
     def report(self,t):
+        if t>=self.broken:
+            return dict(phase="broken",impacts=self.hits)
         p,v,phase = self.state(t)
         return dict(phase=phase,position_m=p.round(6).tolist(),velocity_m_s=v.round(6).tolist(),
-                    mass_kg=self.mass,rest_s=round(self.settle,7),impacts=self.hits)
+                    mass_kg=self.mass,rest_s=round(self.settle,7) if self.settle<self.until else None,impacts=self.hits)
 
 
 class Drops(dict):
@@ -149,17 +171,22 @@ class Drops(dict):
         self.data = data
 
 
-def prepare(data,meshes):
+def prepare(data,meshes,actions=None):
+    if actions is None:
+        from . import pieces
+        actions = pieces.actions(data)
+    schedules = {name:schedule for group,schedule in actions.values() for name in group}
     objects = data["objects"]
     result = Drops(data)
     for name,item in objects.items():
         if "drop" in item:
-            result[name] = Drop(item,meshes[name],objects[item["drop"]["support"]],"$.objects."+name+".drop",data["duration"])
-        if isinstance(item.get("splashes"),str):
-            # Emitter coordinates differ even when two objects share a source.
-            from .environment import Weather, landings
-            contacts = landings(item,objects[item["splashes"]],data["duration"])
-            meshes[name] = Weather(dict(item,splashes=contacts))
+            key = item["drop"]["support"]
+            support = objects[key]
+            if key in schedules:
+                from .pieces import lifetime
+                support = dict(support,lifetime=lifetime(schedules[key]))
+            broken = schedules[name][2] if name in schedules else None
+            result[name] = Drop(item,meshes[name],support,"$.objects."+name+".drop",data["duration"],broken)
     return result
 
 
@@ -168,20 +195,32 @@ def apply_drops(drops,p,time):
         p["objects"][name]["position"] = drop.state(time)[0].tolist()
 
 
-def impact_cues(drops,seconds):
+def impact_cues(shot,seconds):
     from .schema import Problem
     from .sound import heard
-    contacts = []
+    contacts, stage = [], shot
+    if hasattr(shot,"drops"):
+        drops,actions,told = shot.drops,shot.actions,shot.told()
+    else:
+        stage = shot.contacts()        # a Python shot says what falls as it is built
+        drops,actions,told = stage.drops,stage.scene.actions,stage.told()
+    if actions:
+        from .pieces import impacts
+        contacts.extend(impacts(shot,seconds,actions,told))
+    from . import marks
     for name,drop in drops.items():
         for hit in drop.hits:
             if hit["at"]>=seconds:
                 break
-            gain = min(1.8,sqrt(hit["impulse_ns"]))
-            contacts.append((hit["at"],name,np.zeros(3),[dict(kind="tick",gain=gain,pitch=-5,duration=.14),
-                                                         dict(kind="impact",gain=gain*.4,pitch=10,duration=.22)]))
-    if not contacts:
-        raise Problem("impacts","Include a dropped prop that lands before the cut")
-    return heard(drops.data,drops,seconds,contacts)
+            gain, support = min(1.8,sqrt(hit["impulse_ns"])), told.drops[name][1]
+            objects = {o.owner:o for o in reversed(marks.then(shot,hit["at"])) if hasattr(o,"owner")} if told.much(support) else {}
+            contacts.append((hit["at"],name,np.zeros(3),marks.voice(gain,drop.mass,marks.stuff(objects[support].material),marks.stuff(objects[name].material))
+                             if told.much(support) else [dict(kind="tick",gain=gain,pitch=-5,duration=.14),dict(kind="impact",gain=gain*.4,pitch=10,duration=.22)]))
+    contacts.extend(marks.strikes(shot,told,seconds))
+    hits = heard(drops.data,drops,seconds,contacts,stage.flights,stage)
+    if not hits:
+        raise Problem("impacts","Include a drop, a blow, a break or a build that lands before the cut")
+    return hits
 
 
 def key_mesh():
@@ -225,16 +264,28 @@ def wet_shoes(instance,p,frames,own):
              for k,pool in p["objects"].items() if pool["shape"]=="pool" for R,T in zip(*frames(k))]
     if not pools:
         return
-    local = mesh.positions @ instance.transform.T + instance.position
-    fabric = (mesh.surface[:,5]==LEATHER)|(mesh.surface[:,5]==FABRIC)
+    body = getattr(mesh,"body",mesh)
+    kind = np.rint(body.surface[:,5])
+    fabric = np.flatnonzero((kind==LEATHER)|(kind==FABRIC))
+    if not len(fabric): return
+    local = body.positions[fabric] @ instance.transform.T + instance.position
     shades = []
     for R,T in zip(*frames(own)):
         shade = np.ones(len(local))
         for center,size in pools:
             point = local@R.T+T-center
             footprint = np.all(np.abs(point[:,:2])<1.5*size,axis=1)
-            damp = np.clip((.046-point[:,2])/.043,0.,1.)*footprint*fabric
+            damp = np.clip((.046-point[:,2])/.043,0.,1.)*footprint
             shade = shade*(1-.48*damp)
         shades.append(shade)
     # Copies share one pair of shoes, only as wet as those of the driest.
-    mesh.surface[:,:3] *= np.max(shades,axis=0)[:,None]
+    shade = np.max(shades,axis=0)
+    if not (shade<1).any(): return
+    mesh.surface = mesh.surface.copy()
+    mesh.surface[fabric,:3] *= shade[:,None]
+    if hasattr(mesh,"clothes"):
+        piece,take = mesh.clothes
+        wet = np.ones(len(body.positions))
+        wet[fabric] = shade
+        piece.surface = piece.surface.copy()
+        piece.surface[:,:3] *= wet[take,None]

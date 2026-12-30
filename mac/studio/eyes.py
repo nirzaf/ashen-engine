@@ -12,6 +12,7 @@ from scipy.spatial.transform import Rotation
 
 from . import match as match_
 from .schema import Problem
+from .threads import together
 
 NAMES = {"contour": 17, "left_brow": 6, "right_brow": 6, "left_eye": 6, "right_eye": 6, "left_pupil": 1, "right_pupil": 1, "nose": 8, "crest": 6, "middle": 10, "lips": 14, "mouth": 6}
 SURE = {"contour": .010, "left_brow": .006, "right_brow": .006, "left_pupil": .02, "right_pupil": .02, "nose": .004, "crest": .006, "middle": .012}      # the rest .0035: how far off each may be, as a share of the face
@@ -47,7 +48,7 @@ def face(image, mid, wide, looks=6):
         if not seen.get("faces"): return None
         q = max(seen["faces"], key=lambda q: q["box"][2])["marks"]
         return back(np.concatenate([q[n] for n in NAMES])) if all(len(q.get(n, ())) == c for n, c in NAMES.items()) else None
-    shift, size = rng.uniform(-.12, .12, (looks, 2)), rng.uniform(1.6, 2.5, looks); got = [g for g in match_.shared(one, range(looks)) if g is not None]
+    shift, size = rng.uniform(-.12, .12, (looks, 2)), rng.uniform(1.6, 2.5, looks); got = [g for g in together(one, range(looks)) if g is not None]
     return np.median(got, 0) if len(got) >= max(1, looks//3) else None
 
 

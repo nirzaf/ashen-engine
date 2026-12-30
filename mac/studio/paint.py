@@ -5,7 +5,6 @@ point at folders of another computer. So a picture is looked for in the file, th
 where the file says, then by its name beside the model, and last by its set: a
 material that has Robot_BaseColor also gets Robot_Normal and Robot_Roughness.
 """
-from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
 from io import BytesIO
 from pathlib import Path, PureWindowsPath
@@ -15,6 +14,7 @@ import numpy as np
 from PIL import Image
 
 from .found import beside
+from .threads import together
 
 KINDS = (".png", ".jpg", ".jpeg", ".tga", ".tif", ".tiff", ".bmp", ".webp", ".psd", ".dds", ".gif")
 ROLES = ("base", "normal", "rough", "gloss", "metal", "ao", "glow", "opacity", "packed")
@@ -127,6 +127,11 @@ def grey(a):
     return a[..., 0] if a.shape[-1] < 3 else (a[..., :3] @ np.float32([.299, .587, .114])+.5).astype("u1")
 
 
+def slope(a, axis):
+    """A picture one pixel across is flat in that direction."""
+    return np.gradient(a, axis=axis) if a.shape[axis] > 1 else np.zeros_like(a)
+
+
 def upside(a):
     """Whether green points down in a normal map. Bumps are heights, and heights cannot curl:
     going right then up must climb as much as going up then right, and only one sign lets it."""
@@ -136,8 +141,8 @@ def upside(a):
     n = a[::step, ::step, :3].astype("f4")/127.5-1
     z = np.maximum(n[..., 2], .2)
     p, q = -n[..., 0]/z, -n[..., 1]/z
-    along = np.gradient(p, axis=0)*-1                 # rows go down and green goes up
-    across = np.gradient(q, axis=1)
+    along = -slope(p, 0)                 # rows go down and green goes up
+    across = slope(q, 1)
     near = (np.abs(along) < .5) & (np.abs(across) < .5)
     return float((along*across)[near].sum()) < 0
 
@@ -250,11 +255,7 @@ def pack(q, tile=None, *, raw_mask=False, raw_blend=False, independent_ao=False)
                  q["pictures"]["ao"][0] == q["pictures"]["packed"][0])
     if shared_ao:
         linked.remove("ao")
-    if len(linked) == 1:
-        got[linked[0]] = load(linked[0])
-    elif linked:
-        with ThreadPoolExecutor(8) as pool:
-            got.update(zip(linked, pool.map(load, linked)))
+    got.update(zip(linked, together(load, linked)))
     if shared_ao:
         got["ao"] = got["packed"]
     base, opacity = got["base"], got["opacity"]
@@ -325,7 +326,7 @@ def pack(q, tile=None, *, raw_mask=False, raw_blend=False, independent_ao=False)
     normal, flip = got["normal"], False
     if normal is not None and normal.shape[-1] == 1:           # a height map
         h = normal[..., 0].astype("f4")/255
-        dx, dy = np.gradient(h, axis=1)*h.shape[1]*.01, -np.gradient(h, axis=0)*h.shape[0]*.01
+        dx, dy = slope(h, 1)*h.shape[1]*.01, -slope(h, 0)*h.shape[0]*.01
         n = np.dstack((-dx, -dy, np.ones_like(h)))
         normal = ((n/np.linalg.norm(n, axis=-1, keepdims=True)*.5+.5)*255+.5).astype("u1")
     elif normal is not None:
@@ -464,7 +465,7 @@ def _map_plan(here, jobs):
     # Leave space for conversion and reduction copies. Allow one very large
     # source even if its decoded pixels alone exceed a quarter of the budget.
     largest_bytes = -4*sizes[0][0]
-    workers = max(1, min(8, ROOM // (4*largest_bytes)))
+    most = max(1, ROOM // (4*largest_bytes))
     while pixels*4 > ROOM:
         # Reduce every tie together, even when the first would free enough.
         largest = -sizes[0][0]
@@ -474,7 +475,7 @@ def _map_plan(here, jobs):
             pixels -= largest - w*h
             steps[index] += 1
             heapq.heappush(sizes, (-w*h, index, w, h))
-    return steps, workers
+    return steps, most
 
 
 def restore(here, saved, *, share=False):
@@ -493,9 +494,10 @@ def restore(here, saved, *, share=False):
     if share and len(jobs) > 1:
         _merge_duplicate_maps(here, jobs)
 
-    steps, workers = _map_plan(here, jobs) if share else ([0]*len(jobs), 8)
+    steps, most = _map_plan(here, jobs) if share else ([0]*len(jobs), None)
 
-    def one(job, count):
+    def one(q):
+        job, count = q
         with Image.open(here/job[0]) as im:
             image = im.convert("RGBA")
         # Repeated halvings preserve Pillow's rounding and alpha handling.
@@ -503,8 +505,7 @@ def restore(here, saved, *, share=False):
             image = image.reduce(2)
         return np.asarray(image)
 
-    with ThreadPoolExecutor(workers) as pool:
-        read = list(pool.map(one, jobs, steps))
+    read = together(one, zip(jobs, steps), most)
     # Other renderers budget per slot after loading. Also cover files
     # replaced between the header pass and decode.
     while sum(a.nbytes for a in read) > ROOM:

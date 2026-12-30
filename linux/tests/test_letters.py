@@ -108,6 +108,7 @@ class SolidType(unittest.TestCase):
         from studio.direct import Stage
         stage = Stage(0, 1)
         a, b, c = stage.text("H H\nH", align="left", letters=True, spacing=.15, bevel=0)
+        self.assertEqual([o.letter for o in (a, b, c)], ["H", "H", "H"])
         self.assertGreater(b.position[0] - a.position[0], 1)
         self.assertLess(c.position[2], a.position[2] - 1)
         self.assertAlmostEqual(a.position[0], c.position[0])
@@ -195,12 +196,13 @@ class SolidType(unittest.TestCase):
         which = letters.fonts()[0].get(letters.plain(font))
         if which and all(letters.draws(which, c) for c in "אב"):
             items = letters.singles("אב12 XYZ", font=font, spacing=.05)
-            self.assertEqual(np.argsort([p[0] for _, p in items]).tolist(), [4,5,6,2,3,1,0])
-            for (mesh, _), char in zip(items, "אב12XYZ"):
+            self.assertEqual(np.argsort([p[0] for _, p, _ in items]).tolist(), [4,5,6,2,3,1,0])
+            for (mesh, _, own), char in zip(items, "אב12XYZ"):
+                self.assertEqual(own, char)
                 self.assertIs(mesh, letters.singles(char, font=font, spacing=.05)[0][0])
 
             def pivots(text):
-                return [p for _, p in letters.singles(text, font=font, spacing=.15)]
+                return [p for _, p, _ in letters.singles(text, font=font, spacing=.15)]
             np.testing.assert_allclose(pivots("A \u2067אב12\u2069 B"), pivots("A אב12 B"))
 
     def test_json_text_draws(self):

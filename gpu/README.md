@@ -2,9 +2,13 @@
 
 Use [NVIDIA Warp](https://pypi.org/project/warp-lang/1.20.1/) for native-resolution triangle rays without a window server. The same kernels also run on an explicitly selected CPU. For custom GLSL hooks or Bridge use the [Linux OpenGL launcher](../LINUX.md).
 
-## Install and check a worker
+Use Warp for single shots with plain geometry. For a detailed city, imported model, sculpture, solid letters, picture, weather, volumes, waves, multiple suns or moons, layered mist, custom shaders or a [film of several shots](../FILMS.md), choose [Linux OpenGL](../LINUX.md) or Mac Metal. Figures made from pictures need one of those two as well. Bridge needs the full repository and the platform launcher.
 
-Use CPython 3.14 and a driver compatible with the Warp wheel. Check `nvidia-smi`. Movie export also needs FFmpeg on PATH or an executable named by `ASHEN_FFMPEG`. The checkout needs writable `takes/` and the user needs a writable Warp kernel cache.
+## Setup on a Linux worker
+
+The [Linux engine package](../LINUX.md#set-up) includes this backend. From the checkout root, use CPython 3.14 and a driver compatible with the installed Warp wheel. Run `nvidia-smi` on the worker first. For movie export, install FFmpeg with libx264 and/or prores_ks on PATH, or name its file in `ASHEN_FFMPEG`. The checkout needs writable `takes/` and the user needs a writable Warp kernel cache.
+
+The default lock uses the CUDA 13 distribution. For a Linux x86-64 CUDA 12 worker, substitute `gpu/requirements-cu12.lock` in the install command. The latter pins NVIDIA's CUDA 12 wheel and was exercised on a driver 570 RTX 4090. Use a fresh environment when switching wheels. The lock files constrain the platform and Python version by wheel hash.
 
 ```sh
 python3.14 -m venv .venv
@@ -19,6 +23,9 @@ python -I -B gpu/test_backend.py
 The default lock uses CUDA 13. For CUDA 12 on Linux x86-64 use `gpu/requirements-cu12.lock` in a fresh environment. Use the CUDA 12 wheel for older architectures such as the sm_61 MX330. The lock files constrain platform and Python version by wheel hash.
 
 The first render compiles the kernels. Check that the doctor returns `passed: true`, a CUDA device name and a positive number of changed shadow pixels. The default is `cuda:0`. Choose a second visible card with `python -I -B gpu --device cuda:1 core doctor`. An unavailable CUDA device is an error. To test on CPU, add `--device cpu` before `core`, `agent` or `shot`, or run `python -I -B gpu/test_backend.py --device cpu`.
+After an interrupted update the GPU launcher checks for unfinished work before loading the renderer.
+
+The first render compiles the kernels. Check that the doctor returns `passed: true`, a CUDA device name and a `shadow_changed_pixels` count above eight. The default is `cuda:0`. Use `python -I -B gpu --device cuda:1 core doctor` for a second visible card. If CUDA is missing, the command fails. To test the same kernel on a CPU explicitly, add `--device cpu` before `core`, `agent` or `shot`, or run `python -I -B gpu/test_backend.py --device cpu`.
 
 ## Choose a look
 
@@ -76,10 +83,10 @@ For material tracks on plain Studio meshes, Warp can keep the geometry and refre
 | GPU | CUDA target | Evidence |
 | --- | --- | --- |
 | GeForce MX330 | sm_61 | Linux driver 580.196.07 with the CUDA 12 wheel. Doctor, renderer tests and a 320 × 180 camera move passed. |
-| GeForce RTX 4090 | sm_89 | Daytona Spot hardware. Doctor, renderer tests, 4K preview and movie export passed. |
-| GeForce RTX 5090 | sm_120 | Kernels compiled. Hardware run pending. |
-| A100 | sm_80 | Kernels compiled. Hardware run pending. |
-| H100 | sm_90 | Kernels compiled. Hardware run pending. |
+| GeForce RTX 4090 | sm_89 | Doctor, renderer tests, 4K preview and movie export passed. |
+| GeForce RTX 5090 | sm_120 | Kernels compiled only. |
+| A100 | sm_80 | Kernels compiled only. |
+| H100 | sm_90 | Kernels compiled only. |
 
 Linux CUDA checks at `965619e` used a 2 GiB GeForce MX330 (sm_61), CPython 3.14.11 and Warp 1.20.1+cu12. Core doctor passed with 2,024 changed shadow pixels. All 23 tests passed on `cuda:0` in 1.501 s with compiled kernels.
 

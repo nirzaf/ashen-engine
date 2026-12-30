@@ -1,8 +1,8 @@
 import AppKit
 import Security
 
-/// A newer Ashen. This is the only place that goes online, and only in the app people download: once a day it reads a
-/// small file from the newest release. It sends nothing about the person or their work. The menu turns it off.
+/// A newer Ashen. This is the only place that goes online, and only in the app people download: when it opens and once a day it
+/// reads a small file from the newest release. It sends nothing about the person or their work. The menu turns it off.
 enum Update {
     /// What a release says about itself.
     struct Newest: Codable, Equatable { var version: String, name: String?, news: [String]? }
@@ -36,15 +36,15 @@ enum Update {
         return URLSession(configuration: how)
     }()
 
-    /// Whether it is time to look by itself: a day after the last answer, the next day after Later, and an hour after a try that reached nobody.
-    private static var isTime: Bool {
-        let now = Date().timeIntervalSince1970
-        func past(_ key: String, _ wait: Double) -> Bool { let then = memory.double(forKey: key); return then > now+2*day || now >= then+wait }
-        return isDaily && past("looked", day) && past("later", 0) && past("tried", 3600)
+    /// Whether it is time to look by itself: when the app opens, a day after the last answer, the next day after Later, and an hour after a try that reached nobody.
+    private static func isTime(_ opened: Bool) -> Bool { isDaily && past("later", 0) && (opened || past("looked", day) && past("tried", 3600)) }
+    private static func past(_ key: String, _ wait: Double) -> Bool {
+        let now = Date().timeIntervalSince1970, then = memory.double(forKey: key)
+        return then > now+2*day || now >= then+wait
     }
 
-    static func look(now: Bool = false, _ done: @escaping (Found) -> Void) {
-        guard let mine = Engine.version, now || isTime else { return }
+    static func look(now: Bool = false, opened: Bool = false, _ done: @escaping (Found) -> Void) {
+        guard let mine = Engine.version, now || isTime(opened) else { return }
         memory.set(Date().timeIntervalSince1970, forKey: "tried")
         var ask = URLRequest(url: URL(string: files+".json")!, cachePolicy: .reloadIgnoringLocalCacheData)
         ask.allowsConstrainedNetworkAccess = now
@@ -73,6 +73,12 @@ enum Update {
     static func later() {
         let morning = Calendar.current.startOfDay(for: Date()).addingTimeInterval(day+6*3600)
         memory.set(morning.timeIntervalSince1970, forKey: "later")
+        memory.set(Engine.version, forKey: "spared")
+    }
+    /// Whether somebody said Later today to the engine this app carries. To ask for it takes that back.
+    static var isLater: Bool {
+        get { !past("later", 0) && memory.string(forKey: "spared") == Engine.version }
+        set { if !newValue { memory.removeObject(forKey: "spared") } }
     }
 
     /// Fetch the newer app and make sure it is whole and from the same maker. `done` gets it, beside the one that runs.
@@ -89,7 +95,7 @@ enum Update {
                 }
                 guard let folder = try? Engine.unpack(file.path, beside: here.path) else { throw Trouble("The download did not arrive whole.") }
                 let fresh = URL(fileURLWithPath: folder+"/Ashen.app")
-                do { try check(fresh) } catch { try? FileManager.default.removeItem(atPath: folder); throw error }
+                guard isOurs(fresh) else { try? FileManager.default.removeItem(atPath: folder); throw Trouble("The download is not the Ashen it should be, so it was thrown away.") }
                 return fresh
             }
             DispatchQueue.main.async { watch = nil; done(made) }
@@ -112,11 +118,11 @@ enum Update {
     }
 
     /// Quit, and open the app there when this one is gone. It comes back when something held this one up.
-    static func start(_ app: URL, _ words: [String] = []) {
+    static func start(_ app: URL, _ words: [String] = [], opening file: String? = nil) {
         let next = Process(), from = ProcessInfo.processInfo.environment["ASHEN_RELEASE"]
         var how = NSApp.isActive ? [] : ["-g"]
         if let from { how += ["--env", "ASHEN_RELEASE=\(from)"] }
-        how.append(app.path)
+        how += file.map { ["-a", app.path, $0] } ?? [app.path]
         if !words.isEmpty { how += ["--args"]+words }
         next.executableURL = URL(fileURLWithPath: "/bin/sh")
         next.arguments = ["-c", """
@@ -131,16 +137,16 @@ enum Update {
         }
     }
 
-    /// The new app has to be whole, signed by whoever signed this one, and newer.
-    private static func check(_ app: URL) throws {
+    /// Whether an app is whole, signed by whoever signed this one, and newer, or as new.
+    static func isOurs(_ app: URL, orSame: Bool = false) -> Bool {
         var me: SecCode?, mine: SecStaticCode?, rule: SecRequirement?, fresh: SecStaticCode?
         let strict = SecCSFlags(rawValue: kSecCSCheckAllArchitectures | kSecCSStrictValidate | kSecCSCheckNestedCode)
         guard SecCodeCopySelf([], &me) == errSecSuccess, let me, SecCodeCopyStaticCode(me, [], &mine) == errSecSuccess, let mine,
               SecCodeCopyDesignatedRequirement(mine, [], &rule) == errSecSuccess, let rule,
               SecStaticCodeCreateWithPath(app as CFURL, [], &fresh) == errSecSuccess, let fresh,
               SecStaticCodeCheckValidity(fresh, strict, rule) == errSecSuccess,
-              let version = Bundle(url: app)?.object(forInfoDictionaryKey: "AshenEngine") as? String, version > Engine.version ?? ""
-        else { throw Trouble("The download is not the Ashen it should be, so it was thrown away.") }
+              let version = Bundle(url: app)?.object(forInfoDictionaryKey: "AshenEngine") as? String else { return false }
+        return version > Engine.version ?? "" || orSame && version == Engine.version
     }
 }
 

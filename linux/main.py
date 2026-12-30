@@ -67,6 +67,9 @@ def main(args):
         sys.path[1:1] = [str(LINUX / "lib"), str(PACK)]
     # Shared Mac modules such as frame_rates come last, so linux/ wins on names both have.
     sys.path.append(str(MAC))
+    import ready
+    from studio import crew
+    crew.begin.append(gl.install)
     from studio.update import use
     engine = None if args[:2] == ["agent", "serve"] else use(args)  # That one waits for questions most of the time and takes it for each.
     if command in ("agent", "shot", "doctor", "setup", "test"):
@@ -86,6 +89,9 @@ def main(args):
         import unittest
         suite = unittest.defaultTestLoader.discover(str(LINUX / "tests"), top_level_dir=str(LINUX / "tests"))
         return 0 if unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful() else 1
+    if args[:2] == ["agent", "listen"]:
+        from studio.listen import main as listen
+        return listen(rest[1:])
     if command in ("agent", "shot"):
         from studio.agent import main as agent
         from studio.opengl import OpenGLStudio
@@ -121,4 +127,9 @@ def main(args):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    try: raise SystemExit(main(sys.argv[1:]))
+    except MemoryError as exc:
+        import json
+        from studio.agent import failure
+        print(json.dumps(failure(exc)))
+        raise SystemExit(1) from None

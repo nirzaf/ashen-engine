@@ -1,8 +1,9 @@
 """A human in strokes. Real measures of a grown body, in centimetres, that a few plain numbers move."""
 import numpy as np
 
-from .clay import smooth_line, told
-from .strands import BARE, cKDTree, cut, fall, follow, norm, ribbons, scatter, shades, slope
+from .clay import told
+from .hair import EYES, LINE, hair, retreat, smooth_
+from .threads import batches, together
 
 
 def head(m):
@@ -141,6 +142,11 @@ def both(half):
 def parted(m):
     """Whether a smile shows its teeth. A small one does not, nor does one with `open` at 0."""
     return m["smile"] >= .25 and m["open"] > .05
+
+
+def lipline(m):
+    """Where the lips meet, from a corner to the middle, from the eyes."""
+    k = m["smile"]; a, b = np.array([[2.5, -9.0, -6.14], [1.6, -9.74, -6.33], [.6, -10.18, -6.40], [0, -10.22, -6.47]]), np.array([[3.0, -8.1, -5.73], [2.1, -9.5, -6.3], [.7, -10.2, -6.7], [0, -10.28, -6.76]]); return (a*(1-k)+b*k).tolist()
 
 
 def gap(glad, much=1.):
@@ -315,9 +321,6 @@ def foot(m):
 MEASURES = dict(male=0., jaw=1., cheeks=1., lips=1., nose=1., build=1., waist=1., hips=1., shoulders=1., bust=1., muscle=0., smile=0., open=1., full=0., age=0., freckles=0., pores=1., oil=1.)
 
 
-EYES = 156.8                                                              # how high the pupils are
-
-
 def settled(m):
     """All measures, with what usually comes with a male build worked in."""
     m = {**MEASURES, **m}; k = m["male"]; by = dict(jaw=.07, lips=-.16, nose=.10, shoulders=.07, pores=.15); m = {n: v*(1+by.get(n, 0)*k) for n, v in m.items()}
@@ -396,8 +399,13 @@ def grain(p, seed=0):
 
 
 def complexion(looks, p, n, m):
+    """What the skin of a body looks like at each of its points."""
+    whole = np.median(looks[::97, :3].astype(float), 0); return np.concatenate(together(lambda s: toned(looks[s], p[s], n[s], m, whole), batches(len(p))))
+
+
+def toned(looks, p, n, m, whole):
     """What each place of a body has for skin: where its pores open, where it lines, where the blood shows and where the
-    sun has been. In linear colour, so it holds for any tone, and before the hair and the beard shade it."""
+    sun has been. In linear colour, so it holds for any tone, and before the hair and the beard shade it. `whole` is the tone of all of it."""
     x = np.abs(p[:, 0]); y = p[:, 1]; z = p[:, 2]-EYES; own = np.stack((x, y, z), 1); up = z > -13; low = ~up; old = min(m["age"], 1.); size = len(p)
     def near(at, wide, on=None):
         out = np.zeros(size); on = up if on is None else on; d = (own[on]-at)/wide; out[on] = np.exp(-(d*d).sum(1)); return out
@@ -411,13 +419,14 @@ def complexion(looks, p, n, m):
         for k, (a, wide) in enumerate(zip(q[:-1], (1.0, .62, .5))): knuckle[on] = np.maximum(knuckle[on], np.exp(-((np.linalg.norm(flat[on]-a[:3], axis=1)-a[3]*.8).clip(0)/wide)**2)*(1 if k else .7))
         tip[on] = np.maximum(tip[on], np.exp(-(np.linalg.norm(flat[on]-q[-1, :3], axis=1)/1.3)**2))
     knuckle *= back; elbow = np.exp(-((flat-(E+[.3, 3.2, 0]))**2/[9, 5, 12]).sum(1)); leg_ = p[:, 2] < 70; knee = np.where(leg_, np.exp(-((flat-[8.1, -5, 47])**2/[12, 8, 14]).sum(1)), 0); sole = np.where(p[:, 2] < 6, np.clip(-n[:, 2]*1.6-.3, 0, 1), 0)
-    pores = np.maximum.reduce([np.full(size, .12), .95*nose, 1.1*wings, .55*bridge, .75*cheek, .5*apple, .55*brow, .65*chin, .3*above, .3*ear, .2*throat])*(1-.85*lid)*(1-.6*bag)*(1-palm)*(1-sole)
+    pores = np.maximum.reduce([np.full(size, .12), 1.08*nose, 1.1*wings, .79*bridge, .47*cheek, .39*apple, .77*brow, .65*chin, .3*above, .3*ear, .2*throat])*(1-.85*lid)*(1-.6*bag)*(1-palm)*(1-sole)
     lines = np.maximum.reduce([np.full(size, .18), .75*brow, .95*crow, .8*lid, .85*bag, .55*throat, .45*above, .22*hand, 1.35*knuckle, 1.2*elbow, 1.1*knee, .5*palm]); lines = np.where(looks[:, 5] < -9.15, np.clip(mouth*.8-.1, 0, 1), lines)
     sun = np.clip(np.maximum.reduce([.85*nose, .9*cheek, apple, .8*brow, .6*bridge, .5*ear, .18*throat, np.where(up, .22, .08), .75*hand*back, np.where(arm, .38, 0), .55*np.exp(-((flat-S)**2/60).sum(1))]), 0, 1)*(1-.6*lid)
-    base = looks[:, :3].astype(float); dark = 1-np.clip(np.median(base[::97], 0) @ [.3, .5, .2]/.42, 0, 1); patch = grain(own/1.1, 5)-.5; wide = grain(own/3.1, 9)-.5
-    blood = .30*nose+.55*wings+.16*apple+.12*cheek+.32*ear+.25*chin+.55*knuckle+.55*tip+.35*palm+.35*elbow+.35*knee-.20*above-.12*brow+.30*old*(nose+.6*apple); blood = blood*(1+.9*patch)+.20*patch+.12*wide
-    ink = .22*lid+.30*bag+.10*mouth+.05*brow+.35*knuckle+.40*elbow+.40*knee+.10*throat+.18*wide*(1+old)+.10*patch-1.5*(palm+sole)*dark-.10*(palm+sole)
-    skin_ = (looks[:, 5] > -9.15)[:, None]*1.; k = .42*(1-.5*dark); c = np.exp(-np.outer(blood*k, (.10, .74, .60))-np.outer(ink*(.42+.75*dark), (.46, .72, .92)))
+    base = looks[:, :3].astype(float); dark = 1-np.clip(whole @ [.3, .5, .2]/.42, 0, 1); patch = grain(own/1.1, 5)-.5; wide = grain(own/3.1, 9)-.5
+    blood = .30*nose+.55*wings+.16*apple+.12*cheek+.56*ear+.34*lid+.25*chin+.87*knuckle+.55*tip+.35*palm+.35*elbow+.35*knee-.20*above-.12*brow+.30*old*(nose+.6*apple); blood = blood*(1+.9*patch)+.20*patch+.12*wide
+    pores *= np.clip(.95+.62*patch+.39*wide,.48,1.45)
+    ink = .22*lid+.30*bag+.10*mouth+.21*old*sun-.13*apple+.35*knuckle+.40*elbow+.40*knee+.10*throat+.18*wide*(1+old)+.10*patch-1.5*(palm+sole)*dark-.10*(palm+sole)
+    skin_ = (looks[:, 5] > -9.15)[:, None]*1.; k = .42*(1-.25*dark); c = np.exp(-np.outer(blood*k*(.35+1.3*m.get("blood",.5)), (.10, .74, .60))-np.outer(ink*(.42+.75*dark), (.46, .72, .92)))
     nail_ = on & (looks[:, 5] < -9.15); tone = np.zeros(size); rim_ = np.zeros(size)      # a pale half moon at the root of a nail and a white edge at its end
     for f, r in zip(("thumb", "index", "middle", "ring", "little"), (.60, *(q[5]*.60 for q in FINGERS))):
         a, b = np.array(B["left_"+f]["points"])[-2:, :3]; d = (b-a)/np.linalg.norm(b-a); v = flat[nail_]-(b-d*r*1.25); u = v @ d/r; w = np.linalg.norm(v-np.outer(v @ d, d), axis=1); own_ = w < 2.2*r
@@ -425,7 +434,7 @@ def complexion(looks, p, n, m):
     vein = np.zeros(size); on = (hand*back > .05) | (arm & (out_ < .2) & (p[:, 2] < E[2])) | (near((6, -4, 2.5), (1.2, 1.8, 2.4)) > .2)
     g = np.abs(grain(own[on]/[1.5, 1.5, 4.2]+.5*grain(own[on]/2, 3)[:, None], 13)-.5); vein[on] = np.clip(1-g/.035, 0, 1)*np.clip(hand[on]*back[on]*(1-knuckle[on])+.45, 0, 1)*(1-np.clip(tip[on]*2, 0, 1)); c *= np.exp(-np.outer(vein*(.10+.16*old+.05*m["male"])*(1-.6*dark), (1.3, .62, .30)))
     c *= 1-old*np.array([.02, .045, .06]); out = looks.copy(); out[:, :3] = base*(skin_*c+(1-skin_)*(.35+.65*np.exp(-np.outer(.5*patch, (.1, .7, .5))))); white = (.45*tone+.75*rim_)[:, None]*nail_[:, None]; out[:, :3] = out[:, :3]*(1-white)+white*(base*.45+np.array([.42, .37, .32])*(1-.35*dark))
-    seed = int(np.dot(np.median(base[::97], 0), (977, 3301, 7919))*10+31*(m["male"] > .5))
+    seed = int(np.dot(whole, (977, 3301, 7919))*10+31*(m["male"] > .5))
     out[:, 3], out[:, 4] = told(pores, lines, oil=m["oil"]*(1-.45*old), size=m["pores"]*(1+.35*old), freckles=min(m["freckles"], 1), age=old, seed=seed); out[:, 5] = np.where(looks[:, 5] > -9.02, -9+.42*sun, looks[:, 5]); return out
 
 
@@ -490,220 +499,6 @@ def shoes(m):
         {"cut": "ball", "at": [0, 1.6, 11.2], "size": [2.9, 4.4, 3.4], "soft": .5}, {"crease": .10, "shape": "limb", "path": [[-4.3, -9.0, 2.6, .1], [-2.4, -8.6, 5.6, .1], [0, -8.9, 7.2, .1], [2.4, -8.6, 5.6, .1], [4.4, -9.0, 2.6, .1]], "width": .22},
         *lace, {"add": "plate", "outline": sole, "at": [0, 0, 1.25], "thick": 2.5, "round": .5, "soft": .12, "color": "#f3f0ea"}, {"crease": .06, "shape": "limb", "path": [[*q, 1.9, .05] for q in [[a*1.02, b*1.01] for a, b in sole+sole[:1]]], "width": .14}]},
         {"keep": "plane", "at": [0, 0, 0], "away": [0, 0, -1]}]
-
-
-# ---- hair -----------------------------------------------------------------------------------
-# Where the hair begins, as a height above the pupils for every direction from the face (0) round to the nape (180).
-LINE = np.array([(0, 6.6), (14, 6.5), (28, 5.85), (40, 4.6), (50, 3.2), (58, 1.8), (64, .7), (69, -.4), (74, -1.0), (79, -.5), (84, 1.2), (94, 2.4), (106, 1.3), (116, -1.2), (124, -3.9), (138, -5.9), (160, -6.6), (180, -6.7)])
-
-
-def above_line(p):
-    """How far above the hairline points of the head are, in the head's own frame."""
-    a = np.degrees(np.arctan2(np.abs(p[:, 0]), -p[:, 1])); return p[:, 2]-np.interp(a, LINE[:, 0], LINE[:, 1])
-
-
-def smooth_(a, b, x): t = np.clip((x-a)/(b-a), 0, 1); return t*t*(3-2*t)
-
-
-def aside(p):
-    """True off the ears, for points in the head's own frame. No hair grows on them."""
-    return ~((np.abs(p[:, 0]) > 6.5) & (p[:, 1] > -.7) & (p[:, 1] < 2.6+.25*np.clip(p[:, 2], -4, 2)) & (p[:, 2] < 1.9))
-
-
-def scalp(looks, p, color, o=(0, 0, EYES), strength=.75):
-    """The skin under the hair takes some of its colour, fading out at the hairline."""
-    q = p-np.asarray(o, float); a = strength*np.clip(above_line(q)/1.6, 0, 1)*(q[:, 2] > -7)*(np.abs(q[:, 0]) < 7.8); a = (a*a*(3-2*a))[:, None]*1.; out = looks.copy(); out[:, :3] = looks[:, :3]*(1-a)+np.asarray(color)*1.4*a; return out
-
-
-def stubbled(looks, p, color, o=(0, 0, EYES), strength=.26):
-    """Shaved skin keeps a shadow of the beard."""
-    a = strength*shaved(p-np.asarray(o, float))[:, None]; out = looks.copy(); out[:, :3] = looks[:, :3]*(1-a)+(np.asarray(color)*1.1+.012)*a; return out
-
-
-CHIN = np.array([(0, -4.5), (13, -4.7), (22, -5.5), (36, -5.5), (50, -4.6), (62, -3.5), (74, -2.0), (84, -.4), (85, -30), (180, -30)])
-
-
-def shaved(q):
-    """How much beard a place on the face has, 0 to 1, in the head's own frame. The lips stay clear."""
-    a = np.degrees(np.arctan2(np.abs(q[:, 0]), -q[:, 1]-.5)); top = np.clip((np.interp(a, CHIN[:, 0], CHIN[:, 1])-q[:, 2])/1.1, 0, 1); low = np.clip((q[:, 2]+12.6+.05*a)/1.6, 0, 1)
-    lips = np.clip((np.hypot(q[:, 0]/2.55, (q[:, 2]+6.7)/1.12)-1)/.25, 0, 1); return top*low*np.where(q[:, 1] < -6, lips, 1)*np.clip((84-a)/14, 0, 1)*np.where(q[:, 2] < -9.5, np.clip((62-a)/22, 0, 1), 1)
-
-
-def beard(clay, mesh, color, o=(0, 0, EYES), *, length=.12, count=None, seed=9):
-    """Stubble to a full beard, by its length in centimetres."""
-    rng = np.random.default_rng(seed); o = np.asarray(o, float); r, n = scatter(mesh, int(count or 26000), rng, lambda p: shaved(p-o) > .02); keep = rng.random(len(r)) < shaved(r-o)**1.5; r, n = r[keep], n[keep]; K = 6 if length < .6 else 12; u = np.linspace(0, 1, K)[None, :, None]
-    lie = np.array([0, .12, -1.]); way = lie-(n @ lie)[:, None]*n+rng.normal(0, .22, r.shape); way /= np.maximum(np.linalg.norm(way, axis=1, keepdims=True), 1e-6); long = length*rng.uniform(.55, 1.15, (len(r), 1, 1)); out = min(1., .75/(1+length))
-    path = r[:, None]-n[:, None]*.01+long*(way[:, None]*(1-.55*out)*u+n[:, None]*(out*u-.45*out*u*u)); return dull(ribbons)(path, .0105*rng.uniform(.8, 1.25, len(r)), shades(np.asarray(color), len(r), rng))
-
-
-def hair(clay, mesh, color, o=(0, 0, EYES), *, length=36., part=-1.9, volume=1., wave=.8, count=95000, seed=3, sweep=.45, bun=None, loose=1., locks=(), sheets=(), streaks=0., ponytail=None, over=("skin",)):
-    """Parted hair that falls over the shoulders, or goes up into a `bun`, or is tied behind into a `ponytail` at [x, y, z] that hangs `length` down. `sweep` is how far it goes back off the face, 0 to 1,
-    `locks` are drawn by hand, each a line of [x, y, z, radius] from root to tip, and `sheets` are strands laid side by side
-    between drawn lines. `streaks` sets lighter and darker strands apart, as a drawing does. `o` is where the pupils' middle is."""
-    full = max(1., 40000/max(count, 1))**.8                             # fewer strands are wider, so the scalp stays covered
-    rng = np.random.default_rng(seed); o = np.asarray(o, float); p = mesh[0]; root = np.linspace(0, 1, 26)[None, :, None]
-    def drawn(path, wide, tone):                                         # with what was drawn by hand
-        for more in ((*locked(locks, rng), None) if locks else None, *((a, b, c*float(q.get("tone", 1))) for q in sheets for a, b, c in [sheet(q, rng)])):
-            if more: tone = np.concatenate((tone, np.ones(len(more[0])) if more[2] is None else (1+(more[2]-1)*max(streaks, .25)))); path, wide = np.concatenate((path, more[0])), np.concatenate((wide, more[1]))
-        return path, wide, tone
-    if ponytail:
-        path, _, tone = updo(clay, mesh, o, rng, [*ponytail[:3], .9], part=part, volume=volume*.8, count=int(count*.75), sweep=1., streaks=streaks, tied=False); hang, wide, dark = tied(np.asarray(ponytail[:3], float), rng, length, wave, int(count*.34)); edge = above_line(path[:, 0]-o); fine = np.interp(edge, [0, .4, 1.4], [.30, .55, 1]); short = (edge < .55) & (rng.random(len(path)) < .55); path = cut(path, np.where(short, rng.uniform(.03, .22, len(path)), 1.))
-        k = rng.integers(0, len(path), 120); w = np.linspace(0, 1, path.shape[1])[None, :, None]; up = norm(path[k]-o-[0, 1, 1]); path[k] += up*(rng.uniform(.1, .75, (120, 1, 1))*np.sin(np.pi*np.clip(w*rng.uniform(.6, 1.3, (120, 1, 1)), 0, 1))+.12*np.sin(w*rng.uniform(9, 22, (120, 1, 1)))*w); fine[k] = .7      # and a few that got away
-        path, wide, tone = drawn(np.concatenate((path, hang)), np.concatenate((fine, wide)), np.concatenate((tone, dark))); path = clear(clay, path, .04, over)
-        return ribbons(path, wide*min(full, 6)*rng.uniform(.012, .017, len(path)), (shades(color, len(path), rng)*tone[:, None])[:, None]*(.78+.32*root))
-    if bun or not length:
-        path, wide, tone = updo(clay, mesh, o, rng, bun, part=part, volume=volume, count=int(count*.7), sweep=sweep, loose=loose, streaks=streaks) if bun else (np.zeros((0, 26, 3)), np.zeros(0), np.zeros(0))
-        path, wide, tone = drawn(path, wide, tone); path = clear(clay, path, .04, over); return ribbons(path, wide*min(full, 6)*rng.uniform(.012, .017, len(path)), (shades(color, len(path), rng)*tone[:, None])[:, None]*(.78+.32*root))
-    head = lambda q: (above_line(q-o) > 0) & (q[:, 2] > o[2]-7) & (np.abs(q[:, 0]) < 7.8) & aside(q-o)
-    g, out = scatter(mesh, 1100, rng, head); q = g-o
-    split = part*np.clip((5-q[:, 1])/12, 0, 1); side = np.tanh((q[:, 0]-split)/.35); front = np.clip((-q[:, 1]-1)/7, 0, 1); back = np.clip((q[:, 1]+3)/9, 0, 1); top = np.clip((q[:, 2]-2)/8, 0, 1)
-    away = np.stack((side*(1-.6*back), .15+(.75*sweep)*front+.6*back, .30*front-.35*back), 1); way = norm(away-(away*out).sum(1, keepdims=True)*out)
-    close = np.clip((14-length)/8, 0, 1)                                 # short cuts are shorter still at the sides and back
-    long = length*(1-.08*front)*rng.uniform(.94, 1.03, len(q))*(.82+.18*top)*(1-close*.84*np.clip((5.0-q[:, 2])/4.5, 0, 1)); short = np.clip(length/22, .16, 1); lift = volume*(.35+.85*top+.45*front*top+.25*rng.random(len(q)))*short*(1-.8*close*np.clip((5.5-q[:, 2])/3.5, 0, 1))
-    sides = np.where(side == 0, 1, np.sign(side))
-    fore = np.where(q[:, 1] < .5, -.75, .6)
-    def comb(r, u):                                                      # carry it round the face, then let it hang
-        r = r-o; near = np.clip((-r[:, 1]-1.5)/3, 0, 1)*np.clip((8.2-np.abs(r[:, 0]))/3, 0, 1)*np.clip((7.5-r[:, 2])/3, 0, 1)*(r[:, 2] > -15); low = np.clip((-10-r[:, 2])/4, 0, 1); return np.stack((sides*near*(.35+.55*sweep), near*(.15+.6*sweep)+.05*(1-u), 0*u*near), 1)+low[:, None]*np.stack((-np.sign(r[:, 0])*np.clip((np.abs(r[:, 0])-7.5)/2.5, 0, 1.2), fore*np.clip((np.where(fore > 0, 5.5, 5)-r[:, 1]*np.sign(fore))/3, 0, 1), 0*low-.55), 1)      # at the shoulder it slips to the chest or down the back
-    guides = fall(clay, list(over), g, out, way, long, lift=lift, comb=comb, weight=.24)
-    r, n = scatter(mesh, count, rng, head); edge = above_line(r-o); keep = rng.random(len(r)) < np.clip(.35+edge/.9, 0, 1); r = r[keep]; edge = edge[keep]
-    path = follow(guides, r, rng, wave=wave, clump=.6, frizz=.14*(1-.6*close), middle=o[:2]); baby = edge < .35
-    path = cut(path, np.where(baby & (rng.random(len(r)) < .5), rng.uniform(.06, .3, len(r)), rng.uniform(.86, 1, len(r))))
-    wide = np.where(baby, .7, 1)
-    path, wide, tone = drawn(path, wide, np.ones(len(path)))
-    path = clear(clay, path, .04, over); c = (shades(color, len(path), rng)*tone[:, None])[:, None]*(.72+.42*root)
-    return ribbons(path, wide*min(full, 6)*rng.uniform(.010, .015, len(path)), c)
-
-
-def locked(lines, rng, *, count=2600, twist=.8, points=26):
-    """Strands along drawn locks. A lock is [[x, y, z, radius], ...] from root to tip, a little twisted and thin at its end."""
-    out, wide = [], []
-    for line in lines:
-        q = smooth_line(np.array([[*p, *([.5] if len(p) < 4 else [])] for p in line], float), 12); s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(q[:, :3], axis=0), axis=1))]; u = np.linspace(0, 1, points)
-        r = np.interp(u, s/s[-1], q[:, 3]); n = max(12, int(count*min(1.6, (q[:, 3].max()/.6)**1.5))); long = rng.uniform(.86, 1.03, n); at = np.clip(u[None]*long[:, None], 0, 1); mid = np.stack([np.interp(at, s/s[-1], q[:, k]) for k in range(3)], -1)
-        d = np.gradient(np.stack([np.interp(u, s/s[-1], q[:, k]) for k in range(3)], -1), axis=0); d /= np.maximum(np.linalg.norm(d, axis=1, keepdims=True), 1e-9); a = np.empty_like(d); a[0] = np.cross(d[0], [.3, .5, .81]); a[0] /= np.linalg.norm(a[0])
-        for k in range(1, points): a[k] = a[k-1]-d[k]*(a[k-1] @ d[k]); a[k] /= np.linalg.norm(a[k])
-        b = np.cross(d, a); turn = rng.uniform(0, 6.283, (n, 1))+twist*6.283*u[None]*s[-1]/30; far = np.sqrt(rng.random((n, 1)))*(1+.22*np.sin(3*turn[:, :1]+1))*r[None]; stray = np.cumsum(rng.normal(0, .02, (n, points, 3)), 1)*np.clip(r.max(), .1, .6)*u[None, :, None]
-        out.append(mid+(far*np.cos(turn))[..., None]*a[None]+(far*np.sin(turn)*.62)[..., None]*b[None]+stray); wide.append(rng.uniform(.8, 1.25, n))
-    return np.concatenate(out), np.concatenate(wide)
-
-
-def streaked(x, seed=0.):
-    """Lighter and darker lines side by side, never quite the same: about 1, for a place `x` across the hair."""
-    line = lambda f, sharp, k: np.maximum(np.sin(x*f+k*seed+1.9*np.sin(x*f*.23+seed+k)), 0)**sharp
-    return 1+.20*np.sin(x*3+seed)+.07*np.sin(x*29+seed*5)+.75*line(7.3, 16, 2)+.45*line(13.1, 12, 5)-.38*line(5.7, 7, 3)
-
-
-def sheet(q, rng, *, points=26):
-    """Strands laid side by side between lines drawn from root to tip, one line alone being a wisp. `bulge` rounds the middle up off `out`."""
-    from scipy.interpolate import CubicSpline
-    u = np.linspace(0, 1, points); lines = []
-    for l in q["lines"]:
-        a = smooth_line(np.array(l, float), 12); s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(a, axis=0), axis=1))]; lines.append(np.stack([np.interp(u*s[-1], s, a[:, k]) for k in range(3)], -1))
-    lines = np.array(lines); seed = float(rng.uniform(0, 6.283)); length = np.linalg.norm(np.diff(lines[0], axis=0), axis=1).sum()
-    if len(lines) == 1:
-        r = float(q.get("wide", .14)); n = max(24, int(900*r)); a = rng.uniform(0, 6.283, (n, 1, 1)); far = np.sqrt(rng.random((n, 1, 1)))*r*np.interp(u, [0, .3, 1], [.8, 1, .12])[None, :, None]; t = np.gradient(lines[0], axis=0); x = np.cross(t, [.3, .5, .81]); x /= np.linalg.norm(x, axis=1, keepdims=True); y = np.cross(t, x); y /= np.linalg.norm(y, axis=1, keepdims=True)
-        return lines[0][None]+far*(np.cos(a)*x+np.sin(a)*y), rng.uniform(.8, 1.2, n), np.full(n, 1.35)
-    across = np.linalg.norm(np.diff(lines, axis=0), axis=2).sum(0).max(); n = int(q.get("count", 620*across)); v = np.sort(rng.uniform(-1, 1, n)); at = CubicSpline(np.linspace(-1, 1, len(lines)), lines, bc_type="natural")(v) if len(lines) > 2 else lines[0]+(lines[1]-lines[0])*(v[:, None, None]*.5+.5)
-    t = np.gradient(at, axis=1); wide = np.broadcast_to(lines[-1]-lines[0], at.shape); up = np.cross(t, wide); up /= np.maximum(np.linalg.norm(up, axis=2, keepdims=True), 1e-9); up *= np.sign((up*(at-np.asarray(q["middle"], float))).sum(2, keepdims=True)); full = np.sin(np.pi*np.clip(u*.9+.05, 0, 1))[None, :, None]
-    lift = float(q.get("bulge", .3))*(1-v**2)[:, None, None]*full+rng.uniform(-.12, .04, (n, 1, 1))*full; rows = .10*np.sin(v*across*2.1+seed)[:, None, None]*full
-    long = rng.uniform(.90, 1.02, n)[:, None]*u[None]; path = at+up*(lift+rows); path = path+(rng.normal(0, .05, (n, 1, 3))*u[None, :, None]); k = np.clip(long*(points-1), 0, points-1.001); i = k.astype(int); f = (k-i)[..., None]; row = np.arange(n)[:, None]
-    return path[row, i]*(1-f)+path[row, i+1]*f, rng.uniform(.8, 1.25, n), np.clip(streaked(v*across*.5, seed)+.60*np.abs(v)**14, .35, 2)
-
-
-def tied(at, rng, length, wave, count, points=26):
-    """A ponytail from the tie at `at`: it lifts off the band, swells, and falls to a thin end in locks that wave together."""
-    from scipy.interpolate import CubicSpline
-    u = np.linspace(0, 1, points); L = length; line = CubicSpline([0, .07, .2, .45, .75, 1], at+np.array([[0, -.3, 0], [0, 1.9, .1], [0, 3.6, -.17*L], [0, 3.3, -.43*L], [.3, 2.6, -.73*L], [.6, 2.3, -L]]))
-    N = 46; lock = rng.integers(0, N, count); a0 = rng.uniform(0, 6.283, N); r0 = np.sqrt(rng.random(N)); stop = np.clip(rng.normal(.93, .07, N), .72, 1.02)[lock]*rng.uniform(.93, 1.02, count); w = u[None]*stop[:, None]
-    wide = np.interp(w, [0, .06, .2, .45, .75, 1], [.62, 1.25, 3.0, 3.9, 3.4, 1.5]); da, dr = rng.normal(0, .17, count), rng.normal(0, .10, count); a = a0[lock]+da; r = np.clip(r0[lock]+dr, 0, 1.05)
-    phase = rng.uniform(0, 6.283, (N, 2)); sway = wave*np.clip(w*2.2, 0, 1)[..., None]*.75*np.stack((np.sin(9*w+phase[lock, :1]), np.sin(8*w+phase[lock, 1:])), -1); close = 1-.55*np.clip((w-.6)/.4, 0, 1)
-    own = np.stack((np.cos(a), np.sin(a)), -1); mid = np.stack((np.cos(a0[lock]), np.sin(a0[lock])), -1)*r0[lock][:, None]; off = wide[..., None]*(mid[:, None]+(own*r[:, None]-mid)[:, None]*close[..., None])+sway
-    q = line(w); q[..., 0] += off[..., 0]; down = np.clip(w/.16, 0, 1); q[..., 1] += off[..., 1]*down*.85; q[..., 2] += off[..., 1]*(1-down)
-    n = 900; t = rng.uniform(0, 6.283, n)[:, None]+u[None]*5.6; k = rng.normal(0, .26, n)[:, None]; band = at+np.stack(((1.02+.1*np.cos(k*5))*np.cos(t), .55+k+0*t, (1.02+.1*np.cos(k*5))*np.sin(t)), -1)
-    return np.concatenate((q, band)), np.concatenate((np.full(count, 1.), np.full(n, 1.5))), np.concatenate((rng.uniform(.65, 1.45, N)[lock]*(.42+.75*r)*(1.25-.55*np.clip(np.hypot(da/.17, dr/.10)/2, 0, 1)), np.full(n, .16)))
-
-
-def updo(clay, mesh, o, rng, bun, *, part=-1.9, volume=1., count=60000, sweep=.45, loose=1., points=26, streaks=0., tied=True):
-    """Hair combed over the skull from the hairline to a loose bun at [x, y, z, size], or to several, each strand to the nearest, with curls that got away."""
-    bun = [bun] if np.ndim(bun[0]) == 0 else bun
-    C = np.array([0, .2, 2.6]); balls = np.array([b[:3] for b in bun], float)-o; head = lambda q: (above_line(q-o) > 0) & (q[:, 2] > o[2]-7) & (np.abs(q[:, 0]) < 7.8) & aside(q-o); u = np.linspace(0, 1, points)
-    skull = mesh[0]-o; skull = skull[(skull[:, 2] > -9) & (np.linalg.norm(skull*[1, .8, .9], axis=1) < 13)]; d = norm(skull-C); tree = cKDTree(d); far_ = np.linalg.norm(skull-C, axis=1); out = lambda d: (lambda e, k: (far_[k]/(e+.01)).sum(-1)/(1/(e+.01)).sum(-1))(*tree.query(d, 4, workers=-1))
-    r, _ = scatter(mesh, count, rng, head); q = r-o; edge = above_line(q); keep = rng.random(len(q)) < (np.clip(.4+edge/.8, 0, 1) if tied else np.clip((edge+rng.normal(0, .22, len(q)))/1.1+.06, 0, 1)); q = q[keep]; e = norm(q-C); own = (e @ norm(balls-C).T).argmax(1); t = norm(balls-C)[own]; R = np.array([float(b[3]) for b in bun])[own][:, None]; side = np.tanh((q[:, 0]-part*np.clip((5-q[:, 1])/12, 0, 1))/.3); front = np.clip((-q[:, 1]-1.)/5, 0, 1); high = np.clip((q[:, 2]-3)/4, 0, 1)
-    w = np.arccos(np.clip((e*t).sum(1), -1, .9999))[:, None]; v = u[None]; way = np.sin((1-v)*w)[..., None]*e[:, None]+np.sin(v*w)[..., None]*t[:, None]; way = way/np.sin(w)[..., None]
-    bow = (front*(1-sweep*.6))[:, None]*np.sin(np.pi*v**.75); way = norm(way+bow[..., None]*np.stack((side*.80, -.14+0*side, -.62*high), 1)[:, None]+(np.sin(np.pi*v)*np.clip((-q[:, 2]-1)/4, 0, 1)[:, None]*.10)[..., None]*np.stack((0*side, 1+0*side, 0*side), 1)[:, None])      # off the forehead to each side, then back
-    if not tied:                                                         # over the ear, never across it
-        y = C[1]+8*way[..., 1]; over = smooth_(-6.5, -.8, y)*np.clip((6.5-y)/2, 0, 1)*(q[:, 1] < .5)[:, None]; way[..., 2] += np.clip((2.5-C[2])/8*1.-way[..., 2], 0, 1)*over*np.clip(v*4, 0, 1); way = norm(way)
-    around = np.arctan2((e*np.cross(t, [1, 0, 0])).sum(1), (e*norm(np.cross(np.cross(t, [1, 0, 0]), t))).sum(1)); ridge = .5+.5*np.sin(around*23+2.2*np.sin(around*5+1)); lift = volume*(.10+(.34+(.42 if tied else .09)*ridge+(.75 if tied else .35)*high+(.35 if tied else .2)*front*high)[:, None]*np.sin(np.pi*np.clip(v, 0, 1)**.7)+(.12 if tied else .05)*rng.random((len(q), 1)))
-    near = np.clip((v-.93)/.07, 0, 1); far = out(way.reshape(-1, 3)).reshape(way.shape[:2])+lift; combed = C+way*far[..., None]+t[:, None]*(near*R*.35)[..., None]; clump = .5*np.sin(around*61+3*np.sin(around*17)); combed += np.cross(way, t[:, None])*(clump[:, None]*.35*np.sin(np.pi*v))[..., None]
-    if not tied: a = rng.uniform(0, 6.283, (len(q), 2)); f = rng.uniform(5, 13, (len(q), 1)); combed += (np.cross(way, t[:, None])*(.07*np.sin(f*v+a[:, :1]))[..., None]+way*(.035*np.sin(1.3*f*v+a[:, 1:]))[..., None])*np.sin(np.pi*v)[..., None]
-    if not tied: return combed+o, np.ones(len(combed)), 1+.85*(streaked(around*4.2)-1)
-    # the bun: thick locks wound round it every which way, and a few tips that stick out
-    coils = []; curls = []; N = 26
-    for ball, R, k in ((np.array(b[:3], float)-o, float(b[3]), k) for b in bun for k in range(N)):
-        z = 1-2*(k*7 % N+.5)/N; a = 2.399*k; ax = norm(np.array([np.sqrt(1-z*z)*np.cos(a), np.sqrt(1-z*z)*np.sin(a), z])+.25*rng.normal(size=3)); e1 = norm(np.cross(ax, [.31, .2, .93])); e2 = np.cross(ax, e1); size = R*rng.uniform(.55, .80); mid = ball+R*rng.normal(0, .20, 3)*[1.25, .8, .9]+ax*R*rng.uniform(-.25, .25); th = rng.uniform(0, 6.283)+np.linspace(0, rng.uniform(3.6, 6.2), 9); wide = R*rng.uniform(.17, .29)
-        line = mid+size*(np.cos(th)[:, None]*e1+np.sin(th)[:, None]*e2)*np.linspace(1, rng.uniform(.75, 1.15), 9)[:, None]; thick = wide*np.interp(np.linspace(0, 1, 9), [0, .2, .8, 1], [.5, 1, .9, .35]); coils.append(np.column_stack((line+o, thick)))
-    for ball, R, k in ((np.array(b[:3], float)-o, float(b[3]), k) for i, b in enumerate(bun) for k in range(20 if i else 20+int(14*loose))):                                                  # what got away: off the bun, the nape and the temples
-        if k < 20: d0 = norm(rng.normal(size=3)+[0, .35, .25]); a = ball+d0*R*rng.uniform(.75, .95); go = norm(d0+.9*rng.normal(size=3)); long = R*rng.uniform(.45, 1.35)
-        else: f = (-1)**k; a = np.array([f*rng.uniform(1, 5), 7.6, -5.2+rng.uniform(0, 1.5)]) if k % 7 < 4 else np.array([f*7.0, -2.2+rng.uniform(-1.2, 1), 1.+rng.uniform(-1, 1.5)]); a = C+norm(a-C)*(out(norm(a-C)[None])[0]+.1); go = norm([f*.4, .25 if k % 7 < 4 else -.25, -1.]); long = rng.uniform(3, 6.5)*loose**.4
-        bend = norm(np.cross(go, rng.normal(size=3))); turn = rng.uniform(1.2, 3.0); w = np.linspace(0, 1, 7)[:, None]; line = a+go*long*np.sin(w*turn*.8)/turn*1.3+bend*long*(1-np.cos(w*turn))/turn*.8; curls.append(np.column_stack((line+o, np.interp(w[:, 0], [0, .3, 1], [.13, .16, .03]))))
-    wound, thick = locked(coils, rng, count=1500, twist=1.2, points=points); fine, thin = locked(curls, rng, count=420, points=points)
-    if streaks:                                                          # drawn hair: each bun is a few smooth petals that rise from the tie and turn in at a dark heart
-        wound, thick, bright = [], [], []
-        for b in bun:
-            ball, R = np.array(b[:3], float)-o, float(b[3])*1.12; t_ = norm(ball-C-[0, 0, 1.5]); x = norm(np.cross(t_, [.2, .1, 1])); y = np.cross(t_, x); K = 7
-            for k in range(K):
-                n = int(2100*(R/4)**1.4); v = np.sort(rng.uniform(-1, 1, n))[:, None]; turn = rng.uniform(.5, 1.); a = 6.283*k/K+rng.uniform(-.25, .25); wide_ = rng.uniform(.62, .82); big = R*rng.uniform(.92, 1.10); w = np.linspace(0, 1, points)[None]; w = w*rng.uniform(.94, 1.0, (n, 1)); al = .55+w*rng.uniform(1.75, 2.15)
-                f = a+v*wide_*np.sin(np.clip(al, .3, 2.6))**.35+turn*w; rad = big*(1+.10*np.sin(np.pi*w)-.26*v*v-.42*np.clip((w-.72)/.28, 0, 1)**1.6+.03*np.sin(v*9+k)+rng.uniform(-.05, .012, (n, 1))); d = -np.cos(al)[..., None]*t_+np.sin(al)[..., None]*(np.cos(f)[..., None]*x+np.sin(f)[..., None]*y)
-                wound.append(ball+o+d*rad[..., None]*[1.08, 1, .96]); thick.append(rng.uniform(.9, 1.3, n)); bright.append(np.clip(streaked(v[:, 0]*R*.8, k*1.7)*(1-.35*(1-np.abs(v[:, 0]))**2)+.55*np.abs(v[:, 0])**12, .35, 2))
-        wound, thick, bright = (np.concatenate(z) for z in (wound, thick, bright))
-    else: bright = np.ones(len(wound))
-    tone = np.concatenate((1+.55*(streaked(around*4.2)-1), bright, np.full(len(fine), 1.5))); return np.concatenate((combed+o, wound, fine)), np.concatenate((np.where(edge[keep] < .3, .7, 1), thick, thin*.9)), 1+(tone-1)*streaks
-
-
-def clear(clay, path, gap, parts=("skin",)):
-    """Push strands out of the body."""
-    q = path.reshape(-1, 3).copy(); K = path.shape[1]; free = np.tile(np.arange(K) > 1, len(path))
-    for part in parts:
-        d = clay.distance(part, q, 1.5); m = np.flatnonzero((d < gap) & free)
-        if len(m): n, far = slope(clay, part, q[m].astype("f4")); q[m] += n*(gap-far)[:, None]
-    return q.reshape(path.shape)
-
-
-def dull(make):
-    """Brows and lashes hardly glint."""
-    def own(*a, **k): f = make(*a, **k); f.surface[:, 5] = -11.4; return f
-    return own
-
-
-def faced(clay, part, q):
-    """Points of the front view on a face, and the way out of it there."""
-    hit = clay.snap(part, FRONT, q); n, far = slope(clay, part, hit)
-    if len(q) and np.median(np.abs(far)) > 1: raise ValueError(BARE)
-    return hit, n
-
-
-def brows(clay, color, o=(0, 0, EYES), seed=5, count=2600, thick=1., volume=1., part="skin"):
-    rng = np.random.default_rng(seed); path, tone = [], []; o = np.asarray(o, float); K = 9; u = np.linspace(0, 1, K)
-    for s in (-1, 1):
-        t = np.sort(rng.beta(1.05, 1.1, count)); arch = 1-min(1., (thick-1)/.45); mid = np.stack((np.interp(t, [0, .3, .62, 1], [1.4, 2.5, 3.85, 5.3]), np.interp(t, [0, .15, .3, .46, .62, .8, 1], np.array([1.12, 1.24, 1.36, 1.46, 1.50, 1.34, .96])+arch*np.array([-.02, .03, .13, .23, .33, .28, .06]))), 1); wide = thick*np.interp(t, [0, .12, .5, .8, 1], [.26, .40, .37, .23, .05])*volume; mid[:, 1] -= .1*(thick-1)*2
-        v = np.clip(rng.normal(0, .5, count), -1, 1); root = mid+np.stack((-.12*v, v*wide+.10*arch), 1); a = np.radians(np.interp(t, [0, .15, .5, 1], [78, 50, 20, -16])-22*v*np.interp(t, [0, .3, 1], [.3, 1, .6])+rng.normal(0, 7, count)); long = np.interp(t, [0, .3, .8, 1], [.50, .74, .68, .48])*rng.uniform(.7, 1.1, count)
-        bend = np.radians(rng.normal(-24, 8, count))[:, None]*u; ang = a[:, None]+bend; step = np.stack((np.cos(ang), np.sin(ang)), -1)*(long/(K-1))[:, None, None]; q = root[:, None]+np.cumsum(step, 1)-step[:, :1]
-        hit, n = faced(clay, part, np.column_stack((q[..., 0].ravel()*s+o[0], q[..., 1].ravel()+o[2]))); rise = (.012+.085*np.sin(np.pi*np.clip(u*.8, 0, 1))[None]*rng.uniform(.5, 1.3, (count, 1))).ravel(); path.append((hit+n*rise[:, None]).reshape(count, K, 3)); tone.append(shades(color, count, rng))
-    return dull(ribbons)(np.concatenate(path), .0098, np.concatenate(tone), taper=(.8, 1, .7, .15))
-
-
-FRONT = tuple(np.array(v, float) for v in ((0, 1, 0), (1, 0, 0), (0, 0, 1)))
-
-
-def lashes(clay, color, o=(0, 0, EYES), seed=7, long=1., part="skin"):
-    rng = np.random.default_rng(seed); out = []; wide = []; scale = long; o = np.asarray(o, float); K = 10; u = np.linspace(0, 1, K)[None, :, None]; E = np.array(EYE)
-    for s in (-1, 1):
-        for line, n, long, up, lift in ((E[1:7], 170, .50, 1, .03), (np.vstack((E[6:], E[:1]))[::-1], 70, .24, -1, -.05)):
-            t = np.sort(rng.random(n)); x = np.interp(t, np.linspace(0, 1, len(line)), line[:, 0]); z = np.interp(t, np.linspace(0, 1, len(line)), line[:, 1])+lift+rng.uniform(0, .05, n)*up
-            hit, _ = faced(clay, part, np.column_stack((x*s+o[0], z+o[2]))); l = long*np.interp(t, [0, .25, .75, 1], [.45, .75, 1.12, 1.2])*rng.uniform(.6, 1.1, n)*scale
-            fan = (x-3.0)/1.4*.62+rng.normal(0, .10, n); fan += .72*(np.round(fan*11)/11-fan); d = norm(np.stack((s*fan, np.full(n, -1.), np.full(n, -.12 if up > 0 else -.35)), 1)); curve = np.stack((0*l, .18*l, up*np.where(up > 0, .70, .25)*l), 1)
-            q = hit[:, None]+d[:, None]*l[:, None, None]*u+curve[:, None]*u**2.2; out.append(q); wide.append(np.full(n, .0105 if up > 0 else .0055))
-    q = np.concatenate(out); return dull(ribbons)(q, np.concatenate(wide), shades(np.asarray(color)*.16, len(q), rng), taper=(1, .95, .6, .08))
 
 
 def spots(p, m, o=(0, 0, EYES)):

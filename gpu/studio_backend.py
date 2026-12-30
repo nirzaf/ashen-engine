@@ -5,7 +5,9 @@ from frame_rates import STUDIO_FPS
 from studio.headless import HeadlessStudio
 from studio.quality import OPTIONS
 from studio.schema import Problem, choice, number
-from backend import Renderer, device_for
+from backend import Renderer, check_atmosphere, device_for
+from studio.flatten import plain_finish
+from studio.render import render
 from video import CODECS, available_codecs, encoding_plan, stream
 
 PRESETS = {
@@ -22,12 +24,13 @@ PRESETS = {
 }
 
 
-def render_warp(draw, shot, action, args, revision):
-    # Hook code cannot be translated to Warp. Surface this even on a dry run,
-    # before Studio creates a take or a worker starts a long job.
-    if getattr(shot, "has_glsl", False) or getattr(shot, "source", None):
-        raise Problem("shader", "Use Linux OpenGL for GLSL hooks or Metal for Metal hooks. Warp accepts plain geometry.")
-    return draw(shot, action, args, revision)
+
+
+def check_scene(scene):
+    check_atmosphere(scene)
+    for item in scene.objects:
+        if getattr(item.material, "matter", 0):
+            plain_finish(item.material)
 
 
 class WarpStudio(HeadlessStudio):
@@ -53,8 +56,6 @@ class WarpStudio(HeadlessStudio):
 
     def __init__(self, device):
         self.device = device
-        super().__init__(partial(Renderer, device=device), stream)
-        self.render = partial(render_warp, self.render)
 
     def guide(self, base):
         guide = super().guide(base)
@@ -62,6 +63,31 @@ class WarpStudio(HeadlessStudio):
                             "High, Cinema and Master add GI. Film is automatic at 4K. "
                             "Inspect capabilities for locally available codecs.")
         return guide
+
+    def render(self, shot, action, args, revision):
+        if getattr(shot, "has_glsl", False) or getattr(shot, "source", None):
+            raise Problem("shader", "Use Linux OpenGL for GLSL hooks or Metal for Metal hooks. Warp accepts plain geometry.")
+        if getattr(shot, "cities", None):
+            raise ValueError("Use the OpenGL or Metal renderer for a city with streets and rooms")
+        # Reuse the camera survey for movies. A script can introduce effects later,
+        # so the renderer also checks each actual view before drawing it.
+        data = shot.data
+        recipes = bool(getattr(shot, "fields", set()) & {"made", "top", "wear"} or
+                       any(m.keys() & {"made", "top", "wear"} for m in data.get("materials", {}).values()))
+        nature = (getattr(shot, "calls", set()) & {"volume", "water", "weather", "world", "season", "land"}
+                  or data.keys() & {"volumes", "water", "weather", "world", "season"})
+        if hasattr(shot, "find_cuts") and action == "render" and "cuts" not in data:
+            shot.find_cuts(check_scene if recipes else check_atmosphere)
+        elif nature or recipes:
+            at = args.get("at", 0)
+            times = at if isinstance(at, list) else [at]
+            if action == "render":
+                times = [0, *(cut["at"] for cut in data.get("cuts", ()))]
+            for t in times:
+                check_scene(shot.frame(t, raw=True, still=True)[0])
+        return render(shot, action, args, revision, renderer_type=partial(Renderer, device=self.device),
+                      writer=stream, resolve_settings=partial(self.resolve, recipes=recipes))
+
 
     def capabilities(self):
         device = device_for(self.device)
@@ -74,7 +100,7 @@ class WarpStudio(HeadlessStudio):
                     codecs=codecs, nvenc=available_codecs("nvenc"), suggested_render=suggested,
                     ray_tracing=True, precision="FP32", ray_depth=[1, 12], bounces=[1, 4])
 
-    def resolve(self, args, action, size, w, h, frames, fps):
+    def resolve(self, args, action, size, w, h, frames, fps, *, recipes=False):
         quality = args.get("quality", "film" if size == "4k" or max(w,h) >= 3840 else "standard")
         preset = PRESETS[quality]
         lighting = args.get("lighting", preset["lighting"])
@@ -128,5 +154,7 @@ class WarpStudio(HeadlessStudio):
             if settings["hdr"]:
                 plan["tone_map"] = "PQ"
         plan["output_precision"] = "linear FP32" if settings.get("hdr") else "RGB16" if action == "render" else "RGB8"
+        if recipes:
+            plan["materials"] = "Recipes use average color and finish. Use OpenGL or Metal for texture and relief"
         settings["reuse_meshes"] = args.get("reuse", True)
         return plan, settings

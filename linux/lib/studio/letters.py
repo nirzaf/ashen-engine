@@ -4,7 +4,9 @@ CoreText finds and places letters on the Mac. Here Pillow does, with the fonts i
 the one it carries. Solid letters use the same font choices and extrude their outlines.
 """
 from difflib import get_close_matches
-from functools import cache
+import ctypes as ct
+from functools import cache, lru_cache
+from itertools import groupby
 from io import BytesIO
 import os
 from pathlib import Path
@@ -14,6 +16,9 @@ import unicodedata
 
 import numpy as np
 from PIL import Image, ImageDraw, ImageFont, features
+
+from .once import hung, stamp
+from .schema import Unwritten
 
 FONT = "Helvetica Neue Bold"
 FINE = 4                                             # dots across one pixel
@@ -28,8 +33,34 @@ def plain(name):
 
 
 @cache
+def _found(path):
+    """A file or folder of fonts as it was when this process first used it. It goes on drawing what it read then."""
+    return stamp(path)
+
+
+@cache
+def folders():
+    """Every folder with fonts. A new font in one may be a better match."""
+    some = {path for folder in map(os.path.expanduser, FOLDERS) for path in (folder, *(root for root, *_ in os.walk(folder)))}
+    for path in some: _found(path)
+    return tuple(some)
+
+
+def made(text, font, *how):
+    """Solid words. Whatever is made with them hangs on the fonts that draw them, which may be others than the one asked for,
+    and on the folders first: where no font has a letter, whoever does without the words does so until a new font comes."""
+    from .type_mesh import build
+    for path in folders(): hung(_found(path), stamp, path)
+    out = build(text, font, *how)
+    for path in {which[0] for words in text.split("\n") for _, which, _ in _runs(words.rstrip(), face(font)) if which}:
+        hung(_found(path), stamp, path)
+    return out
+
+
+@cache
 def fonts():
     """Every font by the names it goes by, as (file, number in it, style of a variable font), and the full names of each family."""
+    folders()
     named, families = {}, {}
     files = [Path(root, f) for folder in FOLDERS for root, _, some in os.walk(Path(folder).expanduser()) for f in some
              if f.lower().endswith((".ttf", ".otf", ".ttc", ".otc"))]
@@ -106,10 +137,89 @@ def instead(which, letter):
     for other in dict.fromkeys((*(named[plain(n)] for n in ALIKE if plain(n) in named), *named.values())):
         if draws(other, letter):
             return other
-    raise ValueError(f"No font on this computer draws {letter}. Show it with a picture instead")
+    raise Unwritten(f"No font on this computer draws {letter}. Put one that does in ~/.local/share/fonts, or show it with a picture")
 
 
 _RTL = {"R", "AL", "RLE", "RLO", "RLI"}
+
+
+@lru_cache(maxsize=4096)
+def _script(char):
+    """Use the shaper's Unicode data. Common and inherited characters return None."""
+    # Pillow shapes titles itself on installations without the outline shaper.
+    try:
+        import uharfbuzz as hb
+    except ImportError:
+        return None
+    buf = hb.Buffer()
+    buf.add_str(char)
+    buf.guess_segment_properties()
+    return buf.script
+
+
+def _runs(words, own, choose=None):
+    """Split on font or script changes, with marks and punctuation kept in context."""
+    choose = choose or instead
+    script = which = None
+    start = 0
+    for i, char in enumerate(words):
+        font = which if i and unicodedata.combining(char) else choose(own, char)
+        current = _script(char)
+        if i and (font != which or (script and current and script != current)):
+            yield start, which, words[start:i]
+            start = i
+            script = None
+        script = current or script
+        which = font
+    if start < len(words):
+        yield start, which, words[start:]
+
+
+@lru_cache(maxsize=1)
+def _bidi():
+    """Load the same optional system library used for Linux titles."""
+    try:
+        lib = ct.CDLL("libfribidi.so.0")
+    except OSError:
+        return None
+    u32, index, level = ct.c_uint32, ct.c_int, ct.c_byte
+    lib.fribidi_get_bidi_type.argtypes = [u32]
+    lib.fribidi_get_bidi_type.restype = u32
+    lib.fribidi_log2vis.argtypes = [ct.POINTER(u32), index, ct.POINTER(u32), ct.POINTER(u32),
+                                   ct.POINTER(index), ct.POINTER(index), ct.POINTER(level)]
+    lib.fribidi_log2vis.restype = level
+    return lib
+
+
+def _visual_runs(words, own, split=_runs, bidi=_bidi):
+    """Resolve direction across fonts, then shape logical substrings in visual order."""
+    types = {unicodedata.bidirectional(c) for c in words}
+    rtl = not types.isdisjoint(_RTL)
+    lib = bidi() if rtl or "AN" in types else None
+    if lib is None:
+        runs = list(split(words, own))
+        # HarfBuzz can still shape a single right-to-left run.
+        if rtl and (len(runs) > 1 or types.intersection({"L", "EN", "AN", "RLE", "RLO", "RLI"})):
+            raise ValueError("Mixed-direction text needs FriBidi. Install libfribidi0 on Debian or Ubuntu")
+        for start, which, chars in runs:
+            yield start, which, chars, "ltr" if not rtl and "AN" in types else None
+        return
+    n = len(words)
+    text = (ct.c_uint32*n)(*map(ord, words))
+    positions, levels = (ct.c_int*n)(), (ct.c_byte*n)()
+    # Start neutral so the first strong character determines the line direction.
+    base = ct.c_uint32(lib.fribidi_get_bidi_type(ord("!")))
+    if not lib.fribidi_log2vis(text, n, ct.byref(base), None, positions, None, levels):
+        raise ValueError("Could not resolve text direction")
+    runs = []
+    offset = 0
+    for level, group in groupby(levels):
+        end = offset + sum(1 for _ in group)
+        direction = "rtl" if level % 2 else "ltr"
+        for start, which, chars in split(words[offset:end], own):
+            runs.append((offset + start, which, chars, direction))
+        offset = end
+    yield from sorted(runs, key=lambda run: positions[run[0]])
 
 
 def _parts(words, own, spacing):
@@ -126,7 +236,6 @@ def _parts(words, own, spacing):
         if not rtl or len(parts) < 2:
             return parts
 
-    from .type_mesh import _visual_runs
     override = "\u202d" in words or "\u202e" in words
     parts = []
     for _, which, chars, direction in _visual_runs(words, own):
@@ -202,11 +311,8 @@ def cover(text, font, align, spacing, line, high, fine=FINE):
 
 
 def solid(text, font=FONT, depth=.12, bevel=.012, align="center", spacing=0, line=1.25):
-    from .type_mesh import build
-    return build(text, font, depth, bevel, align, spacing, line, False)
+    return made(text, font, depth, bevel, align, spacing, line, False)
 
 
 def singles(text, font=FONT, depth=.12, bevel=.012, align="center", spacing=0, line=1.25):
-    from .type_mesh import build
-    layout = build(text, font, depth, bevel, align, spacing, line, True)
-    return [(mesh, pivot.copy()) for mesh, pivot in layout]
+    return [(mesh, pivot.copy(), char) for mesh, pivot, char in made(text, font, depth, bevel, align, spacing, line, True)]

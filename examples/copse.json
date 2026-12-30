@@ -1,0 +1,14 @@
+{"version":"1","duration":2,
+ "camera":{"eye":[1,-5,1.1],"target":[0,0,1.55],"fov":41},
+ "light":{"time":16.6,"wind":[1.8,0.4]},
+ "materials":{"earth":{"made":"earth"}},
+ "objects":{
+   "bank":{"shape":"box","material":"earth","position":[0,0,-1],"scale":[22,22,1],
+     "ground":{"layers":[{"made":"moss","relief":0.024,"pieces":[
+       {"plant":"fern","density":1.2,"size":[0.3,0.7],"patch":1.4}]}]}},
+   "copper":{"shape":"plant","kind":{"height":3,"leaf_size":0.046,
+     "colors":["#67873f","#dc6624"],"leaf":{"outline":[[0,0],[0.32,1],[0.6,0.76],[1,0]],"through":0.68},
+     "levels":[{"twist":270,"bend":0.055,"steps":18},
+               {"at":[0.32,0.98],"angle":65,"length":[0.46,0.38,0.12],"light":0.4},
+               {"count":13,"at":[0.33,1],"length":0.16,"organ":"leaf","sprays":9}]}}},
+ "tracks":{"objects.copper.season":[[0,0],[2,1]]}}

@@ -8,6 +8,7 @@
 #include <limits.h>
 #include <sys/file.h>
 #include <unistd.h>
+#include <atomic>
 #include <chrono>
 #include <mutex>
 #include <string>
@@ -46,9 +47,10 @@ public:
 
     // A process that ends gives its turns back by itself. One that was paused
     // does not, so nobody waits for ever.
-    int take() {
+    int take(const std::atomic<bool> *refused = nullptr) {
         const auto from = std::chrono::steady_clock::now();
         for (;;) {
+            if (refused && *refused) return -1;
             const int turn = now();
             if (turn >= 0 || std::chrono::steady_clock::now() - from > std::chrono::seconds(5)) return turn;
             std::this_thread::sleep_for(std::chrono::microseconds(250));

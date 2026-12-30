@@ -4,6 +4,26 @@
 
 Use the launcher from the checkout root. `./run.sh help` lists the main commands. Running `./run.sh` alone previews the gold sphere in the Mac engine ZIP or renders a Bridge photo in the full checkout. Use `./run.sh agent preview start` for one small Studio still. Shot commands print JSON. Bridge commands print progress and the take folder.
 
+Run `./run.sh app` to watch a shot. `./run.sh agent listen` waits for one note. Use `./run.sh agent point TAKE .5 .5` to ask [what is in the middle](STUDIO.md#what-they-pointed-at).
+
+## Open a film and change it
+
+The bar at the top of the Mac app has three places. **Live** goes along with what your agent makes. **Library** (⇧⌘L) shows everything made here, back to the first day, and finds a film by its name. **Open…** (⌘O) is the Finder window, beginning where the Ashen you watch keeps its films or takes, for a movie, a picture (HEIC and TIFF too), a scene or a folder from anywhere on the Mac. Library and Open work before an Ashen is set up, too. Dropping it on the window does the same. Or tell your agent which one you want to see, and it opens there with `./run.sh show FILE`. A folder shows its films, scenes and pictures, and stays in the list for next time. A Python scene is a program, so one that has not run on this Mac asks first. The Python files it imports from beside it belong to that. It asks again when one of them is new, or was changed or moved. While a scene is drawn for the first time, Escape stops it.
+
+Click the picture anywhere and write what should change. Your agent gets your words with the spot, the second and what you saw when you began to write. Words you have not sent stay with their film, and the note says so when the film has changed since. Look at something else or quit, and they are there when you come back. Escape in the field takes them back. When your agent wants to show you something while you write, it waits until you are done. To change it with your own hands, press ⌘E or the button with the sliders.
+
+- Click a thing in the picture or pick it in the list on the left. Its colors, sizes and lights are on the right, the rest under **More**.
+- The picture follows while you move a slider. A large town can take a while to be built again.
+- Hold Option and drag to look around. Scroll to go closer.
+- ⌘Z takes a change back. Each shot of a film has its own changes, and they wait there when you leave, also after you quit.
+- **Keep** (⌘S) makes a new take, a picture of that moment. The one you had stays, and the scene with your changes lies in `takes/` for the next film. When a Python shot reads files beside it, Keep puts those files and the editable script in the new take’s folder. You can go on while it is made. Quit meanwhile and Ashen finishes the take first, for two minutes at most. What you changed waits if it did not come.
+
+Changing things needs the scene the film was made from. The app finds it by the receipt beside the movie when both belong together, or takes the only scene in the folder. Without one you can still point and write, as you can where a fade, a blend or a title is on the picture.
+
+Opening another Ashen folder, or `./run.sh app` in it, shows what is made there. The app goes on drawing with its own engine, not the one in that folder. The one exception is a worktree of the Ashen you chose, listed in that Ashen’s own `.git`: what lies in it is drawn by its engine. **File › Watch Another Folder…** makes the engine in a folder the one the app works with. A card asks before the app first brings an Ashen outside `~/Ashen` up to date and uses it. After your yes it follows every update you choose. A git checkout only moves forward, and one with changes of its own stays as it is. When its disk is away, the card comes once it is back.
+
+The strip shows the takes of the folder you watch. While you are live, the app goes where your agent works, in that folder or in a worktree of it, and stays with one until it rests for a few seconds. What lies in the other worktrees waits behind **Other work**. Outside the editor, ⌘D compares a take with its neighbour. Press it again to return. ⌘L goes live. ⌘R shows what is open in the Finder.
+
 ## Bridge
 
 Rendering the original flight requires the [full repository](ONBOARDING.md#2-get-the-engine) with terrain and artwork. You can score a local copy of the finished video using just the Mac engine ZIP.
@@ -70,7 +90,7 @@ Both shots rendered at 3840 × 2160 with 60 output frames per second. Each sampl
 
 | Shot | Playback | Frames | Samples per frame | Render and encode |
 | --- | ---: | ---: | ---: | ---: |
-| [Astra 6.3 · Tidal Engine](examples/astra_tidal_engine.py) (seven scenes with sound) | 17.5 s | 1,050 | 4 | 25.73 s |
+| [Astra 6.3 · Tidal Engine](examples/astra_tidal_engine.py) (five shots with sound) | 17.5 s | 1,050 | 4 | 25.73 s |
 | [Escapement](examples/escapement.py) (macro focus pull) | 3 s | 180 | 12 | 3.58 s |
 
 To reproduce the dial shot from the repository root, run `./run.sh shot examples/escapement.py render --size 4k --fps 60 --aperture 4 --subframes 12`.
@@ -94,7 +114,7 @@ Frames with ray reflections or GI spend most of their time tracing rays, so shot
 
 ### Halo
 
-With native Cinema, `./run.sh agent render halo --quality cinema --size full --fps 60 --codec h264` took **186.10 seconds** for three seconds of 1080p60 SDR footage. Automatic geometry refined all 87 objects from 99,044 to 259,604 triangles. Metal reused one acceleration structure for 720 ray passes over 180 frames. The six-frame Cinema board took 1.23 seconds.
+With native Cinema, `./run.sh agent render halo --quality cinema --size full --fps 60 --codec h264` took **186.10 seconds** for three seconds of 1080p60 SDR footage. Automatic geometry refined the scene from 99,044 to 259,604 triangles. Metal reused one acceleration structure for 720 ray passes over 180 frames. The six-frame Cinema board took 1.23 seconds.
 
 At 1.5 seconds, the native 4K Cinema preview took 4.16 seconds and used 382,036 triangles. Check the [full-size frame](https://github.com/embwl0x/ashen-engine/blob/main/docs/halo-cinema.webp) before planning a long shot. For quick lighting decisions, start with `--quality quick`.
 
@@ -120,10 +140,11 @@ The two 30 fps runs used identical time and subpixel samples and the same genera
 | --- | --- |
 | Launcher reports the wrong architecture or missing tools | Follow the [native Mac checks](ONBOARDING.md). If a GUI agent cannot find a command, compare its PATH with the shell where the command works. |
 | Setup did not finish | Read the reason above that line. Mostly it is the internet connection or disk space: the first setup needs about 450 MB. Then run the same command again. It keeps what is already downloaded. |
-| Packages are damaged, or a file is missing in `.venv-metal` | Run `./run.sh setup`. It checks the packages and makes them new if they do not open. Takes are not touched. Leave hash verification enabled. |
+| Packages are damaged, or a file is missing in `.venv-metal` | Run `./run.sh setup`. It checks the Python version and lock file and tries to open NumPy, SciPy and Pillow. If a check fails it replaces the environment. Takes are not touched. Leave hash verification enabled. |
 | `agent`, `halo` or `person` is unknown | Check the repository URL and branch. The current fork includes `mac/studio/quality.py` and `examples/person.json`. Restart the MCP process after updating its checkout. |
 | An update did not finish | Nothing of yours is lost. Read the reason, then run `./run.sh update` again or press **Try Again** in the app. If the computer stopped halfway, the next command in the folder finishes the update first. [What an update keeps](ONBOARDING.md#stay-up-to-date) |
-| An action rejects a flag | [Check the action’s arguments](STUDIO.md#which-arguments-go-where). In particular, omit `--size` and `--codec` on a storyboard. |
+| An action rejects a flag | [Check the action’s arguments](STUDIO.md#which-arguments-go-where). A storyboard takes `--size`. Save `--codec` for a render. |
+| A Python shot fails | Read `file`, `line` and `chain` in the answer. Try that moment with `./run.sh shot FILE.py preview --at SECOND --dry-run`. It builds the scene without drawing it, which a large one can take a while for. [Error fields](STUDIO.md#when-something-fails) |
 | A scene revision is unavailable | Check which checkout the agent or MCP client uses. For JSON, pass the earlier take’s `scene.json` in the CLI or its contents as the MCP `scene`. For Python use the original script and assets. |
 | Ray tracing, MetalFX or HEVC is unavailable | Read `./run.sh agent capabilities`. Apply the suggested settings when they satisfy the brief. For a basic preview use `./run.sh agent preview start` with default settings. Disclose any requested feature that cannot run. |
 | MCP cannot launch or times out | Run setup first. Use an executable absolute launcher path, `agent` and `serve` as separate arguments, and a timeout long enough for the movie. Check for a completed take before retrying. [MCP guide](STUDIO.md#connecting-an-mcp-client) |
@@ -131,15 +152,19 @@ The two 30 fps runs used identical time and subpixel samples and the same genera
 | The score fails | Locate the silent film and receipt. Fix the score, then [rescore the take](STUDIO.md#output). |
 | Bridge MP4 encoding fails | Run `./run.sh encode takes/NAME` on a completed Bridge take. This command expects the original PNG sequence and receipt. |
 
+Ashen keeps the shaders it has built in `~/Library/Caches/Ashen/shaders`, up to 1.5 GB, and its own code ready to run in `~/Library/Caches/Ashen/bytecode`, so that later starts are quick. The parts of sculptures wait in a folder whose name begins with `ashen-clay` in the temporary folder. They take a twentieth of the free disk, at least 2 GB and at most 10. You can delete all three at any time.
+
 ## Code map
 
 - [Core](mac/ashen_core/renderer.py) sends meshes and object records to [Metal scene rendering](mac/metal/Core.mm), including slope-corrected shadows, sky, water reflections and multisample resolve.
 - [Bridge](mac/flight.py) builds the original scene and camera constants. [Bridge.mm](mac/metal/Bridge.mm) submits the visibility bake, shadows, scene, effects, grading and final RGB resolve. [Bridge.metal](mac/metal/Bridge.metal) contains the shader code.
+- [The crew](mac/studio/crew.py) spreads all work in Python over the free cores, and [once](mac/studio/once.py) makes a costly thing one time for all of them.
 - [Turns](mac/metal/Turns.h) lets every Ashen process on a Mac share the graphics chip with the screen. Each stretch of drawing holds one of six turns until the chip has finished it, and a process that ends gives its turns back.
 - [Agent commands](mac/studio/agent.py) share [quality settings](mac/studio/quality.py) and [render planning](mac/studio/render.py) with Python shots.
+- [Nature](mac/metal/Nature.metal) draws volumes, water and weather. [Fall](mac/metal/Fall.h) moves cloth and [Contact](mac/metal/Contact.h) keeps its layers apart. [Folds](mac/metal/Folds.metal) maps the creases a face makes.
 - [Core shaders](mac/metal/Core.metal) handle direct and indirect light, reflections, grading and PQ conversion. [Core.mm](mac/metal/Core.mm) keeps meshes on the GPU, builds acceleration structures and runs MetalFX.
 - [Sound](mac/studio/sound.py) combines [instruments](mac/studio/orchestra.py), [effects](mac/studio/effects.py) and recordings, then exports a WAV or scores a movie.
-- [Video export](mac/metal/Encode.mm) accepts RGB8 or P010 frames from shots and PNG sequences from Bridge. AVFoundation feeds the hardware encoder.
+- [Video export](mac/metal/Encode.mm) accepts RGB8 for H.264 and SDR HEVC, RGB16 for ProRes 422 and 4444, P010 for HDR and PNG sequences from Bridge. AVFoundation can encode ProRes on the CPU. H.264 and HEVC need a hardware encoder.
 - The full repository retains both complete original release directories. The Bridge launcher verifies their manifests and records access to the seven artwork maps, terrain and native shader file. The original GLSL files are retained for reference.
 
 See [the project overview](README.md) for artwork attribution and links to the original notices and licence terms.

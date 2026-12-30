@@ -12,6 +12,7 @@ On Google Colab and many GPU containers the NVIDIA EGL library is mounted but no
 registered with libglvnd, so EGL quietly falls back to llvmpipe. nvidia_egl_hint()
 spots that case and says how to register it (found by halthinks/ashen-engineX).
 """
+from ctypes.util import find_library
 import functools
 import os
 from pathlib import Path
@@ -43,13 +44,15 @@ def create_standalone_context(*args, **kwargs):
     egl = kwargs["backend"] == "egl"
     if not egl:
         del kwargs["backend"]  # glcontext only knows the name egl and uses X11 without one.
+    elif "libgl" not in kwargs:
+        kwargs["libgl"] = find_library("GL") or find_library("OpenGL")
     try:
         return _original(*args, **kwargs)
     except Exception as exc:
         if egl:
             raise RuntimeError(
-                f"Could not create a headless OpenGL 3.3+ context through EGL ({exc}). "
-                "Install the Mesa EGL drivers, for example: sudo apt install libegl1 libgl1-mesa-dri. "
+                f"Could not create a headless OpenGL context through EGL ({exc}). "
+                "For Mesa on Debian or Ubuntu run sudo apt install libgl1 libegl1 libegl-mesa0 libgl1-mesa-dri. "
                 "See LINUX.md.") from exc
         raise
 

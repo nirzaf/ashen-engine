@@ -1,6 +1,6 @@
 """Read, join and shrink movies and sound. A Mac needs nothing installed for it.
 
-linux/lib/media.py has the same five functions on FFmpeg.
+linux/lib/media.py has the same interface on FFmpeg.
 """
 import ctypes as ct
 from fractions import Fraction
@@ -13,7 +13,7 @@ import shutil
 import numpy as np
 
 from encode import LIBRARY
-from publish import publish, shrink
+from publish import FinishTimeout, failed, publish, shrink
 from studio.schema import Problem
 
 NAMES = {"avc1":"h264", "avc3":"h264", "hvc1":"hevc", "hev1":"hevc", "av01":"av1", "vp09":"vp9", "lpcm":"pcm"}
@@ -37,13 +37,15 @@ def native():
             ("open", out, text, whole, *error),
             ("seek", whole, out, real, *error),
             ("next", whole, out, out, out, *error),
-            ("draw", None, out, whole, whole, out),
+            ("draw", None, out, whole, whole, whole, whole, whole, whole, out),
             ("colour", None, out, whole, whole, out),
             ("close", None, out),
             ("sound", out, text, real, real, out, *error),
-            ("take", ct.c_longlong, out, out),
+            ("read_sound", whole, out, out, whole, *error),
+            ("close_sound", None, out),
             ("join", whole, ct.POINTER(text), whole, text, NEXT, *error),
-            ("copy", whole, text, text, whole, whole, real, whole, *error)):
+            ("copy", whole, text, text, whole, whole, real, whole, *error),
+            ("carry", whole, text, text, text, *error)):
         function = getattr(lib, "ashen_media_"+name)
         function.argtypes, function.restype = args, result
     return lib
@@ -52,8 +54,7 @@ def native():
 def call(name, *args, bad=lambda status: status):
     reason = ct.create_string_buffer(1024)
     result = getattr(native(), "ashen_media_"+name)(*args, reason, len(reason))
-    if bad(result):
-        raise RuntimeError(reason.value.decode(errors="replace"))
+    if bad(result): failed(result, reason)
     return result
 
 
@@ -97,7 +98,10 @@ def anything(function):
 def info(path):
     found = look(path)
     name = found.codec.decode().strip().lower()
-    name = "prores" if name[:2]=="ap" else "aac" if name[:3]=="aac" else NAMES.get(name, name.strip("."))
+    if name.startswith("ap"):
+        name = "prores4444" if name == "ap4h" else "prores"
+    else:
+        name = "aac" if name.startswith("aac") else NAMES.get(name, name.strip("."))
     size = (found.width,found.height)[::-1 if found.turn%2 else 1]
     fps = round(found.fps,5)
     return dict(seconds=found.seconds, width=size[0], height=size[1], fps=int(fps) if fps==int(fps) else fps,
@@ -105,13 +109,19 @@ def info(path):
 
 
 @anything
-def frames(path, width, height, *, at=None, fps=None, gray=False, also=None):
-    """Yield pictures as uint8 arrays: every frame, one per `fps` step, or those on screen at the seconds in `at`.
+def frames(path, width, height, *, at=None, fps=None, gray=False, also=None, deep=False, crop=None):
+    """Yield uint8 pictures or uint16 RGB for ProRes: every frame, one per `fps` step, or those on screen at the seconds in `at`.
     While every frame goes by in gray, `also` can keep a few in colour: (width, height, {second: None}) is filled in."""
     found = look(path)
-    w,h = (height,width) if found.turn%2 else (width,height)
+    x,y,w,h = (0,0,width,height) if crop is None else crop
+    if not (0 <= x < x+w <= width and 0 <= y < y+h <= height):
+        raise ValueError("Crop must lie inside the scaled frame.")
+    # Undo the display rotation on the rectangle before sampling the stored picture.
+    for _ in range(found.turn):
+        x,y,w,h = y,width-x-w,h,w
+        width,height = height,width
     start,end = ct.c_double(), ct.c_double()
-    movie = call("open", os.fsencode(path), gray, bad=lambda handle: not handle)
+    movie = call("open", os.fsencode(path), 1 if gray else 2 if deep else 0, bad=lambda handle: not handle)
 
     def step():
         return call("next", movie, ct.byref(start), ct.byref(end), bad=lambda status: status<0)
@@ -120,8 +130,8 @@ def frames(path, width, height, *, at=None, fps=None, gray=False, also=None):
         return np.ascontiguousarray(np.rot90(image, -found.turn)) if found.turn else image
 
     def draw():
-        image = np.empty((h,w) if gray else (h,w,3), np.uint8)
-        native().ashen_media_draw(movie, w, h, image.ctypes.data)
+        image = np.empty((h,w) if gray else (h,w,3), np.uint16 if deep and not gray else np.uint8)
+        native().ashen_media_draw(movie, width, height, x, y, w, h, image.ctypes.data)
         return upright(image)
 
     def colour(width, height):
@@ -154,18 +164,51 @@ def frames(path, width, height, *, at=None, fps=None, gray=False, also=None):
         native().ashen_media_close(movie)
 
 
+def _sound(path, rate, start, seconds):
+    """Decode once. Another rate goes through one filter piece by piece, each with enough around it that the seams are exact."""
+    own = ct.c_double()
+    held = call("sound", os.fsencode(path), start, seconds, ct.byref(own), bad=lambda handle: not handle)
+    ratio = Fraction(rate)/Fraction(own.value); up, down = ratio.numerator, ratio.denominator
+    room = down*(10*max(up, down)//(up*down)+1); size = down*max(1, 48000//down)
+    rest = np.zeros((room, 2), np.float32)
+    try:
+        while True:
+            samples = np.empty((48000, 2), np.float32)
+            n = call("read_sound", held, samples.ctypes.data, len(samples), bad=lambda n: n < 0)
+            if ratio == 1:
+                if n: yield samples[:n]
+            else:
+                from scipy.signal import resample_poly
+                filtered = lambda part: resample_poly(part, up, down, axis=0, window=("kaiser",8.))[room*up//down:]
+                rest = np.concatenate((rest, samples[:n]))
+                while len(rest) > 2*room+size:
+                    yield filtered(rest[:2*room+size])[:size*up//down]
+                    rest = rest[size:]
+                if n < len(samples) and len(rest) > room: yield filtered(rest)
+            if n < len(samples): return
+    finally:
+        native().ashen_media_close_sound(held)
+
+
+@anything
+def sound_blocks(path, *, start=0, seconds=np.inf):
+    """One second of 48 kHz stereo at a time. Only the last block may be short."""
+    rest = np.empty((0, 2), np.float32)
+    for samples in _sound(path, 48000, start, seconds):
+        rest = np.concatenate((rest, samples)) if len(rest) else samples
+        while len(rest) >= 48000:
+            yield rest[:48000]
+            rest = rest[48000:]
+    if len(rest): yield rest
+
+
 @anything
 def sound(path, rate=48000, *, start=0, seconds=np.inf):
     """All of a file's sound as stereo floats, or `seconds` of it from `start`."""
-    own = ct.c_double()
-    held = call("sound", os.fsencode(path), start, seconds, ct.byref(own), bad=lambda handle: not handle)
-    samples = np.empty((native().ashen_media_take(held,None),2), np.float32)
-    native().ashen_media_take(held, samples.ctypes.data)
-    if len(samples) and own.value != rate:
-        from scipy.signal import resample_poly
-        ratio = Fraction(rate)/Fraction(own.value)
-        samples = resample_poly(samples, ratio.numerator, ratio.denominator, axis=0, window=("kaiser",8.))
-    return samples
+    parts = list(_sound(path, rate, start, seconds))
+    if len(parts) == 1:
+        return parts[0]
+    return np.concatenate(parts) if parts else np.empty((0, 2), np.float32)
 
 
 @anything
@@ -193,9 +236,9 @@ def join(paths, dest, sound=None):
         try:
             call("join", (ct.c_char_p*len(paths))(*map(os.fsencode,paths)), len(paths), os.fsencode(staging),
                  NEXT() if sound is None else following)
-        finally:
-            if error:
-                raise error
+        except RuntimeError as exc:
+            if not error or isinstance(exc, FinishTimeout): raise
+        if error: raise error
 
     publish(dest, write)
 
@@ -210,3 +253,9 @@ def copy(path, dest, *, height, megabytes):
         call("copy", os.fsencode(path), os.fsencode(staging), *size, video, audio)
 
     shrink(info(path), dest, height, megabytes, encode)
+
+
+@anything
+def carry(paths, dest):
+    """The picture of the first movie with the sound of the second, both copied as they are."""
+    publish(dest, lambda staging: call("carry", *map(os.fsencode, paths), os.fsencode(staging)))

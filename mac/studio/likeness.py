@@ -8,6 +8,9 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
+from .crew import hands
+from .threads import together
+
 MIRROR = np.array([-1., 1, 1])
 
 
@@ -87,7 +90,6 @@ class Warp:
 
     def moved(self, p, n=None, chunk=30000):
         """Points after the change, and their normals when given."""
-        from concurrent.futures import ThreadPoolExecutor
         c, w, k = self.plain(); c32, k2 = (c/w[:, None]).astype("f4"), 1/w**2
         heavy = k.astype("f4"), (k[:, :, None]*(c*k2[:, None])[:, None]).reshape(-1, 9).astype("f4"), (k*k2[:, None]).astype("f4")
         even = np.ptp(w) == 0
@@ -104,8 +106,7 @@ class Warp:
             J = np.eye(3, dtype="f4")+2*((f @ heavy[1]).reshape(-1, 3, 3)-(f @ heavy[2])[:, :, None]*q[:, None])
             m = np.stack([np.cross(J[:, :, (i+1) % 3], J[:, :, (i+2) % 3]) for i in range(3)], -1); t = np.einsum("nij,nj->ni", m, n[j])     # cofactors carry normals
             return out, t/np.maximum(np.linalg.norm(t, axis=1, keepdims=True), 1e-12)
-        with ThreadPoolExecutor() as pool:
-            done = list(pool.map(one, np.array_split(np.arange(len(p)), len(p)//chunk+1)))
+        done = together(one, np.array_split(np.arange(len(p)), len(p)//chunk+1))
         return np.concatenate([d[0] for d in done]), None if n is None else np.concatenate([d[1] for d in done])
 
     def __call__(self, p):
@@ -276,12 +277,11 @@ def seen(lens, meshes, place=lambda p: p, grow=1):
     w, h = (int(v) for v in lens.size); deep = np.full(w*h, np.inf); who = np.full((w*h, 2), -1)
     for k, p in enumerate(meshes):
         q = place(p); px = np.floor(lens.project(q)).astype(int); d = np.linalg.norm(q-lens.eye, axis=1)
-        for i in range(-(grow//2), grow-grow//2):
-            for j in range(-(grow//2), grow-grow//2):
-                x, y = px[:, 0]+i, px[:, 1]+j; ok = np.flatnonzero((x >= 0) & (x < w) & (y >= 0) & (y < h)); at = y[ok]*w+x[ok]
-                order = ok[np.lexsort((d[ok], at))]; cell = y[order]*w+x[order]; first = np.r_[True, cell[1:] != cell[:-1]]
-                order, cell = order[first], cell[first]; win = d[order] < deep[cell]-1e-9
-                deep[cell[win]] = d[order[win]]; who[cell[win], 0] = k; who[cell[win], 1] = order[win]
+        def nearest(way):
+            x, y = px[:, 0]+way[0], px[:, 1]+way[1]; ok = np.flatnonzero((x >= 0) & (x < w) & (y >= 0) & (y < h)); at = y[ok]*w+x[ok]
+            order = ok[np.lexsort((d[ok], at))]; cell = y[order]*w+x[order]; first = np.r_[True, cell[1:] != cell[:-1]]; return order[first], cell[first]
+        for order, cell in together(nearest, [(i, j) for i in range(-(grow//2), grow-grow//2) for j in range(-(grow//2), grow-grow//2)]):
+            win = d[order] < deep[cell]-1e-9; deep[cell[win]] = d[order[win]]; who[cell[win], 0] = k; who[cell[win], 1] = order[win]
     return who.reshape(h, w, 2), deep.reshape(h, w)
 
 
@@ -312,7 +312,7 @@ def borders(lens, meshes, who, deep, only=None, gap=.012, reach=2.5):
         if len(X) == 0: continue
         m = blur(own | (deep < far-gap), 1.8, output=float); g = -np.stack((np.gradient(m, axis=1)[Y, X], np.gradient(m, axis=0)[Y, X]), 1); g /= np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-9)
         px = lens.project(meshes[k]); d = np.linalg.norm(meshes[k]-lens.eye, axis=1); near = cKDTree(px)
-        for x, y, n, i in zip(X, Y, g, near.query_ball_point(np.stack((X, Y), 1)+.5, reach, workers=-1)):
+        for x, y, n, i in zip(X, Y, g, near.query_ball_point(np.stack((X, Y), 1)+.5, reach, workers=hands())):
             i = np.array(i); i = i[d[i] < far[y, x]+gap] if len(i) else i
             if len(i):
                 j = i[((px[i]-(x+.5, y+.5)) @ n-.35*np.abs((px[i]-(x+.5, y+.5)) @ [-n[1], n[0]])).argmax()]; out.append((k, j, *px[j], *n))
@@ -323,7 +323,7 @@ def agree(at, out, step, clear, reach=9., least=.03, close=1.6):
     """Keep only the steps their neighbours along the edge would also take. Returns a trust per step."""
     from scipy.spatial import cKDTree
     t = cKDTree(at); trust = np.zeros(len(at))
-    for i, near in enumerate(t.query_ball_point(at, reach, workers=-1)):
+    for i, near in enumerate(t.query_ball_point(at, reach, workers=hands())):
         near = np.array(near); near = near[(out[near] @ out[i] > .8) & (clear[near] > least)]
         if clear[i] > least and len(near) > 4:
             trust[i] = np.clip(1.5-abs(step[i]-np.median(step[near]))/close, 0, 1)
@@ -401,7 +401,7 @@ class Paint:
         """The colour at each point. It fades to nothing past `reach`."""
         if self.tree is None:
             return np.zeros((len(p), 3))
-        d, i = self.tree.query(p, 4, workers=-1); w = 1/(d+self.reach*.02)**2; near = np.clip(2-d[:, 0]/self.reach, 0, 1)
+        d, i = self.tree.query(p, 4, workers=hands()); w = 1/(d+self.reach*.02)**2; near = np.clip(2-d[:, 0]/self.reach, 0, 1)
         return (self.colour[i]*w[..., None]).sum(1)/w.sum(1, keepdims=True)*(near*near*(3-2*near))[:, None]
 
 

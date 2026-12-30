@@ -26,6 +26,7 @@ Use ./run.sh full --help for the available camera and output options.
   ./run.sh agent capabilities                Probe GL, software codecs and NVENC
   ./run.sh agent preview halo --quality high --at 1.5
   ./run.sh agent render daybreak --size 4k --fps 60 --quality film --codec h264 --resume
+  ./run.sh agent sculpt sam --start person   Make a person, a creature or anything from scratch
   ./run.sh agent serve                       Local MCP over stdio
 
   ./run.sh core render meridian --output takes/meridian.png
@@ -60,29 +61,9 @@ case "$machine" in
         exit 1 ;;
 esac
 
+built() { true; }
 env_dir=.venv-linux
-library=.build/libashen_linux.so
-sources=(mac/metal/Cloth.cpp mac/metal/Clay.cpp linux/native/bend.cpp linux/native/picture.cpp)
-headers=(linux/native/simd/simd.h linux/native/dispatch/dispatch.h)
-flags=(-std=c++17 -O3 -shared -fPIC -pthread -Wno-unknown-pragmas -Ilinux/native)
-native_key() { printf '%s\n' "${flags[@]}" "$(sha256sum "${sources[@]}" "${headers[@]}")" | sha256sum; }
-built() {
-    [[ -f "$library" && "$(native_key)" == "$(cat .build/linux-compiler.key 2>/dev/null)" ]]
-}
-build() {
-    local cxx temporary
-    cxx=$(command -v g++ || command -v clang++ || true)
-    if [[ -z "$cxx" ]]; then
-        echo "Install g++ or clang++ to build the native Linux cloth, sculpt and skeletal library." >&2
-        return 1
-    fi
-    echo "Building the native Linux cloth/sculpt/skeletal library…" >&2
-    temporary="$PWD/$fresh/libashen_linux.so"
-    "$cxx" "${flags[@]}" "${sources[@]}" -o "$temporary"
-    mv "$temporary" "$library"
-    native_key > .build/linux-compiler.key
-}
 lock=linux.lock
 source mac/setup.sh
 [[ $command != update ]] || exec "$python" -I -B mac/studio/update.py "${@:2}"
-exec "$python" -I -B linux/main.py "$@"
+exec "$python" -I -B -X thread_inherit_context=1 linux/main.py "$@"

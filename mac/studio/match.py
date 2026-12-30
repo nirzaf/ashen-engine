@@ -8,6 +8,9 @@ import numpy as np
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
+from . import crew
+from .threads import batches, together
+
 MIRROR = np.array([-1., 1, 1])
 
 
@@ -152,14 +155,6 @@ def solve(pictures, skin, wide, twin=True, stiff=.5, rounds=16, tell=False, deep
     return shape, views, signs
 
 
-def shared(work, items):
-    """Do a thing for every item, on all cores."""
-    from concurrent.futures import ThreadPoolExecutor
-    items = list(items)
-    if len(items) < 2: return [work(i) for i in items]
-    with ThreadPoolExecutor() as pool: return list(pool.map(work, items))
-
-
 class Mover:
     """Everything that moves what is already there: the change of shape a picture asked for, then the pushes."""
 
@@ -169,7 +164,7 @@ class Mover:
 
     def __call__(self, p):
         p = np.asarray(p); many = p.ndim == 2 and len(p) > 60000
-        if many: return np.concatenate(shared(self, (p[i:i+30000] for i in range(0, len(p), 30000))))
+        if many: return np.concatenate(together(lambda s: self(p[s]), batches(len(p))))
         for q in self.steps: p = q(p)
         return np.asarray(p, float).reshape(-1, 3)
 
@@ -180,29 +175,27 @@ class Mover:
 
     def many(self, p, run=None, step=.25):
         """For millions of points: worked out on a grid, then read from it. With `run`, also where each direction goes."""
-        from concurrent.futures import ThreadPoolExecutor
         lo = p.min(0)-2*step; n = np.ceil((p.max(0)+2*step-lo)/step).astype(int)+1; axes = [lo[k]+step*np.arange(n[k]) for k in range(3)]
         plane = lambda x: (lambda g: (self(g)-g).astype("f4"))(np.stack(np.meshgrid([x], axes[1], axes[2], indexing="ij"), -1).reshape(-1, 3))
-        with ThreadPoolExecutor() as pool:
-            G = np.stack(list(pool.map(plane, axes[0]))).reshape(-1, 3); dy, dx = n[2], n[1]*n[2]
-            def read(q):
-                v = (q-lo.astype("f4"))/np.float32(step); i = v.astype("i4"); f = v-i; g = 1-f; k = i[:, 0]*dx+i[:, 1]*dy+i[:, 2]; out = 0
-                for a, wa in ((0, g[:, 0]), (dx, f[:, 0])):
-                    for b, wb in ((0, g[:, 1]), (dy, f[:, 1])):
-                        w = wa*wb; out = out+G[k+a+b]*(w*g[:, 2])[:, None]+G[k+a+b+1]*(w*f[:, 2])[:, None]
-                return out
-            def one(s):
-                q = p[s].astype("f4"); a = q+read(q)
-                if run is None: return a, None
-                t = run[s]; b = q+t*np.float32(.05); b = b+read(b)-a; return a, b/np.maximum(np.linalg.norm(b, axis=1, keepdims=True), 1e-9)
-            done = list(pool.map(one, [slice(i, i+200000) for i in range(0, len(p), 200000)]))
+        G = np.stack(together(plane, axes[0])).reshape(-1, 3); dy, dx = n[2], n[1]*n[2]
+        def read(q):
+            v = (q-lo.astype("f4"))/np.float32(step); i = v.astype("i4"); f = v-i; g = 1-f; k = i[:, 0]*dx+i[:, 1]*dy+i[:, 2]; out = 0
+            for a, wa in ((0, g[:, 0]), (dx, f[:, 0])):
+                for b, wb in ((0, g[:, 1]), (dy, f[:, 1])):
+                    w = wa*wb; out = out+G[k+a+b]*(w*g[:, 2])[:, None]+G[k+a+b+1]*(w*f[:, 2])[:, None]
+            return out
+        def one(s):
+            q = p[s].astype("f4"); a = q+read(q)
+            if run is None: return a, None
+            t = run[s]; b = q+t*np.float32(.05); b = b+read(b)-a; return a, b/np.maximum(np.linalg.norm(b, axis=1, keepdims=True), 1e-9)
+        done = together(one, batches(len(p)))
         return np.concatenate([d[0] for d in done]), None if run is None else np.concatenate([d[1] for d in done])
 
 
 def lay(view, px, head, middle, lift):
     """Lay pixels on a round thing: where the line of sight first comes within `lift` of it, or passes it closest."""
     from scipy.spatial import cKDTree
-    v = head-middle; far = np.linalg.norm(v, axis=1); tree = cKDTree(v/far[:, None]); a, s = view.line(px); t = np.arange(-24, 24, .1); p = a[:, None]+s[:, None]*t[None, :, None]-middle; d = np.linalg.norm(p, axis=2); e, i = tree.query((p/d[..., None]).reshape(-1, 3), 4, workers=-1)
+    v = head-middle; far = np.linalg.norm(v, axis=1); tree = cKDTree(v/far[:, None]); a, s = view.line(px); t = np.arange(-24, 24, .1); p = a[:, None]+s[:, None]*t[None, :, None]-middle; d = np.linalg.norm(p, axis=2); e, i = tree.query((p/d[..., None]).reshape(-1, 3), 4, workers=crew.hands())
     over = d-((far[i]/(e+.02)).sum(1)/(1/(e+.02)).sum(1)).reshape(d.shape)-np.asarray(lift, float)[:, None]; hit = over <= 0; k = np.where(hit.any(1), hit.argmax(1), over.argmin(1)); return p[np.arange(len(k)), k]+middle
 
 
@@ -295,10 +288,10 @@ def colours(pictures, views, parts, shape, marks, mid, wide, lead, flat=(), know
         t = np.minimum(sure[n]*1.15, 1); c = sum_[n]/np.maximum(held[n], 1e-9)[:, None]; k = np.flatnonzero(t > .6)
         if len(k) < 50: continue
         if n == lead or whole and not -11.9 < parts[n][3] < -10.9:       # the side no picture shows borrows from its twin
-            need = np.flatnonzero(t < .6); need = need if whole else need[np.linalg.norm(rest[n][need]-mid, axis=1) < wide]; gap, i = cKDTree(p[k]*MIRROR).query(p[need], workers=-1); b = ease(1.5-gap/(1. if whole else .012*wide))*ease(1-t[need]/.6); c[need] = c[need]*(1-b[:, None])+c[k[i]]*b[:, None]; t[need] = np.maximum(t[need], b)
+            need = np.flatnonzero(t < .6); need = need if whole else need[np.linalg.norm(rest[n][need]-mid, axis=1) < wide]; gap, i = cKDTree(p[k]*MIRROR).query(p[need], workers=crew.hands()); b = ease(1.5-gap/(1. if whole else .012*wide))*ease(1-t[need]/.6); c[need] = c[need]*(1-b[:, None])+c[k[i]]*b[:, None]; t[need] = np.maximum(t[need], b)
         if n == lead and not whole:                                      # behind glasses, and past the last named place, a picture tells little: there skin is as it is beside it
             open_ = np.flatnonzero((t > .6) & (vague < .02) & ~behind); need = np.flatnonzero(((behind & (t < .9)) | (vague > .02)) & (np.linalg.norm(rest[n]-mid, axis=1) < wide))
-            if len(open_) > 500 and len(need): open_ = open_[np.random.default_rng(0).permutation(len(open_))[:60000]]; gap, i = cKDTree(rest[n][open_]).query(rest[n][need], k=48, workers=-1); g = np.exp(-.5*((gap-gap[:, :1])/(.035*wide))**2); g /= g.sum(1, keepdims=True); by = np.einsum("nk,nkj->nj", g, c[open_][i]); b = ease(1.5-gap[:, 0]/(.16*wide))*np.where(behind[need], 1-ease((t[need]-.5)/.4), ease((vague[need]-.02)/.06)); c[need] = c[need]*(1-b[:, None])+by*b[:, None]; t[need] = np.maximum(t[need], b)
+            if len(open_) > 500 and len(need): open_ = open_[np.random.default_rng(0).permutation(len(open_))[:60000]]; gap, i = cKDTree(rest[n][open_]).query(rest[n][need], k=48, workers=crew.hands()); g = np.exp(-.5*((gap-gap[:, :1])/(.035*wide))**2); g /= g.sum(1, keepdims=True); by = np.einsum("nk,nkj->nj", g, c[open_][i]); b = ease(1.5-gap[:, 0]/(.16*wide))*np.where(behind[need], 1-ease((t[need]-.5)/.4), ease((vague[need]-.02)/.06)); c[need] = c[need]*(1-b[:, None])+by*b[:, None]; t[need] = np.maximum(t[need], b)
         y = bright_(own); usual_ = np.median(c[k], 0)
         if -11.9 < parts[n][3] < -10.9: c = c*np.clip(y/max(np.median(y), 1e-3), .4, 2.2)[:, None].astype("f4")      # a strand is finer than any picture: it keeps its own streak
         if whole: zs = np.linspace(p[:, 2].min(), p[:, 2].max(), 16); g = np.exp(-.5*((p[k, 2][:, None]-zs)/4)**2)+1e-6; few = .02*len(k); usual_ = (g.T @ c[k]+few*usual_)/(g.sum(0)[:, None]+few); usual_ = np.stack([np.interp(p[:, 2], zs, usual_[:, j]) for j in range(3)], 1)
@@ -450,8 +443,8 @@ class Girth:
     def named(self, g): return {n: [round(float(v)+1, 3) for v in g[self.first[n]:self.first[n]+k]] for n, k in GIRTHS.items()}
     def __call__(self, p, bind, sizes):
         p = np.asarray(p); g = self.spread(sizes); out = p.copy()
-        def some(i): out[i:i+50000] += np.einsum("nkj,k->nj", self.rows(p[i:i+50000].astype(float), bind[i:i+50000]), g).astype(p.dtype)
-        shared(some, range(0, len(p), 50000)); return out
+        def some(s): out[s] += np.einsum("nkj,k->nj", self.rows(p[s].astype(float), bind[s]), g).astype(p.dtype)
+        together(some, batches(len(p))); return out
 
 
 def flesh(points, normals, bind, girth, shots, tall, rounds=8, tell=False):

@@ -521,15 +521,21 @@ const char *ashen_fonts() {
     @autoreleasepool {
         static std::string all;
         std::lock_guard<std::mutex> lock(door);
-        if (all.empty()) for (NSArray *one in listFonts()) {
+        if (!all.empty()) return all.c_str();
+        NSArray *every = listFonts();
+        std::vector<std::string> rows(every.count);
+        std::string *row = rows.data();
+        dispatch_apply(every.count, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^(size_t i) { @autoreleasepool {
+            NSArray *one = every[i];
             auto d = (__bridge CTFontDescriptorRef)one[0];
             auto word = [&](CFStringRef key) { NSString *s = CFBridgingRelease(CTFontDescriptorCopyAttribute(d, key)); return s ?: @""; };
             NSDictionary *traits = CFBridgingRelease(CTFontDescriptorCopyAttribute(d, kCTFontTraitsAttribute));
             NSString *family = [one[1] length] ? one[1] : word(kCTFontFamilyNameAttribute), *style = word(kCTFontStyleNameAttribute);
             NSString *full = [one[1] length] ? [NSString stringWithFormat:@"%@ %@", family, style] : word(kCTFontDisplayNameAttribute);
-            all += [NSString stringWithFormat:@"%@\t%@\t%@\t%@\t%g\t%g\t%g\n", family, style, full, word(kCTFontNameAttribute),
+            row[i] = [NSString stringWithFormat:@"%@\t%@\t%@\t%@\t%g\t%g\t%g\n", family, style, full, word(kCTFontNameAttribute),
                     [traits[(id)kCTFontWeightTrait] doubleValue], [traits[(id)kCTFontSlantTrait] doubleValue], [traits[(id)kCTFontWidthTrait] doubleValue]].UTF8String;
-        }
+        }});
+        for (const auto &one : rows) all += one;
         return all.c_str();
     }
 }
@@ -547,6 +553,14 @@ int ashen_font(int k, double *em) {
         const int at = keep(sized);
         CFRelease(font), CFRelease(sized);
         return at;
+    }
+}
+
+// The file a font lies in, for whoever has to know when it changes. Nothing for one without a file.
+void ashen_font_file(int k, char *path, int most) {
+    @autoreleasepool {
+        NSURL *file = CFBridgingRelease(CTFontCopyAttribute(held(k), kCTFontURLAttribute));
+        if (![file getFileSystemRepresentation:path maxLength:most]) *path = 0;
     }
 }
 

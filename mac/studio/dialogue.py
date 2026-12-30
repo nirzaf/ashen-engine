@@ -9,6 +9,7 @@ import tempfile
 import numpy as np
 import media
 
+from .filters import band
 from .orchestra import RATE
 from .schema import Problem
 
@@ -121,15 +122,13 @@ def duck(blocks, dialogue, depth):
 
 def impulse(room, seed):
     """A small room or a longer hall with distinct left and right reflections."""
-    from scipy.signal import butter, sosfilt
     hall = room=="hall"
     delay,rt60 = (.026,1.46) if hall else (.006,.34)
     t = np.arange(round(rt60*RATE))/RATE
     rng = np.random.default_rng(seed)
     ir = np.empty((len(t),2))
     for side in range(2):
-        tail = sosfilt(butter(2,[110,4800],btype="bandpass",fs=RATE,output="sos"),
-                       rng.standard_normal(len(t)))
+        tail = band(rng.standard_normal(len(t)),110,4800,RATE)
         tail *= np.clip((t-delay*2)/.012,0,1)*np.exp(-6.91*t/rt60)
         tail *= (.21 if hall else .09)/np.linalg.norm(tail)
         for i,scale in enumerate((1,1.48,2.16,3.39,4.11)):
@@ -141,7 +140,6 @@ def impulse(room, seed):
 
 def finish(blocks, spec):
     """Mix phrases one block at a time. Carry speech and reflections across boundaries."""
-    from scipy.signal import oaconvolve
     room = spec.get("room","dry")
     ir = impulse(room,spec.get("sound_seed",633)) if room!="dry" else None
     tail = None
@@ -164,6 +162,7 @@ def finish(blocks, spec):
             if hi==stop:
                 del pending[i]
         if ir is not None:
+            from scipy.signal import oaconvolve
             reflections = oaconvolve(.83*block+.17*block[:,::-1],ir,axes=0)
             if tail is not None:
                 reflections[:len(tail)] += tail

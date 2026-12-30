@@ -12,6 +12,7 @@ from scipy.spatial.transform import Rotation
 
 from . import eyes
 from .spectacles import Lines, seen
+from .threads import batches, together
 
 JAW = eyes.PART == 0
 smooth = lambda a, b, x: (lambda t: t*t*(3-2*t))(np.clip((x-a)/(b-a), 0, 1))
@@ -35,9 +36,10 @@ def plain():
     edge = np.array([[6.9, 6.2, 1.2], [6.75, 5.8, -.7], [6.35, 5.0, -2.4], [5.75, 4.1, -3.7], [5.1, 3.5, -4.9], [4.3, 2.9, -5.8], [3.1, 2.2, -6.7], [1.65, 1.4, -7.3], [0, .9, -7.5]]); d, j = cKDTree(P).query(np.concatenate((edge, (edge[:-1]*[-1, 1, 1])[::-1]))); return P, N, P[j]
 
 
-def bent(face, marks, pictures, views, rounds=8, tell=lambda *a: None, soft=30.):
+def bent(face, marks, pictures, views, rounds=8, tell=lambda *a: None, soft=30., covers=None):
     """The plain face, bent to this one. `face` holds roughly where its marks are, `marks` the pixels of all of them in every picture that shows it.
     It is stretched as a whole first, both halves alike, and gives way in broad bends only, so it stays a face whatever the pictures disagree on.
+    `covers` says where glasses are in each picture. Until they are found the outline is not believed at the height of the eyes. Once they are, all of it is but theirs.
     Returns places, which way each faces and how much each is to be believed."""
     from . import around as A
     P, N, J = plain(); a, b = A.FACE-A.FACE.mean(0), face-face.mean(0); U, D, Vt = np.linalg.svd(b.T @ a); R = U @ np.diag([1, 1, np.sign(np.linalg.det(U @ Vt))]) @ Vt; s = D.sum()/(a*a).sum(); o = face.mean(0); put = lambda p: s*(p-A.FACE.mean(0)) @ R.T+o; P = P-A.FACE.mean(0); J = J-A.FACE.mean(0)
@@ -55,6 +57,9 @@ def bent(face, marks, pictures, views, rounds=8, tell=lambda *a: None, soft=30.)
     names = [k for k in pictures if k in marks or 18 <= abs(A.side_now(views[k])) <= 100]; x = np.zeros(3*size+6); own = {k: np.zeros(4) for k in names}; total = 3*size+6; T = {k: A.seen_marks(pictures[k], marks[k][A.MARKS]) for k in marks}
     def shape(x): return all_+np.einsum("pcj,cj->pc", K, x[:3*size].reshape(3, size))+stretch @ x[3*size:]
     world = lambda p: s*p @ R.T+o; dn = lambda i, Jp: np.concatenate([(Jp @ (s*R))[:, :, c, None]*K[i][:, c][:, None] for c in range(3)]+[(Jp @ (s*R)) @ stretch[i]], 2)
+    def bare_(name, u, h):                                               # how much an outline is one of skin
+        if covers is None: return smooth(.9, 1.7, np.abs(h-3.2))
+        return covers[name].bare(u)
     for r in range(rounds):
         now = world(shape(x)); H, y = H0.copy(), -H0 @ x; more, off = {}, {}
         for name in names:
@@ -76,10 +81,14 @@ def bent(face, marks, pictures, views, rounds=8, tell=lambda *a: None, soft=30.)
             if abs(side) >= 18:                                          # the profile, or the far cheek of a face turned away
                 i = np.flatnonzero((N @ (R.T @ v.eye) > -.35) & (N @ (R.T @ v.eye) < .55) & (P[:, 1] < 5) & (P[:, 2] > -10.5) & (P[:, 2] < 7)); bare = Nudged(lambda p, v=v, z=z: (lambda u: (u-mid) @ np.array([[1+z[0], -z[1]], [z[1], 1+z[0]]]).T+mid+z[2:]*big)(v(p)), v.v); at, rim, way, e = A.edges(q, bare, now[i], None, 2.5)
                 if len(at) > 8:
-                    h = P[i[at]][:, 2]; way = way/np.maximum(np.linalg.norm(way, axis=1, keepdims=True), 1e-6); edge = abs(side) > 72; glass = smooth(.9, 1.7, np.abs(h-3.2)); t = (1.6 if edge else .5)*fine*smooth(-9, -7.4, h)*(1-smooth(4.6, 6, h))*glass/np.sqrt(1+(e/.5)**2)*np.sqrt(60/max(len(e), 60)); add(i[at], way, -e, t); off.setdefault(name, []).append(("edge", round(float(np.average(np.abs(e), weights=t+1e-9)), 2)))
+                    h = P[i[at]][:, 2]; way = way/np.maximum(np.linalg.norm(way, axis=1, keepdims=True), 1e-6); edge = abs(side) > 72; glass = bare_(name, rim, h); t = (1.6 if edge else .5)*fine*smooth(-9, -7.4, h)*(1-smooth(4.6, 6, h))*glass/np.sqrt(1+(e/.5)**2)*np.sqrt(60/max(len(e), 60)); add(i[at], way, -e, t); off.setdefault(name, []).append(("edge", round(float(np.average(np.abs(e), weights=t+1e-9)), 2)))
                 if edge:                                                 # and its middle line itself, down into the hollows
                     i = mid_; rim, out = q.rim, q.way/np.maximum(np.linalg.norm(q.way, axis=1, keepdims=True), 1e-6); u = seen(i)[0]; d, j = cKDTree(rim).query(u); e = ((rim[j]-u)*out[j]).sum(1)/big; Nw = np.stack((N[i] @ (R.T @ v.turn[0]), -(N[i] @ (R.T @ v.turn[2]))), 1); same = (Nw*out[j]).sum(1); h = P[i][:, 2]
-                    t = 2.2*fine*smooth(.2, .6, same)*smooth(-8.4, -7.6, h)*(1-smooth(4.6, 6, h))*smooth(1.3, 2.2, np.abs(h-3.2))/np.sqrt(1+(d/big/.6)**2)*np.sqrt(60/max(len(i), 60)); add(i, out[j], e, t); off[name].append(("line", round(float(np.average(np.abs(e), weights=t+1e-9)), 3)))
+                    t = 2.2*fine*smooth(.2, .6, same)*smooth(-8.4, -7.6, h)*(1-smooth(4.6, 6, h))*(smooth(1.3, 2.2, np.abs(h-3.2)) if covers is None else bare_(name, rim[j], h))/np.sqrt(1+(d/big/.6)**2)*np.sqrt(60/max(len(i), 60)); add(i, out[j], e, t); off[name].append(("line", round(float(np.average(np.abs(e), weights=t+1e-9)), 3)))
+                    if covers is not None and q.close and r:             # behind a lens no outline shows it, but its edge is drawn there and goes on from the tip upwards, until a rim crosses it
+                        a = np.argsort(h); z_ = np.arange(-.4, 5, .08); c = np.stack([gaussian_filter1d(np.interp(z_, h[a], u[a, k]), 2, mode="nearest") for k in (0, 1)], 1); g = np.gradient(c, axis=0); g = np.stack((-g[:, 1], g[:, 0]), 1)/np.maximum(np.linalg.norm(g, axis=1, keepdims=True), 1e-6); g *= np.sign((g @ Nw.mean(0)).sum()); s_ = np.arange(-.6, .41, .04); L = covers[name].lines
+                        says = gaussian_filter1d(np.stack([L.runs(c+g*b*big, .05) for b in s_]), 4, axis=1, mode="nearest"); k = (says-.5*(s_[:, None]/.6)**2).argmax(0); much = np.clip(says[k, np.arange(len(z_))], 0, 1); out_ = covers[name].bare(c); much = np.minimum.accumulate(smooth(.4, .65, much))*(1-out_); some = np.interp(h, z_, much, 0, 0)*smooth(.2, .6, same); at = np.stack([np.interp(h, z_, g[:, e_]) for e_ in (0, 1)], 1); rest = np.median(s_[k][out_ > 0]) if out_.any() else 0.; lift = np.interp(h, z_, gaussian_filter1d(s_[k], 2, mode="nearest")-rest)
+                        add(i, at, lift, 6*fine*some*np.sqrt(60/max(len(i), 60))); off[name].append(("behind", round(float(much.mean()), 2)))
             if not rows: continue
             G, y_ = np.concatenate(rows), np.concatenate(want); G, V = G[:, :total], G[:, total:]; prior = np.array([.03, .04, .25, .25])**-2.*.5; M = np.linalg.inv(V.T @ V+np.diag(prior)); c = V.T @ y_-prior*z; B = G.T @ V; H += G.T @ G-B @ M @ B.T; y += G.T @ y_-B @ (M @ c); more[name] = M, c, B
         d = np.linalg.solve(H+1e-6*np.eye(total), y); x = x+d
@@ -144,6 +153,53 @@ def before_ears(shape, marks, pictures, views):
     best = [y for f, y in far if f == min(far)[0]]; return float(np.median(best)) if far else None
 
 
+def column(field, middle, front, chin):
+    """How far places lie outside the neck, taken straight up from where it is thinnest below a chin. None where there is no neck."""
+    x, y = np.meshgrid(np.arange(-12, 12, .2)+middle, np.arange(-2, 26, .2)+front, indexing="ij"); cuts = [field(np.c_[x.ravel(), y.ravel(), 0*x.ravel()+z]).reshape(x.shape) for z in np.arange(chin-5, chin-.6, .4)]; cuts = [c for c in cuts if (c < 0).sum() > 50]
+    if not cuts: return None
+    thin = min(cuts, key=lambda c: (c < 0).sum()); thin = np.where(thin < 0, -distance_transform_edt(thin < 0), distance_transform_edt(thin >= 0))*.2; return lambda p: map_coordinates(thin, [(p[:, 0]-x[0, 0])/.2, (p[:, 1]-y[0, 0])/.2], order=1, mode="nearest")
+
+
+def drawn(q, view, m):
+    """The line of a jaw as one picture draws it before the neck: near its marks, where light goes over into shade. Its places, which way is down from each, and how plainly it is drawn there."""
+    big = np.exp(view.v[3]); c = m[JAW].astype(float); s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))]; e = np.arange(0, s[-1], .1*big); B = np.arange(-.6, 1.6, .05); step = np.arange(-4, 5)
+    if len(e) < 20: return None
+    def down(c): w = np.gradient(c, axis=0); w = np.stack((-w[:, 1], w[:, 0]), 1)/np.maximum(np.linalg.norm(w, axis=1, keepdims=True), 1e-9); return w*np.sign(((c-m.mean(0))*w).sum())
+    c = gaussian_filter1d(np.stack([np.interp(e, s, c[:, a]) for a in (0, 1)], 1), 8, axis=0, mode="nearest"); way = down(c); light = np.asarray(q.rgb, float).sum(2); light = np.log(gaussian_filter(light/max(light.max(), 1e-6), .06*big)+.02)
+    u = c[:, None]+way[:, None]*B[None, :, None]*big; fall = gaussian_filter1d(-np.gradient(map_coordinates(light, [u[..., 1]-.5, u[..., 0]-.5], order=1, mode="nearest"), axis=1), 1.5, axis=0); S = fall-.004*np.abs(B-.25); best, back = S[0].copy(), []
+    for a in range(1, len(S)): to = np.stack([np.r_[np.full(max(k, 0), -9.), best[max(-k, 0):len(best)-max(k, 0)], np.full(max(-k, 0), -9.)]-.01*k*k for k in step]); j = to.argmax(0); back.append(np.arange(len(best))-step[j]); best = to.max(0)+S[a]
+    at = [int(best.argmax())]
+    for b in back[::-1]: at.append(int(np.clip(b[at[-1]], 0, len(best)-1)))
+    at = np.array(at[::-1]); plain = gaussian_filter1d(fall[np.arange(len(c)), at], 4, mode="nearest"); c = c+way*(gaussian_filter1d(B[at], 2.)*big)[:, None]; return c, down(c), plain
+
+
+def undercut(field, shape, marks, pictures, views, face, tell=lambda *a: None, soft=.5):
+    """Before a neck no outline shows where a head ends, so between the outlines a second chin hangs below the first. But the line of the jaw is drawn there, and it is an outline too: what lies below it in any picture that draws it plainly is no part of the head.
+    Only the neck goes on there. A round edge is in shade before it ends, but how low the chin comes is known from beside, so every line is first let down until it runs under that. Pictures from about the same side agree on it before they are heard."""
+    from . import around as A
+    lines, sides = {}, {}
+    for k, l in zip(some := [k for k in marks if k in pictures and pictures[k].close and not pictures[k].over], together(lambda k: drawn(pictures[k], views[k], marks[k]), some)):
+        if l is not None and (l[2] > .06).mean() > .2: lines[k] = l; sides.setdefault(int(((A.side_now(views[k])+195) % 360)//30), []).append(k)
+    if len(sides) < 2: return
+    chin = face[:, 2].min(); mid = np.array([face[:, 0].mean(), face[:, 1].mean()+9]); neck = (lambda p: field.collar.neck(p)[0]) if field.collar is not None else column(field, mid[0], face[:, 1].min(), chin)
+    if neck is None: return
+    box = A.Grid((*(mid-[9.5, 13]), chin-2.5), (*(mid+[9.5, 3]), chin+7.5), .25); p = box.at.astype(float); v = p[:, :2]-(mid if field.collar is None else field.collar.mid); v = v/np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-6)
+    tip = np.concatenate([A.Grid.skin(g, F) for g, F in ([field.near] if field.near is not None else [field.body])]); tip = tip[(np.abs(tip[:, 0]-mid[0]) < 1.2) & (np.abs(tip[:, 2]-chin) < 2) & (tip[:, 1] < face[:, 1].min()+6)]; tip = tip[neck(tip) > 1]
+    def under(k, p): c, down, _ = lines[k]; u = pictures[k].on(views[k](p)); j = cKDTree(c).query(u)[1]; return ((u-c[j])*down[j]).sum(1)/np.exp(views[k].v[3]), j
+    low = {k: float(np.clip(np.quantile(under(k, tip)[0], .95), 0, 1)) if len(tip) > 20 else 0. for k in lines}
+    def below(k):
+        c, down, plain = lines[k]; far, j = under(k, p); end = np.minimum(j, len(c)-1-j); toward = v @ views[k].eye[:2]
+        far = far-low[k]-2.5*(1-smooth(.45, .75, down[j, 1]))-1.5*(1-smooth(-.1, .35, toward))-1.5*(1-smooth(3, 12, end))-1.5*(1-smooth(.02, .035, plain[j])); return np.where((end > 2) & (toward > -.2), far, -9)
+    far = dict(zip(lines, together(below, lines))); cut = np.full(len(p), -9.)
+    for some in sides.values():
+        f = np.stack([far[k] for k in some]); f = np.where(f > -8, f, np.nan); has = np.isfinite(f).any(0); f[0, ~has] = -9; cut = np.maximum(cut, np.nanmedian(f, 0))
+    turn = np.abs(np.degrees(np.arctan2(v[:, 0], -v[:, 1]))); near = (1-smooth(2.5, 4, cKDTree(shape[0][shape[2] > .3]).query(p)[0]))*(1-smooth(82, 104, turn))*smooth(chin-1.6, chin-1, p[:, 2]); cut = gaussian_filter(np.clip(cut-.08, -1, 2).reshape(box.n), .25/box.h); d = neck(p).reshape(box.n)
+    h = np.clip(.5+(cut-d)/(2*soft), 0, 1); cut = cut+(d-cut)*h-soft*h*(1-h); near = near.reshape(box.n); most = 0.      # rounded where it goes over into the neck
+    for grid, F in [field.body, *([field.top] if field.top else []), *([field.near] if field.near is not None else [])]:
+        i = np.flatnonzero(((grid.at > box.lo+box.h) & (grid.at < box.lo+(box.n-1)*box.h)).all(1) & (np.abs(F.ravel()) < 3)); add = box.sample(near, grid.at[i])*np.clip(box.sample(cut, grid.at[i])-F.ravel()[i], 0, 3); F.ravel()[i] += add; most = max(most, float(add[F.ravel()[i]-add < 0].max(initial=0)))
+    tell("under the jaw", len(lines), "pictures draw it, let down", {k[:12]: round(x, 2) for k, x in low.items()}, "most taken off", round(most, 2))
+
+
 def into(field, shape, ears=None, reach=2.6):
     """Give the solid this face. Its hair, ears and neck stay as the outlines have them.
     From every side something else lies behind a cheek and a jaw, so the outlines fill what is hollow before an ear and under a chin. There the face says where it ends."""
@@ -152,13 +208,14 @@ def into(field, shape, ears=None, reach=2.6):
     if ears is not None: box = A.Grid(box.lo, np.maximum(box.lo+(box.n-1)*box.h, [-1e9, ears+.5, -1e9]), .1)
     field.near = box, field(box.at).reshape(box.n).astype("f4"); tube = None      # a nose needs a finer grid than a coat
     if ears is not None:                                                 # the neck goes on up into the head as wide as it is below the jaw
-        x, y = np.meshgrid(np.arange(-12, 12, .2)+Q[:, 0].mean(), np.arange(-2, 26, .2)+hard[:, 1].min(), indexing="ij"); cuts = [(field(np.c_[x.ravel(), y.ravel(), 0*x.ravel()+z]).reshape(x.shape), z) for z in np.arange(chin-5, chin-.6, .4)]; cuts = [c for c in cuts if (c[0] < 0).sum() > 50]; tube = min(cuts, key=lambda c: (c[0] < 0).sum()) if cuts else None
-        if tube: thin = np.where(tube[0] < 0, -distance_transform_edt(tube[0] < 0), distance_transform_edt(tube[0] >= 0))*.2; neck = lambda p: map_coordinates(thin, [(p[:, 0]-x[0, 0])/.2, (p[:, 1]-y[0, 0])/.2], order=1, mode="nearest")
-    for grid, F in [field.body, *([field.top] if field.top else []), field.near]:
-        lo, hi = Q[w > 0].min(0)-reach, Q[w > 0].max(0)+reach; i = np.flatnonzero(((grid.at > lo) & (grid.at < hi)).all(1) & (np.abs(F.ravel()) < 9)); p = grid.at[i]; d, j = tree.query(p, 12, workers=-1); g = 1/(d+.15)**2; g /= g.sum(1, keepdims=True); far = ((p[:, None]-Q[j])*N[j]).sum(2); far = (far*g).sum(1); fade = 1-smooth(reach, 2*reach, d[:, 0]); near = (w[j]*g).sum(1)*fade; f = F.ravel(); add, W = np.zeros((2, F.size), "f4"); cut = 0*near
+        tube = neck = column(field, Q[:, 0].mean(), hard[:, 1].min(), chin)
+    def nearest(p): d, j = tree.query(p, 12); g = 1/(d+.15)**2; g /= g.sum(1, keepdims=True); return d[:, 0], (((p[:, None]-Q[j])*N[j]).sum(2)*g).sum(1), (w[j]*g).sum(1)
+    def give(q):
+        grid, F = q; lo, hi = Q[w > 0].min(0)-reach, Q[w > 0].max(0)+reach; i = np.flatnonzero(((grid.at > lo) & (grid.at < hi)).all(1) & (np.abs(F.ravel()) < 9)); p = grid.at[i]; d, far, near = (np.concatenate(v) for v in zip(*together(lambda b: nearest(p[b]), batches(len(p), 20000) or [slice(0)]))); fade = 1-smooth(reach, 2*reach, d); near = near*fade; f = F.ravel(); add, W = np.zeros((2, F.size), "f4"); cut = 0*near
         if tube: cut = fade*(1-smooth(-.9, -.1, p[:, 1]-ears-1.7*big*(1-smooth(chin+4.3*big, chin+5.5*big, p[:, 2]))))*smooth(chin-2.5, chin-.5, p[:, 2])*(1-smooth(chin+11, chin+15, p[:, 2]))*(1-near); far_ = np.where(p[:, 2] < chin+6, np.minimum(far, neck(p)-.1), far); hole = np.clip(far_, -3, 3)-np.clip(f[i], -3, 3)
         add[i] = near*(np.clip(far, -3, 3)-np.clip(f[i], -3, 3))+(cut*np.maximum(hole, 0) if tube else 0); W[i] = np.maximum(near, cut); W = W.reshape(F.shape)**2
         add = add.reshape(F.shape); F += W*add+(1-W)*gaussian_filter(add, .45/grid.h)      # where it runs out into the hair it does so softly
+    together(give, [field.body, *([field.top] if field.top else []), field.near])
 
 
 def beside(p, n, marks, pictures, views):
@@ -182,6 +239,9 @@ def marked(q, about, mid):
     c = np.concatenate((lines[0][::-1], lines[1])); c = gaussian_filter1d(c, 1.5, axis=0, mode="nearest"); s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(c, axis=0), axis=1))]; even = np.arange(0, s[-1], .05); c = np.stack([np.interp(even, s, c[:, e]) for e in range(3)], 1); c = gaussian_filter1d(c, 8, axis=0, mode="nearest"); chin = np.abs(c[:, 0]-mid[0]).argmin()
     d, i = cKDTree(c).query(q); v = q-c[i]; near = (w > .5) & (d < 1.2) & (d > .2); down = np.zeros_like(c); np.add.at(down, i[near], (v/d[:, None]*np.sign(far)[:, None])[near]); down = gaussian_filter1d(down, 12, axis=0, mode="nearest"); down /= np.maximum(np.linalg.norm(down, axis=1, keepdims=True), 1e-6)
     end = np.r_[np.full(chin, max(chin, 1)), np.full(len(c)-chin, max(len(c)-1-chin, 1))]; past = np.where((i == 0) | (i == len(c)-1), np.abs((v*np.gradient(c, axis=0)[i]).sum(1)/.05), 0); return (i-chin)/end[i]*100+np.sign(i-chin)*past*8, d*np.where((v*down[i]).sum(1) > 0, 1, -1)
+
+
+OTHER = .3                                       # how far the three colours may part from cheek to neck, as logarithms
 
 
 def jawline(p, n, piece, inner, face, seen_by, colour, tell=lambda *a: None, wide=2., fine=.1, about=()):
@@ -227,6 +287,8 @@ def jawline(p, n, piece, inner, face, seen_by, colour, tell=lambda *a: None, wid
     if np.median(many[np.abs(A) < 85]) < 2.5: return None                # one or two alone cannot tell a line of the face from a light of their own
     V, w = np.stack(votes), np.stack(weigh); o = np.argsort(V.mean(3), 0); V = np.take_along_axis(V, o[..., None], 0); w = np.take_along_axis(w, o, 0); s = w.sum(0); rank = (np.cumsum(w, 0)-.5*w)/np.maximum(s, 1e-6); want = .5+.25*np.exp(-(K/4.)**2)-.28*smooth(4, 10, K); mid = np.exp(-((rank-want)/.18)**2)*w; X = (V*mid[..., None]).sum(0)/np.maximum(mid.sum(0), 1e-6)[..., None]; known = np.clip(s, 0, 1)
     for wide_ in (1.5, 4, 9, 20): full = gaussian_filter1d(known, wide_, axis=0); Y = gaussian_filter1d(X*known[..., None], wide_, axis=0)/np.maximum(full, 1e-4)[..., None]; hole = known < .5; X = np.where(hole[..., None] & (full > .02)[..., None], known[..., None]*X+(1-known[..., None])*Y, X); known = np.where(hole & (full > .02), .5, known)      # what none of them sees, right under the chin, as it is on either side
+    below = ((X[:, (K > 14) & (K < 45)].mean(1)-(X*cheek[None, :, None]).sum(1)/cheek.sum())[np.abs(A) < 50]); below = float(np.median(np.std(below, 1))); tell("below the jaw another colour by", round(below, 2))
+    if below > OTHER: return None                                        # a collar that comes up to the jaw is no skin in the shade, and has an edge of its own
     slow = [gaussian_filter1d(X, s, axis=0) for s in (2.5, 7)]; low = smooth(3, 12, K)[None, :, None]; X = slow[0]*(1-low)+slow[1]*low
     tone = (X*cheek[None, :, None]).sum(1, keepdims=True)/cheek.sum(); X = X-np.maximum(X-tone, 0)*(1-(.55+.25*smooth(8, 45, np.abs(A)))*(1-.6*smooth(55, 95, np.abs(A))))[:, None, None]      # the light along it is what draws a jaw before its neck
     k = t/fine-B[0]/fine-np.interp(turn, A, T); at = [np.clip((turn-A[0])/wide, 0, len(A)-1), np.clip(k-K[0], 0, len(K)-1)]; much = smooth(-12, -5, k)*(1-smooth(30, 66, k))*(1-(smooth(88, 102, np.abs(turn)) if track is None else smooth(52, 88, np.abs(turn))))*(1-smooth(50, 92, np.abs(turn))*smooth(-1, 7, k))*np.clip(map_coordinates(known, at, order=1)*2, 0, 1)*smooth(1.5, 3.5, out)

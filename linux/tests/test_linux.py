@@ -48,6 +48,11 @@ class Translation(unittest.TestCase):
         self.assertIn("imageRead(uvec2(1,2))", text)
         self.assertIn("float h = .5;", text)
         self.assertIn("mat4 m;", text)
+        # GLSL 4.10 lets a const begin only with what the compiler knows. Metal's may be worked out while it draws.
+        text = metal_to_glsl("const float near = view.a.x; const int n = 3; float w[n]; constexpr float k = 2.f;")
+        self.assertNotIn("const float near", text)
+        self.assertIn("const int n = 3;", text)
+        self.assertIn("const float k = 2.f;", text)
 
     def test_glsl_hooks_win(self):
         from studio.direct import shader
@@ -1171,7 +1176,7 @@ class FilmTargets(unittest.TestCase):
             with self.subTest(size=(w, h)), Renderer(w, h, 128, 1, source=source, subframes=2, bloom=.4) as r:
                 image = r.render(s.scene, s.view, shadows=False)
                 np.testing.assert_array_equal(image, r.render(s.scene, s.view, shadows=False))
-                expected = np.frombuffer(r.mean.read(), "f4")[::4].mean()
+                expected = np.frombuffer(r.light.read(), "f2")[::4].mean(dtype=float)
                 self.assertGreater(expected, 0)
                 x, y = r.glow.size
                 for level in range(max(x, y).bit_length()):
@@ -2444,8 +2449,8 @@ class ProductionFeatures(unittest.TestCase):
         from studio.scene import Shot
         data = json.loads((ROOT / "examples" / "shallows.json").read_text())
         scene, camera = Shot(data).frame(0.6)
-        verts_no_smoke, _ = flatten(scene, shadows=False, smoke=False)
-        verts_smoke, _ = flatten(scene, shadows=False, smoke=True)
+        verts_no_smoke, _ = flatten(scene, shadows=False, optics=False)
+        verts_smoke, _ = flatten(scene, shadows=False, optics=True)
         self.assertGreater(len(verts_smoke), len(verts_no_smoke))
         with Renderer(160, 90, 512, 1, subframes=2) as r:
             img = r.render(scene, camera)
@@ -2524,9 +2529,7 @@ class ProductionFeatures(unittest.TestCase):
         from types import SimpleNamespace
         from scipy.spatial.transform import Rotation
         from studio import bones
-        from studio.flatten import _bend_native, _pose_bent
-        if _bend_native() is None:
-            self.skipTest("the native library is not built")
+        from ashen_core.deform import bent
         rng = np.random.default_rng(3)
         points = rng.uniform(-.3, .3, (400, 3)).astype("f4")
         bind = np.zeros(400, bones.BIND)
@@ -2539,13 +2542,15 @@ class ProductionFeatures(unittest.TestCase):
         rows[:, 14] = 2, 1, 0, 1.3
         rows[:, 15:17, :3], rows[:, 15:17, 3] = rng.uniform(-.2, .2, (3, 2, 3)), .08
         rows[:, 17, :2] = .8, .3
-        rest = SimpleNamespace(positions=points, normals=np.tile(np.float32([0, 0, 1]), (400, 1)))
+        rest = SimpleNamespace(positions=points, normals=np.tile(np.float32([0, 0, 1]), (400, 1)),
+                               corners=np.arange(399, dtype="u4"))
         for loose in (False, True):
             if not loose:
                 held = bind.copy()
                 held["loose"] = 0
             mesh = SimpleNamespace(rest=rest, bind=bind if loose else held, bones=rows)
-            places, normals = _pose_bent(mesh)
+            posed = bent(mesh)
+            places, normals = posed.positions, posed.normals
             np.testing.assert_allclose(places, bones.bent(points, mesh.bind, rows), atol=2e-4)
             self.assertTrue(np.isfinite(normals).all())
 
@@ -2898,7 +2903,7 @@ class Cinematic(unittest.TestCase):
         from ashen_core import Renderer
         from ashen_core.renderer import capabilities
         from studio.direct import shader
-        from studio.film import _blend
+        from studio.reel import blend
         s = lighting_stage()
         def layer(color):
             source = shader({"GLSL_POST": "color = vec3(" + color + ");"})
@@ -2912,20 +2917,20 @@ class Cinematic(unittest.TestCase):
                 capabilities()  # A plan can also create and release a context.
                 draws = [lambda t: first.still(s.scene,s.view),
                          lambda t: second.submit([(s.scene,s.view)]*2,t)]
-                mixed = _blend(draws,task,0,24,False)()
+                mixed = blend(draws,task,0,False)()
                 np.testing.assert_allclose(mixed[12,24],[32768,0,32768],atol=2)
                 np.testing.assert_array_equal(second.render(s.scene,s.view),blue)
             np.testing.assert_array_equal(first.render(s.scene,s.view),red)
         first.close()
 
     def test_sdr_fade_and_title_preserve_rgb16(self):
-        from studio.film import _blend
+        from studio.reel import blend
         from studio.titles import _lay
         def draw(level):
             return lambda i: lambda: np.full((2,3,3),level,np.uint16)
 
         task = dict(layers=[dict(at=0,fade=None),dict(at=0,fade=(0,1))],dim=None)
-        frame = _blend([draw(100),draw(60000)],task,0,24,False)()
+        frame = blend([draw(100),draw(60000)],task,0,False)()
         self.assertEqual(frame.dtype,np.uint16)
         np.testing.assert_array_equal(frame,30050)
         _lay(frame,np.array([[1,.5,0]],np.float32),0,0,(255,0,0),1)

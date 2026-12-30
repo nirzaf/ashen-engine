@@ -1,0 +1,10 @@
+{
+  "shots": [{"name":"open","scene":"halo","seconds":3}],
+  "look": {"lighting":"gi","gi_samples":4,"aperture":6,"focus":10},
+  "sound": {
+    "soundtrack":{"key":"C","like":"ambient"},
+    "parts":[{"voice":"strings","notes":"C4"}],
+    "surfaces":[{"at":0,"material":"stone"}],
+    "cues":[{"at":1,"kind":"footstep"}]
+  }
+}

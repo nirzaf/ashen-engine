@@ -120,13 +120,19 @@ def checked(given, bones):
         else: names.add(n)
         if q.pop("mirror", False): twin = {**q, "points": (p*[-1, 1, 1, 1]).tolist()}; out.update({("left_" if p[:, 0].mean() > 0 else "right_")+n: q, ("right_" if p[:, 0].mean() > 0 else "left_")+n: twin})
         else: out[n] = q
+    def line_of(n):
+        line = [n]
+        while up := out[line[-1]].get("on"):
+            if up not in out: raise Problem(f"set.bones.{line[-1]}.on", "Choose "+", ".join(k for k in out if k != line[-1]))
+            if up in line: raise Problem(f"set.bones.{n}.on", " grows on ".join((*line, up))+", which goes round in a circle. The body grows on nothing")
+            line.append(up)
+        return line
+
     mine = [n for n in out if n in names]; along = lambda q: np.array(q["points"], float)
     for n in [n for n in out if n not in names and n != "body"]:         # a bone somebody gave takes the place of one that was found on the same line
         p = along(out[n]); u = np.linspace(0, len(p)-1, 9); p = np.stack([np.interp(u, np.arange(len(p)), p[:, k]) for k in range(4)], 1)
         for k in mine:
-            up = out[k].get("on")
-            while up in out and up not in (n, k): up = out[up].get("on")
-            if up == n: continue                                         # what it grows on stays
+            if n in line_of(k): continue                                # what it grows on stays
             if out[n].get("as") and out[k].get("as", said(k, *KINDS)) not in (None, out[n]["as"]): continue
             g = along(out[k])
             if np.maximum(Limb("", {}, g[:, :3], g[:, 3]).near(p[:, :3])[0], 0).mean() < .5*p[:, 3].mean(): out.pop(n); [q.update(on=k) for q in out.values() if q.get("on") == n]; break
@@ -135,12 +141,7 @@ def checked(given, bones):
     roots = [n for n, q in out.items() if not q.get("on")]
     if "body" in out: [out[n].update(on="body") for n in roots if n != "body"]
     elif len(roots) != 1: raise Problem("set.bones", "One bone has to be called body. The others grow on it")
-    for n, q in out.items():
-        if q.get("on") and q["on"] not in out: raise Problem(f"set.bones.{n}.on", "Choose "+", ".join(k for k in out if k != n))
-        line = [n]
-        while up := out[line[-1]].get("on"):
-            if up in line: raise Problem(f"set.bones.{n}.on", " grows on ".join((*line, up))+", which goes round in a circle. The body grows on nothing")
-            line.append(up)
+    for n in out: line_of(n)
     return out
 
 

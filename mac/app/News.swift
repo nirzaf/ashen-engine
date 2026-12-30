@@ -3,6 +3,7 @@ import SwiftUI
 /// What the update is doing. One card goes through all of it.
 enum Step: Equatable {
     case news, getting(Double), waiting, engine
+    case adopt(String)                                // whether the engine in a folder is to be brought up to date and used
     case done(String?, Engine.Kept? = nil, title: String = "You are up to date")
     case failed(String, String)
 }
@@ -30,7 +31,7 @@ struct News: View {
 
     /// Steps that look alike do not move the card.
     private func kind(_ step: Step) -> Int {
-        switch step { case .news: 0; case .getting: 1; case .waiting: 2; case .engine: 3; case .done: 4; case .failed: 5 }
+        switch step { case .news: 0; case .getting: 1; case .waiting: 2; case .engine: 3; case .done: 4; case .failed: 5; case .adopt: 6 }
     }
 
     private func card(_ step: Step, tall: Bool) -> some View {
@@ -65,6 +66,7 @@ struct News: View {
         case .getting: return "Getting \(name)"
         case .waiting: return "\(name) is ready"
         case .engine: return "Updating the engine"
+        case .adopt(let folder): return "\(Engine.isNewest(folder) ? "Use" : "Update") the Ashen in “\((folder as NSString).lastPathComponent)” too?"
         case .done(_, _, let title), .failed(let title, _): return title
         }
     }
@@ -87,6 +89,11 @@ struct News: View {
             say(part < 1 ? "\(Int(part*100)) percent" : "Making sure it is whole").monospacedDigit()
         case .waiting: say("Waiting for a render to finish. Ashen updates as soon as it is done.")
         case .engine: busy.padding(.top, 20); say("Your films and your own files stay as they are.")
+        case .adopt(let folder):
+            say(Engine.isNewest(folder) ? "The app does not use the engine in this folder yet. Say yes, and it does from now on." : "The app is new. The engine in this folder is not the one that came with it. Say yes, and Ashen brings it up to date and uses it from now on.")
+            Text((folder as NSString).abbreviatingWithTildeInPath).font(.system(size: 13, weight: .medium)).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                .padding(.horizontal, 12).padding(.vertical, 8).background(.white.opacity(0.09), in: RoundedRectangle(cornerRadius: 9, style: .continuous)).padding(.top, 14)
+            say("Your films and your own files stay as they are.")
         case .done(let more, let kept, _):
             say(more ?? "\(name) is the newest there is.")
             if let kept, kept.place.hasSuffix("/before") { say("The old engine files are in kept/before.") }
@@ -133,6 +140,7 @@ struct News: View {
             case .getting: quiet("Later", face.later)
             case .waiting: quiet("Later", face.later); loud("Keep Watching", face.hush)
             case .engine: EmptyView()
+            case .adopt(let folder): quiet("Later", face.later); loud(Engine.isNewest(folder) ? "Use It" : "Update and Use It", face.again)
             case .done: loud("Done", face.hush)
             case .failed: quiet("Later", face.later); loud("Try Again", face.again)
             }

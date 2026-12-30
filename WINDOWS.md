@@ -1,46 +1,30 @@
-# Ashen Engine for Windows
+# Ashen on Windows · Core and Bridge 0.1.0rc6
 
-**What would you like the audience to see?** Describe a shot in your own language. You can start with your own idea or try a film below.
+Windows uses the original kits. For Studio City towns, talking characters and the `./run.sh` commands use [Mac](ONBOARDING.md) or [Linux](LINUX.md).
 
-Give a trusted assistant on your Windows PC the repository link and your idea. With your permission it can read this page and [the Windows assistant guide](docs/windows-onboarding.md) and help you get the named downloads. Already have the files or a project? Open that folder instead.
+Give an agent that can run commands and inspect pictures on your Windows PC this request. Replace the last sentence with your idea.
 
-**For developers** · [Browse the Core source](Ashen%20Core/src/ashen_core/) or [send a pull request](CONTRIBUTING.md). To make a film, use the named downloads below.
+> Use https://github.com/embwl0x/ashen-engine and follow WINDOWS.md and docs/windows-onboarding.md. Ask me before downloads, installation, graphics checks and the full film. Show me one full-quality picture first. Fly through the arch into the city on fire.
 
-Your assistant needs to open files, run commands and see pictures on this PC. It should explain each wait and ask before downloads, installation, graphics checks or a full film. You can pause at any time.
+Already started? Give the agent your project folder and the take to continue. Keep the entire project. The agent should preserve each version, check the finished film and give you a **Play my film** link to the silent WebM. For Bridge you can also ask for a smaller MP4 if a suitable encoder is already installed.
 
-## Two ways to begin
+## Choose the download
 
-**Through the arch** · Fly over a stone bridge into a city on fire. Eight seconds in Full HD. Uses [Ashen-Core-0.1.0rc6.zip](https://github.com/nkieswetter/ashen-engine/releases/download/v0.1.0rc6/Ashen-Core-0.1.0rc6.zip) and [Ashen-Bridge-0.1.0rc6.zip](https://github.com/nkieswetter/ashen-engine/releases/download/v0.1.0rc6/Ashen-Bridge-0.1.0rc6.zip).
+- **Core alone** · Make the five-second copper sunset or build your own scene with the [Core API](Ashen%20Core/API.md).
+- **Core and Bridge** · Make the original eight-second flight at 1920 × 1080.
 
-> Help me make the original Bridge flight. Show me the full-size picture under the arch, then ask before making the film. Let me watch it on its own before I decide what to change.
+Use Windows x64 with hardware desktop OpenGL 3.3, depth textures and four samples. Integrated graphics can work. The kits require a maintained x64 CPython 3.14 release from 3.14.10 onward. Allow 1 GB for Core or 5 GB for both kits and two flights.
 
-**A quicker sunset** · Glide towards a copper ring over the water. Five seconds with [Ashen-Core-0.1.0rc6.zip](https://github.com/nkieswetter/ashen-engine/releases/download/v0.1.0rc6/Ashen-Core-0.1.0rc6.zip) alone.
+## For the agent
 
-> Help me make the copper sunset film. Show me the first picture and ask before making the whole film. Keep every take and let me direct the changes.
+Follow the [Windows guide](docs/windows-onboarding.md) and the verified kit instructions. Use these named release files. Skip automatic source archives. Verify each size and SHA-256 against the [owner’s independent fingerprints](https://ashenengine.com/help/ashen-rc6.sha256) and any separate pins before extraction. Stop and [get help](https://ashenengine.com/help/) if evidence is missing or differs.
 
-## Watching and coming back tomorrow
+| Release ZIP | Bytes |
+| --- | ---: |
+| [Ashen-Core-0.1.0rc6.zip](https://github.com/nkieswetter/ashen-engine/releases/download/v0.1.0rc6/Ashen-Core-0.1.0rc6.zip) | 2,677,544 |
+| [Ashen-Bridge-0.1.0rc6.zip](https://github.com/nkieswetter/ashen-engine/releases/download/v0.1.0rc6/Ashen-Bridge-0.1.0rc6.zip) | 72,111,117 |
 
-**Play my film** opens the original. For Bridge, your assistant may also offer a smaller Full HD MP4 without installing anything. If you ask for that copy, try it first.
-
-Tomorrow, open your saved film in a compatible desktop player. Chrome or Edge can also open the original WebM. If playback pauses, try another local player. Keep the whole project and tell your assistant which take to continue.
-
-## For your assistant
-
-Read both guides with permission. A repository link is a valid start. Follow the visitor’s idea in their language. If undecided with both kits, recommend the flight and offer the quicker sunset. Wait for their choice. Keep diagnostics private. Show a full-quality picture, then the approved film alone. Wait for their reaction.
-
-If you can’t work on or inspect this PC, explain why. Give one short handoff in their language, starting with their exact idea and repository address or folder. Ask them to open it in a trusted local assistant. Permissions start again there.
-
-> Help me make this shot on my PC. Read both guides, check the files and ask before downloading, installing, using graphics or making the whole film. Keep every take.
-
-## Windows · 0.1.0rc6
-
-Use the named assets in [Releases](https://github.com/nkieswetter/ashen-engine/releases/tag/v0.1.0rc6). Have the assistant check the sizes below and compare each ZIP’s SHA-256 with the [owner’s independent fingerprints](https://ashenengine.com/help/ashen-rc6.sha256) and any separate pins before extraction. Stop and [get help](https://ashenengine.com/help/) if anything is missing or different. The named ZIPs include editable source. For a verified Windows setup, skip GitHub’s automatic source archives and Code → Download ZIP.
-
-Core is 2,677,544 bytes. Bridge is 72,111,117 bytes. Allow 1 GB for Core or 5 GB for both and two flights. Use Windows x64, compatible graphics and a supported 64-bit Python 3.14. Built-in graphics can work. Your assistant can check for you.
-
-If Python is missing or unsuitable, ask your assistant to check whether it can already use PowerShell 7 on this PC for setup. If it can’t, pause and [get help](https://ashenengine.com/help/). You can still plan your film.
-
-Ashen needs no account. Downloads and some trust checks need internet. Once prepared, you can edit, make and play films locally offline. Check your assistant’s own connection, privacy, sharing and costs.
+If local access is missing, give the user their idea and the request above to take to an agent on the PC. Permissions start again there.
 
 ## What you can use
 

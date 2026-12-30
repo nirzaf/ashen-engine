@@ -1,38 +1,46 @@
 """Write movies with the encoders of the Mac: a Studio render, or one completed Ashen Bridge take."""
 import argparse
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 import ctypes as ct
 import json
 import os
 from pathlib import Path
-import tempfile
 
 import numpy as np
 
 from frame_rates import BRIDGE_FPS
+from publish import failed, publish
 
 LIBRARY = Path(__file__).resolve().parents[1] / ".build" / "ashen.dylib"
 
 
-def stream(path, draw, frames, fps, width, height, *, hdr, hevc=False):
-    # The native loop consumes each contiguous RGB8 or P010 frame before calling again.
+def stream(path, draw, frames, fps, width, height, *, hdr, hevc=False, prores4444=False):
+    # The native loop consumes each contiguous RGB8, RGB16 or P010 frame before calling again.
+    prores = Path(path).suffix.lower() == ".mov"
+    if (prores and (hdr or hevc)) or (prores4444 and not prores):
+        raise ValueError("Use MOV for ProRes and MP4 for HEVC")
     callback = ct.CFUNCTYPE(ct.c_void_p, ct.c_int)
     pixels = error = None
     ahead = deque()
-    started = 0
+    # One producer keeps the three Metal slots full while the writer takes the last picture.
+    def picture(index):
+        while len(ahead)<min(3,frames-index):
+            ahead.append(draw((index+len(ahead))/fps))
+        return np.ascontiguousarray(ahead.popleft()())
 
     @callback
     def get(index):
-        nonlocal pixels, error, started
+        nonlocal pixels, error
+        pixels = None  # Native conversion of the previous frame finished before this callback.
         try:
-            # Let the GPU work on the next frames while this one is encoded.
-            while started < min(frames, index+3):
-                ahead.append(draw(started/fps))
-                started += 1
-            pixels = np.ascontiguousarray(ahead.popleft()())
+            pixels = next(ready)
             if hdr:
                 if pixels.shape != (height*3//2,width) or pixels.dtype != np.uint16:
                     raise ValueError("Expected P010 at the requested dimensions")
+            elif prores:
+                if pixels.shape != (height, width, 3) or pixels.dtype != np.uint16:
+                    raise ValueError("Expected RGB16 at the requested dimensions")
             elif pixels.shape != (height, width, 3) or pixels.dtype != np.uint8:
                 raise ValueError("Expected RGB8 at the requested dimensions")
             return pixels.ctypes.data
@@ -41,19 +49,23 @@ def stream(path, draw, frames, fps, width, height, *, hdr, hevc=False):
             return None
 
     lib = ct.CDLL(str(LIBRARY))
-    writer = lib.ashen_video_hdr if hdr else lib.ashen_video_hevc if hevc else lib.ashen_video_stream
+    writer = (lib.ashen_video_prores if prores else lib.ashen_video_hdr if hdr else
+              lib.ashen_video_hevc if hevc else lib.ashen_video_stream)
+    profile = (prores4444,) if prores else ()
     writer.argtypes = [ct.c_char_p, ct.c_void_p, ct.c_int, ct.c_int, ct.c_int, ct.c_int,
-                       ct.c_char_p, ct.c_size_t, callback]
+                       ct.c_char_p, ct.c_size_t, callback]+([ct.c_int] if prores else [])
     writer.restype = ct.c_int
     reason = ct.create_string_buffer(2048)
-    with tempfile.TemporaryDirectory(dir=path.parent) as tmp:
-        staging = Path(tmp)/path.name
-        status = writer(os.fsencode(staging), None, frames, fps, width, height, reason, len(reason), get)
-        if error:
-            raise error
-        if status or not staging.stat().st_size:
-            raise RuntimeError(reason.value.decode(errors="replace") or "Empty video")
-        os.link(staging, path)
+
+    def write(staging):
+        status = writer(os.fsencode(staging), None, frames, fps, width, height, reason, len(reason), get, *profile)
+        if error: raise error
+        if status: failed(status, reason)
+        if not staging.stat().st_size: raise RuntimeError("Empty video")
+
+    with ThreadPoolExecutor(1) as worker:
+        ready = worker.map(picture,range(frames),buffersize=1)
+        publish(path, write)
 
 
 def _plain(path: Path) -> bool:
@@ -83,15 +95,12 @@ def movie(directory: Path, ordered_paths: list[Path], fps: int, size: tuple[int,
     encoder.restype = ct.c_int
     names = (ct.c_char_p * len(paths))(*(os.fsencode(p) for p in paths))
     error = ct.create_string_buffer(2048)
-    with tempfile.TemporaryDirectory(prefix=".mp4-", dir=directory) as staging:
-        temp = Path(staging) / destination.name
-        if encoder(os.fsencode(temp), names, len(paths), fps, width, height, error, len(error)):
-            raise RuntimeError(error.value.decode("utf-8", errors="replace"))
-        if not temp.stat().st_size:
-            raise RuntimeError("The MP4 writer returned an empty file.")
-        # Same filesystem. An existing movie, even one created during encoding,
-        # must never be replaced. TemporaryDirectory removes the staging link.
-        os.link(temp, destination)
+
+    def write(temp):
+        status = encoder(os.fsencode(temp), names, len(paths), fps, width, height, error, len(error))
+        if status: failed(status, error)
+        if not temp.stat().st_size: raise RuntimeError("The MP4 writer returned an empty file.")
+    publish(destination, write)
     return destination
 
 

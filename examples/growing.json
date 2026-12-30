@@ -1,0 +1,9 @@
+{
+  "version":"1", "duration":2, "materials":{"cloth":{"color":"#5c7386"}},
+  "camera":{"eye":[0,-2.15,1.57],"target":[0,0,1.56],"fov":11.6},
+  "light":{"direction":[-0.78,-0.66,0.46],"power":2.4,"color":[1,0.83,0.69],
+           "ambient":0.46,"horizon":[0.15,0.23,0.32],"zenith":[0.08,0.11,0.19],"softness":6},
+  "objects":{"years":{"shape":"crowd","places":[[-0.235,0,-0.05,9],[0,0],[0.235,0,0,-9]],
+    "who":{"seed":47,"height":1.69,"hair":{"length":6,"curl":0.45},"wear":"tee","color":"#5c7386","posture":0,"pose":{"head":[0,0,0]},
+           "mix":[{"wish":"boy of 7"},{"wish":{"like":"man","age":32}},{"wish":{"like":"man","age":80}}]}}}
+}

@@ -27,7 +27,9 @@ def digest(package):
     with open(os.path.join(folder, package), "rb") as file:
         return hashlib.sha256(file.read()).hexdigest()
 packages = "Ashen-Mac-App.aar", "Ashen-Mac-Engine.dmg", "Ashen-Mac-Engine.zip", "Ashen-Linux-Engine.tar.gz"
-print(json.dumps({"version": version, "name": name, "news": lines, "sha256": {package: digest(package) for package in packages}}, indent=1))
+print(json.dumps({"version": version, "name": name, "news": lines,
+                  "bytes": {package: os.path.getsize(os.path.join(folder, package)) for package in packages},
+                  "sha256": {package: digest(package) for package in packages}}, indent=1))
 END
 mv "$work/list" "$folder/Ashen-Mac-App.json"
 cat "$folder/Ashen-Mac-App.json"

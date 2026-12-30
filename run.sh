@@ -32,7 +32,8 @@ Ashen for Apple Silicon
   ./run.sh setup                             Install locally and build the Metal library
   ./run.sh agent preview start               Render a data-only scene
   ./run.sh app                               Watch every take while it is being drawn, in a Mac app
-  ./run.sh show PICTURE                      Show the person at that app a picture
+  ./run.sh show FILE                         Show the person at that app a picture, film, scene or folder
+  ./run.sh agent listen                      Wait until the person at that app says something
   ./run.sh update                            Get the newest Ashen. Takes and your own files stay
 
 Optional Bridge demo (requires the full repository with artwork)
@@ -68,6 +69,7 @@ Studio, sound and Core
   ./run.sh agent bring fox                   Turn a drawing or photo into a figure that moves
   ./run.sh agent sculpt sam --start person   Make a person, a creature or anything from scratch
   ./run.sh agent export sam                  Save it as a file for Blender, a game engine or an iPhone
+  ./run.sh agent link city                   Work on a scene here and in Blender or Godot at once
   ./run.sh agent guide                       JSON scene and command guide
   ./run.sh agent board person                Direct a built-in animated character
   ./run.sh agent serve                       Local MCP over stdio
@@ -90,8 +92,8 @@ fi
 
 if [[ "${1-}" == "app" ]]; then
     shift
-    # The engine that came with the app has it already.
-    if [[ $# == 0 && -f .ashen-app ]] && open -b io.github.embwl0x.ashen "$PWD" 2>/dev/null; then exit; fi
+    # The engine that came with the app has it already. It stays behind whatever the user is doing.
+    if [[ $# == 0 && -f .ashen-app ]] && open $([[ -t 1 ]] || echo -g) -b io.github.embwl0x.ashen "$PWD" 2>/dev/null; then exit; fi
     exec ./mac/app/build.sh "$@"
 fi
 
@@ -127,4 +129,4 @@ lock=mac-arm64.lock
 binary=(--only-binary :all:)
 source mac/setup.sh
 [[ $command != update ]] || exec "$python" -I -B mac/studio/update.py "${@:2}"
-exec "$python" -I -B mac/main.py "$@"
+exec "$python" -I -B -X thread_inherit_context=1 mac/main.py "$@"

@@ -1,0 +1,12 @@
+{
+  "version":"1", "duration":3,
+  "camera":{"eye":[-19,1,2.2],"target":[-9,7,3.4],"fov":52},
+  "light":{"time":16.4,"fog":0.009},
+  "materials":{"earth":{"made":"earth"}},
+  "objects":{
+    "lane":{"shape":"city","material":"earth","size":104,"seed":11,
+      "town":{"like":"village","lamps":true,"spacing":11,"style":{"like":"timber","roof":"mansard"}},
+      "blocks":{"0+3":{"style":"japanese","name":"inn"}}},
+    "land":{"shape":"box","position":[0,0,-1],"scale":[200,200,1],"material":"earth"}
+  }
+}

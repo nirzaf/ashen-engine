@@ -574,7 +574,7 @@ def spread(node, data, index, corners, points, faces, width):
     return np.where(good[:, None], values[np.where(good, at, 0)], values.dtype.type(0))
 
 
-def curve(thing, second):
+def curve(thing, second, packed):
     """The keys of one curve: times, values, how each goes on to the next, and its slopes and weights."""
     t, v = thing.node.numbers("KeyTime", "f8"), thing.node.numbers("KeyValueFloat", "f8")
     if t is None or v is None or not len(t) or len(t) != len(v):
@@ -586,7 +586,8 @@ def curve(thing, second):
     if flags is not None and count is not None and len(flags) == len(count) and count.sum() == n and (count >= 0).all():
         f = np.repeat(flags, count)
         if raw is not None and raw.values and isinstance(raw.values[0], Array):
-            d_ = raw.values[0].numbers().astype("f4")
+            data = raw.values[0].numbers()
+            d_ = data.astype("<u4").view("<f4") if packed and data.dtype.kind == "i" else data.astype("f4")
             if len(d_) == 4*len(flags):
                 d = np.repeat(d_.reshape(-1, 4), count, 0)
     t = t/second
@@ -721,6 +722,7 @@ def clips(file, models, channels, second, stem):
     n, out = len(models), []
     first = {"Lcl Translation": 0, "Lcl Rotation": 3, "Lcl Scaling": 6}
     whole = [s.name for s in file.of("AnimationStack")]
+    packed = file.form == "text" and file.version >= 7200       # slopes and weights written as the bits of each float
     for stack in file.of("AnimationStack"):
         rows, layers = [], []
         for layer, _ in file.under(stack, "AnimationLayer"):
@@ -740,7 +742,7 @@ def clips(file, models, channels, second, stem):
                         continue
                     linked = set()
                     for c, slot in file.under(node, "AnimationCurve"):
-                        if slot in axis and (keys := curve(c, second)):
+                        if slot in axis and (keys := curve(c, second, packed)):
                             linked.add(slot)
                             rows.append((base+axis[slot], k, keys))
                     for slot in set(axis)-linked:        # a constant the file did not write as a curve
@@ -848,8 +850,11 @@ def read(data, path):
             name = c.name.split(".")[-1]
             names.append(name if name not in names else c.name)
             amounts.append(c.real("DeformPercent"))
-    dim = {i for i, m in enumerate(models) if "Show" in m.own and not m.own["Show"][0]
-           or "Visibility" in m.own and isinstance(m.own["Visibility"][0], (int, float)) and m.own["Visibility"][0] <= 0}
+    moves = clips(file, models, channels, second, path.stem)
+    first = 9*len(models)+len(channels)
+    animated = {k-first for c in moves for k in c["channel"] if k >= first}
+    visible = np.array([m.real("Visibility", 1.) for m in models])
+    dim = {i for i, m in enumerate(models) if "Show" in m.own and not m.own["Show"][0] or visible[i] <= 0 and i not in animated}
     levels, skipped, holders, notes = {}, {}, {}, []
     for i, m in enumerate(models):
         if any(a.sort == "LodGroup" for a, _ in file.under(m, "NodeAttribute")):
@@ -865,7 +870,35 @@ def read(data, path):
     drawn = [Drawn(file.things[k].name, where, lambda geo=file.things[k]: form(file, geo, at, channels), wears) for k, where in holders.items()]
     return Found(file.version, file.form, file.maker, axes(file), [m.name for m in models], T,
                  still(three("GeometricTranslation"), three("GeometricRotation"), three("GeometricScaling", (1, 1, 1))),
-                 np.concatenate((np.concatenate((T["T"], T["R"], T["S"]), 1).reshape(-1), np.array(amounts, float), np.ones(len(models)))),
+                 np.concatenate((np.concatenate((T["T"], T["R"], T["S"]), 1).reshape(-1), np.array(amounts, float), visible)),
                  drawn, {m.id: m.name for m in file.of("Material")}, lambda key, shelf: look(file, file.things.get(key), shelf),
-                 shapes=names, clips=clips(file, models, channels, second, path.stem), dim=dim, levels=levels, skipped=skipped, notes=notes,
+                 shapes=names, clips=moves, dim=dim, levels=levels, skipped=skipped, notes=notes,
                  cameras=[m.name for m in models if m.sort == "Camera"], lights=[m.name for m in models if m.sort == "Light"], closed=False)
+
+
+def views(data):
+    """The cameras and lamps of a file: the number and name of the node each is on, what it is like, and the turn from a camera or lamp
+    that looks along -Z with Y up to how this kind of file has them. Whoever wrote it in no unit of light is told so."""
+    file, out, sure = File(data), [], True
+    for i, m in enumerate(file.of("Model")):
+        q = next((a for a, _ in file.under(m, "NodeAttribute") if a.sort in ("Camera", "Light")), None)
+        if q is None or m.sort not in ("Camera", "Light"):
+            continue
+        if q.sort == "Camera":
+            wide, high = q.real("AspectWidth", 16), q.real("AspectHeight", 9)
+            aspect = wide/high if wide > 0 and high > 0 else 16/9
+            film, long = q.real("FilmWidth", .816)*25.4, q.real("FocalLength")
+            angle = 2*np.arctan(film/2/long) if long > 0 and film > 0 else np.radians(np.clip(q.real("FieldOfView", 40.), 1, 170))
+            if not long and q.real("ApertureMode", 1) == 2:
+                angle = 2*np.arctan(np.tan(angle/2)*aspect)
+            out.append((i, m.name, {"eye": {"fov": float(2*np.arctan(np.tan(angle/2)/aspect)), "aspect": float(aspect)}}, np.array([[0., 0, -1], [0, 1, 0], [1, 0, 0]])))
+        else:
+            kind = {1: "sun", 2: "spot"}.get(int(q.real("LightType")), "point")
+            strength = max(q.real("Intensity", 100.), 0)/100
+            if "Blender" in file.maker:
+                strength /= 1 if kind == "sun" else 4*np.pi
+            else:
+                strength, sure = strength*np.pi, False
+            more = {"spread": float(np.clip(q.real("OuterAngle", 45.), 1, 175))} if kind == "spot" else {}
+            out.append((i, m.name, {"lamp": {"kind": kind, "color": tuple(np.clip(q.three("Color", (1., 1., 1.)), 0, 1)), "power": float(strength), **more}}, np.array([[1., 0, 0], [0, 0, 1], [0, -1, 0]])))
+    return out, sure

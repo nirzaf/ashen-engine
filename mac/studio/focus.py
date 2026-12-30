@@ -1,6 +1,7 @@
 """Where the lens looks. `focus: "auto"` keeps whoever matters sharp: the one who speaks, else the one who acts, else the
 one the camera looks at. It glides from one to the next as a person would pull it, and the rest falls soft. A name in its
 place, such as "hero" or "hero.left_hand", stays there. `part` finds a part of somebody by its name, for every camera."""
+from bisect import bisect_right
 import math
 import re
 
@@ -77,13 +78,28 @@ def lacks(name, joints, word):
     return f"{name} has no {word}. "+("It has "+", ".join(own[:40]) if own else f"Nothing of it has a name. Use {name} alone")
 
 
-def busy(item, tracks, name, length):
+def busy(item, tracks, name, length, book=None):
     """When a character speaks (3), acts (2) or is on the way somewhere (1), as [from, to, weight]."""
     out, person = [], item.get("person", {})
-    said = person.get("speech", [])
-    for one, after in zip(said, [*said[1:], {"at": said[-1]["at"]+.3}] if said else []):
-        if one["sound"] != "rest":
-            out.append([one["at"], after["at"], 3])
+    def speech(row, start=0, end=length):
+        said = row.get("speech", ())
+        for i, one in enumerate(said):
+            if one["sound"] != "rest" and start+one["at"] < end:
+                after = said[i+1]["at"] if i+1 < len(said) else one["at"]+.3
+                out.append([start+one["at"], min(end, start+after), 3])
+    speech(item.get("face", person))
+    start = 0
+    rows = book["rows"][0] if book else person.get("do", ())
+    if not isinstance(rows, str) and "rig" not in person:
+        for i, row in enumerate(rows):
+            if book:
+                end = book[i]["end"][2]["end"] if "end" in book[i] else length
+            else:
+                end = row.get("by") if isinstance(row, dict) else None
+            if isinstance(row, dict) and start is not None:
+                speech(row, start, end or length)
+            if end and end >= length: break
+            start = end
     for hold in person.get("grasp", []):
         out.append([hold["start"]-.4, hold["end"], 2])
     for push in person.get("pushes", []):
@@ -98,7 +114,7 @@ def busy(item, tracks, name, length):
     for key, keys in tracks.items():
         if key.startswith(f"objects.{name}."):
             field = key[len(f"objects.{name}."):]
-            weight = 3 if field in ("person.mouth", "shapes.jawOpen") else 2 if field.startswith(("person.", "pose.")) and not field.endswith(("blink", "gaze", "phase")) else 1 if field == "position" else 0
+            weight = 3 if field in ("person.mouth", "face.mouth", "shapes.jawOpen") else 2 if field.startswith(("person.", "pose.")) and not field.endswith(("blink", "gaze", "phase")) else 1 if field == "position" else 0
             for (a, x), (b, y) in zip(keys, keys[1:]):
                 if weight and x != y:
                     out.append([a, b, weight])
@@ -110,24 +126,47 @@ class Attention:
 
     def __init__(self, data):
         self.people = [k for k, item in data["objects"].items() if item["shape"] in PEOPLE]
+        self.speakers = []
+        for name in self.people:
+            person = data["objects"][name].get("person", {})
+            if "do" not in person or "rig" in person: continue
+            rows = person["do"]
+            custom = any("speech" in d for d in person.get("verbs", {}).values())
+            timed = isinstance(rows, str) or all(isinstance(d, dict) and "by" in d for d in rows[:-1])
+            if custom or not timed and any(isinstance(d, dict) and "speech" in d for d in rows):
+                self.speakers.append(name)
+        self.plan(data)
+
+    def plan(self, data, books=None):
         length, tracks = data["duration"], data.get("tracks", {})
         grid = np.arange(0, length+.05, .05)
         weight = np.zeros((len(self.people), len(grid)))
         for row, name in zip(weight, self.people):
-            for a, b, w in busy(data["objects"][name], tracks, name, length):
-                row[(grid >= a-1e-6) & (grid <= b+.25)] = np.maximum(row[(grid >= a-1e-6) & (grid <= b+.25)], w)      # a breath between words is no pause
+            for a, b, w in busy(data["objects"][name], tracks, name, length, books and books.get(name)):
+                # Include both ends on the actual sample grid. A breath between words is no pause.
+                active = row[grid.searchsorted(a-1e-6):grid.searchsorted(b+.25, side="right")]
+                np.maximum(active, w, out=active)
         self.turns, now, since = [(-9., None)], None, -9.
-        for t, w in zip(grid, weight.T):
-            if not len(w) or w.max() <= 0 or now is not None and w[self.people.index(now)] >= w.max() or t-since < STAY and since >= 0:
+        for t, w, peak in zip(grid, weight.T, weight.max(axis=0, initial=0)):
+            if peak <= 0 or now is not None and w[now] >= peak or t-since < STAY and since >= 0:
                 continue
-            best = np.flatnonzero(w == w.max())
-            now, since = (self.people[best[0]], t) if len(best) == 1 else (None, t)            # when several do the same, the camera decides
-            if now != self.turns[-1][1]:
-                self.turns.append((float(t) if t > .3 else -9., now))
+            best = np.flatnonzero(w == peak)
+            now, since = (best[0] if len(best) == 1 else None), t   # when several do the same, the camera decides
+            who = self.people[now] if now is not None else None
+            if who != self.turns[-1][1]:
+                self.turns.append((float(t) if t > .3 else -9., who))
+        self.starts = [start-LEAD for start, _ in self.turns]
+
+    def follow(self, shot):
+        # A walk or a lift sets the start of the next deed.
+        from .act import timings
+        hands, _ = timings(shot, shot.data["duration"])
+        self.plan(shot.data, hands.made)
+        self.speakers = []
 
     def at(self, t):
         """Who, and who before with the share that is left of them."""
-        k = max(i for i, (start, _) in enumerate(self.turns) if start-LEAD <= t)
+        k = bisect_right(self.starts, t)-1
         start, who = self.turns[k]
         u = np.clip((t-start+LEAD)/GLIDE, 0, 1)
         return who, self.turns[k-1][1] if k else None, 1-u*u*(3-2*u) if k else 0.
@@ -160,7 +199,6 @@ def places_of(name, item, instance, eye):
 
 def sharp(shot, scene, camera, want, time, path="$.camera.focus"):
     """How far the lens is set, and how wide it opens, for a word in `focus`, which stands at `path`."""
-    objects = dict(zip(shot.meshes, scene.objects))
     eye = np.asarray(camera.eye, float)
     ahead = np.asarray(camera.target, float)-eye
     ahead /= np.linalg.norm(ahead)
@@ -178,13 +216,14 @@ def sharp(shot, scene, camera, want, time, path="$.camera.focus"):
                 from .scene import bounds
                 at = np.mean(bounds(one), 0)
         near = deep(at)
-        return (near, opened(camera, near)) if near > .02 else (None, 0)
+        return (near, opened(camera, near)) if near >= .001 else (None, 0)
+    objects = dict(zip(shot.meshes, scene.objects))
     everybody = {k: p for name in shot.attention.people for k, p in places_of(name, shot.data["objects"][name], objects[name], eye).items()}
     wide = math.tan(math.radians(camera.fov/2))
     seen = {}
     for k, p in everybody.items():
         far = deep(p)
-        if far > .05:
+        if far >= .001:
             off = np.linalg.norm(np.asarray(p)-eye-ahead*far)/far/wide
             if off < 2.1:
                 seen[k] = (1/far, off)
@@ -195,6 +234,7 @@ def sharp(shot, scene, camera, want, time, path="$.camera.focus"):
         mine = [v for k, v in seen.items() if who and (k == who or k.startswith(who+"."))] or list(seen.values())
         weight = np.array([math.exp(-(off/.35)**2)+1e-9 for _, off in mine])
         return float(np.array([v for v, _ in mine]) @ weight/weight.sum())
+    if shot.attention.speakers: shot.attention.follow(shot)
     who, before, left = shot.attention.at(time)
     near = 1/(of(who)*(1-left)+(of(before)*left if left else 0))
     return near, opened(camera, near, .55*SOFT if len(shot.attention.people) == 1 and shot.places else SOFT)      # a picture has little to lose

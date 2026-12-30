@@ -8,8 +8,9 @@ final class Pane {
     private var part = CGRect(x: 0, y: 0, width: 1, height: 1), box = CGRect.zero
     var size = CGSize(width: 16, height: 9)
     var take: Take?
+    var live: (folder: String, second: Double?)?
     private(set) var player: AVPlayer?
-    private var ready: NSKeyValueObservation?, ended: NSObjectProtocol?
+    private var ready: NSKeyValueObservation?, ended: NSObjectProtocol?, cover: CALayer?
 
     init() {
         for l in [picture, screen] {
@@ -46,11 +47,11 @@ final class Pane {
     var closerFrame: (tile: CGRect, near: CGRect) { (tile.frame, near.frame) }
     var closer: CGImage? { tile.isHidden ? nil : near.contents.map { $0 as! CGImage } }
 
-    func closer(_ image: CGImage?, _ ask: Closer.Ask? = nil) {
+    func closer(_ image: CGImage?, _ ask: Closer.Ask? = nil, softly: Bool = true) {
         guard let image, let ask else { tile.isHidden = true; near.contents = nil; return }
         let a = CATransition()
         a.type = .fade; a.duration = 0.18
-        if tile.isHidden { tile.add(CAAnimation.fade(0, 1, 0.25), forKey: "in") } else if box == ask.box { near.add(a, forKey: "new") }
+        if tile.isHidden { tile.add(CAAnimation.fade(0, 1, 0.25), forKey: "in") } else if box == ask.box, softly { near.add(a, forKey: "new") }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         part = ask.tile; box = ask.box
@@ -66,7 +67,10 @@ final class Pane {
     /// The same as the film counts it: when the frame on screen begins.
     var frame: Double {
         let rate = Double(player?.currentItem?.asset.tracks(withMediaType: .video).first?.nominalFrameRate ?? 60)
-        return rate > 0 ? ((second+1e-4)*rate).rounded(.down)/rate : second
+        guard rate > 0 else { return second }
+        let index = ((second+1e-4)*rate).rounded(.down)
+        guard let seconds = take?.seconds, seconds > 0 else { return index/rate }
+        return max(0, min(index, (seconds*rate).rounded()-1))/rate
     }
 
     func load(_ take: Take, muted: Bool, over: @escaping () -> Void) {
@@ -92,13 +96,16 @@ final class Pane {
         cover.minificationFilter = .trilinear
         cover.frame = layer.bounds
         layer.addSublayer(cover)
+        self.cover = cover
         CATransaction.begin()
-        CATransaction.setCompletionBlock { [weak self] in self?.screen.isHidden = true; cover.removeFromSuperlayer() }
+        CATransaction.setCompletionBlock { [weak self] in if self?.cover === cover { self?.screen.isHidden = true; self?.uncover() } }          // unless it plays again
         cover.add(.fade(0, 1, 0.9), forKey: nil)
         CATransaction.commit()
     }
 
-    func wake() { screen.isHidden = !screen.isReadyForDisplay }
+    private func uncover() { cover?.removeFromSuperlayer(); cover = nil }
+
+    func wake() { uncover(); screen.isHidden = !screen.isReadyForDisplay }
 
     func stop() {
         ready = nil
@@ -141,7 +148,13 @@ final class Stage: NSView {
     private var turn: DispatchWorkItem?, split = 0.5, lit: CGImage?
     private(set) var zoom = 1.0
     var reaches = false                                  // the engine can draw this take closer, so there is no end to its dots
-    private var pan = CGPoint.zero, dragging = false, down: CGPoint?, tap: DispatchWorkItem?
+    var turned: ((CGFloat, CGFloat) -> Void)?            // on the bench: dragged with Option
+    var neared: ((Double) -> Void)?                      // and closer or farther
+    private(set) var bench: NSEdgeInsets?                // the room the controls round the picture take
+    private var margins = NSEdgeInsetsZero, slide: Timer?, before = (zoom: 1.0, pan: CGPoint.zero)
+    private let under = CAShapeLayer(), ring = CAShapeLayer()
+    private var traced: CGRect?
+    private var pan = CGPoint.zero, dragging = false, down: CGPoint?, hand = CGPoint.zero, tap: DispatchWorkItem?
 
     override init(frame: NSRect) {
         super.init(frame: frame)
@@ -168,6 +181,11 @@ final class Stage: NSView {
         for l in [ground, shade, panes, glow, mask, line, knob, arrows] { l.actions = Pane.still }
         for l in [ground, shade, panes, glow, line, knob] { root.addSublayer(l) }
         knob.addSublayer(arrows)
+        for (l, wide, colour) in [(under, 5.0, CGColor(gray: 0, alpha: 0.45)), (ring, 2.0, CGColor(srgbRed: 1, green: 0.7, blue: 0.38, alpha: 1))] {
+            l.fillColor = nil; l.lineWidth = wide; l.strokeColor = colour; l.lineJoin = .round
+            l.actions = Pane.still.merging(["path": NSNull()]) { a, _ in a }
+            root.addSublayer(l)
+        }
         panes.addSublayer(pane.layer)
         line.isHidden = true; knob.isHidden = true
         setAccessibilityElement(true)
@@ -195,11 +213,12 @@ final class Stage: NSView {
 
     /// The whole picture as large as it goes. One that is nearly the shape of the window fills it.
     func fit(_ size: CGSize) -> CGRect {
+        let bounds = CGRect(x: margins.left, y: margins.top, width: self.bounds.width-margins.left-margins.right, height: self.bounds.height-margins.top-margins.bottom)
         guard bounds.width > 0, size.width > 0 else { return bounds }
         let w = bounds.width/size.width, h = bounds.height/size.height
         let s = (isLong(size) ? min(w*0.62, 1.2) : max(w, h)/min(w, h) < 1.035 ? max(w, h) : min(w, h))*zoom
         let full = CGSize(width: size.width*s, height: size.height*s)
-        return CGRect(x: (bounds.width-full.width)/2+pan.x, y: (bounds.height-full.height)/2+pan.y, width: full.width, height: full.height)
+        return CGRect(x: bounds.midX-full.width/2+pan.x, y: bounds.midY-full.height/2+pan.y, width: full.width, height: full.height)
     }
 
     /// A sheet far taller than any film is read from the top, like a page.
@@ -218,7 +237,51 @@ final class Stage: NSView {
             knob.cornerRadius = 15
             arrows.frame = knob.bounds
         }
+        outline()
         framed?()
+    }
+
+    // On the bench.
+
+    /// Make room round the picture, or give it back. The picture then stands as it stood before.
+    func bench(_ room: NSEdgeInsets?) {
+        if bench == nil, room != nil { before = (zoom, pan); zoom = 1; pan = .zero }
+        if bench != nil, room == nil { (zoom, pan) = before; trace(nil) }
+        let moving = (bench == nil) != (room == nil) && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        bench = room
+        slide?.invalidate(); slide = nil
+        let from = margins, to = room ?? NSEdgeInsetsZero
+        guard moving, window?.occlusionState.contains(.visible) == true else { margins = to; needsLayout = true; return }
+        let began = CACurrentMediaTime()
+        slide = .scheduledTimer(withTimeInterval: 1/120, repeats: true) { [weak self] timer in
+            guard let self else { return timer.invalidate() }
+            let u = min(1, (CACurrentMediaTime()-began)/0.35), k = 1-pow(1-u, 3)
+            func mid(_ a: CGFloat, _ b: CGFloat) -> CGFloat { a+(b-a)*k }
+            self.margins = NSEdgeInsets(top: mid(from.top, to.top), left: mid(from.left, to.left), bottom: mid(from.bottom, to.bottom), right: mid(from.right, to.right))
+            self.needsLayout = true
+            if u == 1 { timer.invalidate() }
+        }
+    }
+
+    /// Draw a line round something in the picture.
+    func trace(_ what: CGRect?) {
+        traced = what
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        outline()
+        CATransaction.commit()
+        if what != nil { for l in [under, ring] { l.add(CAAnimation.fade(0, 1, 0.18), forKey: "in") } }
+    }
+
+    private func outline() {
+        guard let traced, pane.layer.frame.width > 0 else { under.path = nil; ring.path = nil; return }
+        let r = pane.layer.frame
+        let b = CGRect(x: r.minX+traced.minX*r.width, y: r.minY+traced.minY*r.height, width: traced.width*r.width, height: traced.height*r.height)
+            .insetBy(dx: -4, dy: -4).intersection(r.insetBy(dx: 2, dy: 2))
+        guard !b.isNull else { under.path = nil; ring.path = nil; return }
+        let k = min(6, b.width/2, b.height/2), path = CGPath(roundedRect: b, cornerWidth: k, cornerHeight: k, transform: nil)
+        ring.lineWidth = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast ? 3 : 2
+        under.path = path; ring.path = path
     }
 
     /// Where a spot of the picture is in the view.
@@ -257,7 +320,7 @@ final class Stage: NSView {
             fresh.size = CGSize(width: max(1, take.width), height: max(1, take.height))
             fresh.picture.contents = image
             if take.isFilm {
-                fresh.load(take, muted: muted) { [weak self, weak fresh] in fresh?.rest(); self?.finished?() }
+                fresh.load(take, muted: muted) { [weak self, weak fresh] in fresh?.rest(); if let self, self.pane === fresh { self.finished?() } }
                 if let first {                                       // the film begins where it begins, and its poster waits below
                     let cover = CALayer()
                     cover.contents = first
@@ -269,17 +332,28 @@ final class Stage: NSView {
                     DispatchQueue.main.asyncAfter(deadline: .now()+2) { cover.removeFromSuperlayer() }
                 }
             }
-            if way != .swap { zoom = 1; pan = CGPoint(x: 0, y: 1e6) }          // the top of a long one
+            if way != .swap { zoom = 1; pan = CGPoint(x: 0, y: 1e6); before = (zoom, pan) }          // the top of a long one
             bring(fresh, light, way)
             then?(true)
         }
     }
 
+    /// The frame of what is being drawn that is there now. No other one comes until somebody asks for it.
+    func pause(_ folder: String) -> (CGImage?, Double?) {
+        guard let live = pane.live, live.folder == folder, let now = pane.picture.contents, CFGetTypeID(now as CFTypeRef) == CGImage.typeID else { return (nil, nil) }
+        turn?.cancel()
+        pane.picture.removeAnimation(forKey: "frame")
+        return (now as! CGImage, live.second)
+    }
+
+    /// One of its frames that was kept, back in its place.
+    func pause(on frame: String) { load({ Pixels.picture(frame, side: 1600) }) { [self] in if let image = $0 { pane.picture.contents = image } } }
+
     /// The newest frame of what is being drawn. The first one arrives like any take.
-    func show(frame path: String, size: CGSize, first: Bool) {
+    func show(frame path: String, folder: String, second: Double?, size: CGSize, first: Bool) {
         load({ Pixels.picture(path, side: 1600).flatMap { image in Pixels.light(image).map { (image, $0) } } }) { [self] made in
             guard let (image, light) = made else { return }
-            if first || pane.take != nil {
+            if first || pane.live?.folder != folder {
                 let fresh = Pane()
                 fresh.size = size
                 fresh.picture.contents = image
@@ -292,6 +366,7 @@ final class Stage: NSView {
                 pane.picture.contents = image
                 light_(light.room, 1.2)
             }
+            pane.live = (folder, second)
         }
     }
 
@@ -395,7 +470,7 @@ final class Stage: NSView {
 
     func seek(_ time: Double) {
         pane.wake(); other?.wake()
-        pane.closer(nil)
+        if bench == nil { pane.closer(nil) }              // on the bench it stays until the next one is drawn
         for p in players {
             p.seek(to: CMTime(seconds: time, preferredTimescale: 6000), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] done in
                 if done { DispatchQueue.main.async { self?.framed?() } }
@@ -403,22 +478,24 @@ final class Stage: NSView {
         }
     }
 
-    /// What the window shows round a spot, with a ring on it.
-    func snapshot(_ spot: CGPoint, _ at: Double?, _ take: Take) -> CGImage? {
-        let r = (other?.take?.path == take.path ? other! : pane).layer.frame, v = bounds.intersection(r)
+    /// What the window shows round a spot, with a ring on it. How it stands is noted now, and it can be drawn elsewhere.
+    func snapshot(_ spot: CGPoint, _ at: Double?, _ take: Take) -> () -> CGImage? {
+        let r = (other?.take?.path == take.path ? other! : pane).layer.frame, v = bounds.intersection(r), wide = min(1600, v.width*scale)
+        let near = pane.take?.path == take.path ? pane.closer : nil, f = pane.closerFrame
+        return { Stage.snapshot(spot, at, take, r, v, wide, near, f.tile, f.near) }
+    }
+    private static func snapshot(_ spot: CGPoint, _ at: Double?, _ take: Take, _ r: CGRect, _ v: CGRect, _ wide: CGFloat, _ near: CGImage?, _ t: CGRect, _ part: CGRect) -> CGImage? {
         guard v.width > 8, v.height > 8 else { return nil }
-        let wide = min(1600, v.width*scale), k = wide/v.width
+        let k = wide/v.width
         guard let to = CGContext(data: nil, width: Int(wide), height: Int(v.height*k), bitsPerComponent: 8, bytesPerRow: 0, space: Pixels.sRGB, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
         to.interpolationQuality = .high
         func put(_ image: CGImage, _ f: CGRect) { to.draw(image, in: CGRect(x: (f.minX-v.minX)*k, y: Double(to.height)-(f.maxY-v.minY)*k, width: f.width*k, height: f.height*k)) }
         guard let whole = at.map({ Pixels.frame(take.media, at: $0, side: 4096, exact: true) }) ?? Pixels.picture(take.media, side: 4096) else { return nil }
         put(whole, r)
-        if let near = pane.closer, pane.take?.path == take.path {
-            let f = pane.closerFrame
+        if let near {
             to.saveGState()
-            let t = f.tile
             to.clip(to: CGRect(x: (r.minX+t.minX-v.minX)*k, y: Double(to.height)-(r.minY+t.maxY-v.minY)*k, width: t.width*k, height: t.height*k))
-            put(near, f.near.offsetBy(dx: r.minX+t.minX, dy: r.minY+t.minY))
+            put(near, part.offsetBy(dx: r.minX+t.minX, dy: r.minY+t.minY))
             to.restoreGState()
         }
         let p = CGPoint(x: (r.minX+spot.x*r.width-v.minX)*k, y: Double(to.height)-(r.minY+spot.y*r.height-v.minY)*k)
@@ -430,6 +507,7 @@ final class Stage: NSView {
     // Hands.
 
     func zoom(to new: Double, around p: CGPoint? = nil) {
+        if bench != nil { neared?(new/zoom); return }
         let p = p ?? CGPoint(x: bounds.midX, y: bounds.midY), was = zoom
         zoom = min(most, max(1, new))
         let k = zoom/was, c = CGPoint(x: bounds.midX, y: bounds.midY)
@@ -480,6 +558,7 @@ final class Stage: NSView {
     override func magnify(with event: NSEvent) { zoom(to: zoom*(1+event.magnification), around: convert(event.locationInWindow, from: nil)) }
 
     override func scrollWheel(with event: NSEvent) {
+        if bench != nil { neared?(exp(Double(event.scrollingDeltaY)*(event.hasPreciseScrollingDeltas ? 0.004 : 0.08))); return }
         guard zoom > 1 || isLong(pane.size) else { return }
         pan.x += event.scrollingDeltaX; pan.y += event.scrollingDeltaY
         hold(); needsLayout = true
@@ -494,13 +573,18 @@ final class Stage: NSView {
             if event.clickCount == 2 { window?.performZoom(nil) } else { window?.performDrag(with: event) }
             return
         }
-        down = p
+        down = p; hand = p
         dragging = onLine(p)
     }
 
     override func mouseDragged(with event: NSEvent) {
         guard let from = down else { return }
         let p = convert(event.locationInWindow, from: nil)
+        if bench != nil {
+            if event.modifierFlags.contains(.option) { turned?(p.x-hand.x, p.y-hand.y); hand = p; down = CGPoint(x: -99, y: -99) }
+            else if from.x > -90, hypot(p.x-from.x, p.y-from.y) > 4 { down = CGPoint(x: -99, y: -99) }
+            return
+        }
         if dragging { divide(at: p.x/bounds.width) }
         else if zoom > 1 { pan.x += event.deltaX; pan.y += event.deltaY; hold(); needsLayout = true; if hypot(p.x-from.x, p.y-from.y) > 4 { down = CGPoint(x: -99, y: -99) } }
         else if hypot(p.x-from.x, p.y-from.y) > 4 { down = nil; window?.performDrag(with: event) }
@@ -511,6 +595,11 @@ final class Stage: NSView {
         defer { down = nil; dragging = false }
         guard let down, down.x > -90, !dragging else { return }
         let p = convert(event.locationInWindow, from: nil)
+        if bench != nil {                                 // the first click counts at once
+            let r = pane.layer.frame
+            if event.clickCount == 1 { pointed?(r.contains(p) ? CGPoint(x: (p.x-r.minX)/r.width, y: (p.y-r.minY)/r.height) : CGPoint(x: -1, y: -1), p) }
+            return
+        }
         if event.clickCount == 2 {
             let full = Double(pane.size.width)/Double(max(1, fit(pane.size).width/zoom))/scale
             zoom(to: zoom > 1.01 ? 1 : max(2, full), around: p)
@@ -533,7 +622,7 @@ final class Stage: NSView {
     }
     override func mouseMoved(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        (onLine(p) ? NSCursor.resizeLeftRight : p.y > 44 && pane.take != nil && pane.layer.frame.contains(p) && hitTest(superview!.convert(event.locationInWindow, from: nil)) === self ? .crosshair : .arrow).set()
+        (onLine(p) ? NSCursor.resizeLeftRight : p.y > 44 && pane.picture.contents != nil && pane.layer.frame.contains(p) && hitTest(superview!.convert(event.locationInWindow, from: nil)) === self ? .crosshair : .arrow).set()
         super.mouseMoved(with: event)
     }
     override func cursorUpdate(with event: NSEvent) {}

@@ -11,8 +11,7 @@ its colours cover it, and every point of a line is a joint that can turn.
 
 Everything in a reading is in pixels of the picture, y down. `height` is in metres.
 figures.py drafts readings, measures the radii and guides an agent through the rest."""
-from concurrent.futures import ThreadPoolExecutor
-from functools import lru_cache
+from functools import lru_cache, partial
 from hashlib import sha256
 import json
 import os
@@ -27,10 +26,13 @@ from scipy.spatial import cKDTree
 
 from ashen_core import Material
 from .bones import BIND, SPAN, Bent, Limb, Skeleton, outer, smooth, told
+from .crew import each, hands
 from .likeness import Lens, Light, Place, Warp, agree, borders, edge, fit, seen
+from .once import reads, stamp
 from .pictures import narrow
 from .sculpt import Figure
 from .shared import said, trim, whole
+from .threads import together
 
 PICTURE = -8                                     # the surface in Core.metal that shows its colour as it is
 STORE = Path(__file__).resolve().parents[2]/".build/brought"
@@ -56,7 +58,7 @@ def cut_out(rgba, parts, found=None, core=.6, beyond=()):
     k = np.ptp(np.flatnonzero((found > .5).any(1)))/200; away = distance_transform_edt(found < .5); deep = distance_transform_edt(found > .5)
     sure, never, far = (rel < core) & ((away < 1) | (rel < .2)), rel > 2, (rel > 3) & (away > 7*k)
     if (ask := (away >= 1) & ~sure & ((rel < core) | (rel > 1.35) & (rel <= 2) & (away > 7*k))).any() and far.any():     # outside the outline, colour tells backdrop from a limb it missed
-        there = lambda m: np.concatenate((rgba[m][:, :3], np.argwhere(m)/tall*.15), 1); own = cKDTree(there(far)[::5]).query(there(ask), workers=-1)[0] > .07
+        there = lambda m: np.concatenate((rgba[m][:, :3], np.argwhere(m)/tall*.15), 1); own = cKDTree(there(far)[::5]).query(there(ask), workers=hands())[0] > .07
         sure[ask] = own & (rel[ask] < core); never[ask] = ~own & (rel[ask] > 1.35)
     return part_from(rgba, sure | (deep > 2.5*k) & (rel < .6), never, rel)
 
@@ -68,7 +70,7 @@ def part_from(rgba, sure, never, rel=None):
     pick = lambda m, n: feature[m][rng.permutation(m.sum())[:n]]
     a, b = pick(sure, 9000), pick(never, 14000); mask = sure.astype(float); band = ~sure & ~never
     if len(a) == 0 or len(b) == 0: raise ValueError("The circles cover all or none of the picture. Check that x and y are in its pixels")
-    d, i = cKDTree(np.vstack((a, b))).query(feature[band], 15, workers=-1); w = 1/(d+.01)**2
+    d, i = cKDTree(np.vstack((a, b))).query(feature[band], 15, workers=hands()); w = 1/(d+.01)**2
     odds = (w*(i < len(a))).sum(1); odds = odds/(w.sum(1)-odds+1e-3*w.sum(1))
     if rel is not None: odds *= np.exp(-1.5*np.maximum(rel[band]-1, 0))   # in doubt, what is far from every limb is not the figure
     mask[band] = odds/(1+odds); mask = gaussian_filter(mask, .8); name, n = label(mask > .5)
@@ -88,7 +90,7 @@ def mesh(field, lo, hi, h):
     c = c[np.abs(field(lo+(c+.5)*B*h)) < B*h*1.05]
     g = np.stack(np.meshgrid(*[np.arange(B+1)]*3, indexing="ij"), -1).reshape(-1, 3)
     def read(c):
-        with ThreadPoolExecutor() as pool: return np.concatenate(list(pool.map(lambda b: field(lo+((b[:, None]*B+g)*h).reshape(-1, 3)), np.array_split(c, len(c)//60+1)))).reshape(len(c), B+1, B+1, B+1)
+        return np.concatenate(together(lambda b: field(lo+((b[:, None]*B+g)*h).reshape(-1, 3)), np.array_split(c, len(c)//240+1))).reshape(len(c), B+1, B+1, B+1)
     d = read(c); known = np.zeros(n, bool); known[tuple(c.T)] = True; fresh, new = c, d
     while len(fresh):                                                  # where the surface leaves a box it goes on in the next one
         more = []
@@ -125,9 +127,27 @@ def mesh(field, lo, hi, h):
         slope = lambda p, e: sum(w*field(p+e*w)[:, None] for w in ways)/(4*e)
         n = slope(p, h*.5); p = p-n*np.clip(field(p)/np.maximum((n*n).sum(1), .04), -.5*h, .5*h)[:, None]; n = slope(p, h*.8)
         return p, n/np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-9)
-    with ThreadPoolExecutor() as pool:
-        done = list(pool.map(finish, np.array_split(p, len(p)//12000+1)))
+    done = together(finish, np.array_split(p, len(p)//48000+1))
     return np.concatenate([q[0] for q in done]), np.concatenate([q[1] for q in done]), faces
+
+
+def field(body, i):
+    """The surface of one part, run together with its neighbours where they meet and cut off just inside them."""
+    own, ties = body.limbs[i], [(body.limbs[j], body.limbs[j if body.up[j] == i else i]) for j in range(len(body.limbs)) if body.up[j] == i or body.up[i] == j]
+
+    def f(p):
+        d = own.near(p)[0]; out, edge_ = d.copy(), np.full(len(p), -1e9, "f4")
+        for other, child in ties:
+            r = child.radii[0]; close = np.flatnonzero(d < 4*r); e = np.full(len(p), 1e9, "f4"); e[close] = other.near(p[close])[0]
+            here = 1-smooth(*MERGE, np.linalg.norm(p-child.joints[0], axis=1)/child.reach)
+            out = np.minimum(out, np.where(here > 0, melt(d, e, .9*r*here+1e-6), d)); edge_ = np.maximum(edge_, (d-e)*.5-.12*r)
+        return np.maximum(out, edge_).astype("f4")
+    return f
+
+
+def limbed(body, step, i):
+    l = body.limbs[i]; r = l.wide.max()*1.25+3*step; pad = np.array([r, r*max(1, l.flat), r])
+    return mesh(field(body, i), l.line.min(0)-pad, l.line.max(0)+pad, step)
 
 
 class Brought(Skeleton):
@@ -173,23 +193,9 @@ class Brought(Skeleton):
         return self.lens.eye+ray*t[:, None], c[:, 2]*self.k*t*(-ray[:, 1]*0+1)/(-self.lens.eye[1])
 
     # ---- the body ----------------------------------------------------------------
-    def field(self, i):
-        """The surface of one part, run together with its neighbours where they meet and cut off just inside them."""
-        own, ties = self.limbs[i], [(self.limbs[j], self.limbs[j if self.up[j] == i else i]) for j in range(len(self.limbs)) if self.up[j] == i or self.up[i] == j]
-
-        def f(p):
-            d = own.near(p)[0]; out, edge_ = d.copy(), np.full(len(p), -1e9, "f4")
-            for other, child in ties:
-                r = child.radii[0]; close = np.flatnonzero(d < 4*r); e = np.full(len(p), 1e9, "f4"); e[close] = other.near(p[close])[0]
-                here = 1-smooth(*MERGE, np.linalg.norm(p-child.joints[0], axis=1)/child.reach)
-                out = np.minimum(out, np.where(here > 0, melt(d, e, .9*r*here+1e-6), d)); edge_ = np.maximum(edge_, (d-e)*.5-.12*r)
-            return np.maximum(out, edge_).astype("f4")
-        return f
-
     def shape(self, step):
         P, N, F, who = [], [], [], []
-        for i, l in enumerate(self.limbs):
-            r = l.wide.max()*1.25+3*step; pad = np.array([r, r*max(1, l.flat), r]); p, n, f = mesh(self.field(i), l.line.min(0)-pad, l.line.max(0)+pad, step)
+        for i, (p, n, f) in enumerate(each(partial(limbed, self.bare(), step), range(len(self.limbs)))):
             F.append(f+sum(map(len, P))); P.append(p); N.append(n); who.append(np.full(len(p), i))
         return np.concatenate(P), np.concatenate(N), np.concatenate(F), np.concatenate(who)
 
@@ -250,7 +256,8 @@ class Brought(Skeleton):
         front = np.where(np.isfinite(deep), deep, 1e3); shows = (far < grey_erosion(front, 5)[y, x]+.02*self.height) & (facing > 0); part = np.where(sees[..., 0] >= 0, self.who[np.maximum(sees[..., 1], 0)], -1); r = max(3, round(self.k_tall/80)); kin = [{i, u, *(j for j, v in enumerate(self.up) if v == i)} for i, u in enumerate(self.up)]
         for i in range(len(self.limbs)):                               # not where another limb lies over this one, nor right beside that
             m = self.who == i; over = grey_erosion(np.where((part >= 0) & ~np.isin(part, list(kin[i])), front, 1e3), 2*r+1); shows[m] &= over[y[m], x[m]] > far[m]-.002*self.height
-        sure = binary_erosion(self.mask > .9, iterations=max(2, round(self.tall/300))); near = distance_transform_edt(~sure, return_distances=False, return_indices=True); clean = self.linear[near[0], near[1]]
+        solid = self.mask[self.mask > .5]; solid = .9*min(1, np.median(solid) if len(solid) else 1)      # a see-through cut-out is as solid as most of it
+        sure = binary_erosion(self.mask > solid, iterations=max(2, round(self.tall/300))); sure = sure if sure.any() else self.mask >= self.mask.max(); near = distance_transform_edt(~sure, return_distances=False, return_indices=True); clean = self.linear[near[0], near[1]]
         look = np.stack([map_coordinates(clean[..., k], [px[:, 1], px[:, 0]], order=1, mode="nearest") for k in range(3)], 1)
         inner = map_coordinates(sure.astype(float), [px[:, 1], px[:, 0]], order=1); trust = np.where(shows, smooth(.12, .45, facing), 0)*np.clip(inner*2-.5, 0, 1); colour = look.copy()
         clay = np.stack([gaussian_filter(clean[..., k], self.tall/150) for k in range(3)], -1); fine = (clean-clay)[sure]; grain = np.median(np.abs(fine.mean(1)))*1.4/np.maximum(clay[sure].mean(), 1e-3)
@@ -259,7 +266,7 @@ class Brought(Skeleton):
             own = self.who == i; blind = np.flatnonzero(own & (trust < 1)); known = np.flatnonzero(own & (trust > .9)); twin = self.parts[l.name].get("like"); shift = 0
             if len(known) < 60:                                          # a limb the picture hides looks like its twin, or like what is nearest
                 known = np.flatnonzero((trust > .9) & ((self.who == self.named[twin]) if twin else True)); shift = self.limbs[self.named[twin]].joints.mean(0)-l.joints.mean(0) if twin else 0
-            some = known[::1+len(known)//4000]; d, j = cKDTree(p[some]).query(p[blind]+shift, min(14, len(some)), workers=-1); w = 1/(d+.012*self.height)**2
+            some = known[::1+len(known)//4000]; d, j = cKDTree(p[some]).query(p[blind]+shift, min(14, len(some)), workers=hands()); w = 1/(d+.012*self.height)**2
             beside = (look[some][j]*w[..., None]).sum(1)/w.sum(1, keepdims=True)
             behind = self.behind(i, look, facing, trust, known, blind) if not twin or not np.any(shift) else beside
             back = smooth(.25, -.35, facing[blind])[:, None]; t = trust[blind][:, None]; colour[blind] = look[blind]*t+(beside*(1-back)+behind*back)*speck[blind]*(1-t)
@@ -267,7 +274,7 @@ class Brought(Skeleton):
             if self.up[c] < 0: continue
             share, who = self.meet(p).T; pair = who == c; a, b = np.flatnonzero(pair & (self.who == c)), np.flatnonzero(pair & (self.who == self.up[c]))
             if len(a) < 4 or len(b) < 4: continue
-            ca, cb = colour[a].copy(), colour[b].copy(); ta, tb = (np.maximum(trust[k], .02)[:, None] for k in (a, b)); j, k = cKDTree(p[b]).query(p[a], workers=-1), cKDTree(p[a]).query(p[b], workers=-1)
+            ca, cb = colour[a].copy(), colour[b].copy(); ta, tb = (np.maximum(trust[k], .02)[:, None] for k in (a, b)); j, k = cKDTree(p[b]).query(p[a], workers=hands()), cKDTree(p[a]).query(p[b], workers=hands())
             for at, mine, his, his_t, near_, own_t in ((a, ca, cb, tb, j, ta), (b, cb, ca, ta, k, tb)):
                 m = near_[0] < 3*self.k; w = own_t[m]/(own_t[m]+his_t[near_[1][m]]); colour[at[m]] = mine[m]*w+his[near_[1][m]]*(1-w)
         self.colour = colour.astype("f4")
@@ -280,7 +287,7 @@ class Brought(Skeleton):
         if "back" in self.parts[self.limbs[i].name]:
             return np.tile(Material(self.parts[self.limbs[i].name]["back"]).linear_rgb(), (len(blind), 1))
         if self.reading.get("mirror"):                                  # an animal seen from the side is the same on the other one
-            d, j = cKDTree(self.p[known][:, [0, 2]]).query(self.p[blind][:, [0, 2]], 6, workers=-1); w = 1/(d+.002*self.height)**2; return (look[known][j]*w[..., None]).sum(1)/w.sum(1, keepdims=True)
+            d, j = cKDTree(self.p[known][:, [0, 2]]).query(self.p[blind][:, [0, 2]], 6, workers=hands()); w = 1/(d+.002*self.height)**2; return (look[known][j]*w[..., None]).sum(1)/w.sum(1, keepdims=True)
         own = np.flatnonzero((self.who == i) & (trust > .55) & (facing < .8)); own = own if len(own) > 60 else known; whole = np.median(look[own], 0)
         long = self.long(i); a = long[own]; side = self.p[own, 0] > np.median(self.p[own, 0]); at = np.linspace(0, 1, 25); rows = []
         for u in at:
@@ -292,6 +299,9 @@ class Brought(Skeleton):
 
     def long(self, i):
         """How far along its limb every point lies, 0 to 1, round caps included."""
+        if not (self.who == i).any():
+            none = [q.name for k, q in enumerate(self.limbs) if not (self.who == k).any()]
+            from .schema import Problem; raise Problem("set", f"Nothing in the picture was found for {' and '.join(none)}. Clothes in the colour of the backdrop cannot be told from it. Look at the sheet and send points for every part, or use a picture on another backdrop")
         l = self.limbs[i]; v = np.gradient(l.line, axis=0); v /= np.maximum(np.linalg.norm(v, axis=1, keepdims=True), 1e-9); u = self.along*SPAN
         k = np.clip(np.round(u).astype(int), 0, len(l.line)-1); s = np.r_[0, np.cumsum(np.linalg.norm(np.diff(l.line, axis=0), axis=1))]
         at = s[k]+np.einsum("ij,ij->i", self.p-l.line[k], v[k]); own = self.who == i; lo, hi = np.percentile(at[own], [0, 100]); return (at-lo)/max(hi-lo, 1e-9)
@@ -350,14 +360,16 @@ class Brought(Skeleton):
             rest = Figure(p, skin["n"], s, skin["f"].reshape(-1).astype("u4")); [q.setflags(write=False) for q in (rest.positions, rest.normals, s, rest.corners)]; self.ready[coarse, lit] = rest, bind, outer(p, bind, self.start[-1])
         return self.ready[coarse, lit]
 
-    def mesh(self, pose=None, t=0., life=0., lit=False, do=(), coarse=False, heading=None, wind=None, carry=None):
+    def mesh(self, pose=None, t=0., life=0., lit=False, do=(), coarse=False, heading=None, wind=None, carry=None, face=None):
         """The figure at time t: awake, doing its moves, its joints turned by `pose`."""
+        if face: from .schema import Problem; raise Problem("face", "A figure from one picture has one face. Bring in a folder of pictures from several sides, and it gets a mouth, eyes and muscles")
         rest, bind, some = self.rested(bool(coarse), bool(lit)); R, T = self.standing(t, do, pose, life, heading); trunk = self.order[0]; swell = np.zeros(len(R)); swell[self.start[trunk]:self.start[trunk+1]] = .003*self.height*life*(.5+.5*np.sin(1.9*t))/max(np.median(self.limbs[trunk].wide), 1e-6)
         out = Bent(rest, bind, told(R, T, swell=swell), some); out.joints = self.places(R, T); return out
 
 
+@reads
 @lru_cache(maxsize=8)
-def _brought(text, base):
+def _brought(text, base, *files):
     return Brought(json.loads(text), base)
 
 
@@ -366,4 +378,4 @@ def bring(reading):
     base = Path(".")
     if isinstance(reading, (str, Path)):
         file = Path(reading); base, reading = file.resolve().parent, said(file)
-    return _brought(json.dumps(reading), str(base))
+    return _brought(json.dumps(reading), str(base), *(stamp(base/reading[k]) for k in ("picture", "cut") if k in reading))

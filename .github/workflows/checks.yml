@@ -16,8 +16,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, ubuntu-24.04-arm]
     runs-on: ${{ matrix.os }}
-    # The ARM software renderer has reached 30 minutes during the movie checks.
-    timeout-minutes: ${{ matrix.os == 'ubuntu-24.04-arm' && 40 || 30 }}
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v7
@@ -34,7 +33,8 @@ jobs:
         run: ./run.sh core render meridian --time 2.5 --width 640 --height 360 --output takes/meridian.png
       - name: Every built-in scene
         run: |
-          for scene in start halo person arrival pickup windwalk dialogue keyfall shallows glass reverse daybreak; do
+          scenes=$(./run.sh agent describe | .venv-linux/bin/python -I -B -c 'import json,sys; print(*json.load(sys.stdin)["examples"])')
+          for scene in $scenes; do
             ./run.sh agent preview "$scene" --at 0.8
           done
       - name: Linux engine package
@@ -60,6 +60,12 @@ jobs:
           ./run.sh shot examples/observatory.py --at 3
           ./run.sh shot examples/astra_tidal_engine.py --at 4.95
           ./run.sh shot examples/meadow.py --at 1
+      - name: Land, water, towns and crowds
+        run: |
+          for shot in ledge storm_cove brook hillside nightlife harbour guild; do
+            ./run.sh shot examples/$shot.py --at 1
+          done
+          ./run.sh agent preview examples/crowd.json --at 0.8
       - name: Movies with and without sound
         run: |
           ./run.sh agent render start --size draft --fps 24 --codec prores
@@ -112,6 +118,8 @@ jobs:
         run: ./run.sh setup
       - name: Metal shadow check
         run: ./run.sh core doctor
+      - name: Lamps on sculptures
+        run: .venv-metal/bin/python -I -B mac/tests/test_lamps.py
       - name: Previews
         run: |
           ./run.sh agent preview start --at 0.8
@@ -119,6 +127,12 @@ jobs:
           ./run.sh shot examples/astra_tidal_engine.py --at 4.95
           ./run.sh shot examples/standard.py --at 2.3 --quality film --subframes 24
           ./run.sh shot examples/meadow.py --at 1 --quality film --aperture 16 --subframes 24
+          for shot in ledge storm_cove hillside nightlife harbour; do
+            ./run.sh shot examples/$shot.py --at 1
+          done
+          ./run.sh agent preview examples/crowd.json --at 0.8
+      - name: A film on every core
+        run: ./run.sh shot examples/nightlife.py render --size draft --fps 24
       - uses: actions/upload-artifact@v7
         if: always()
         with:

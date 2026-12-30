@@ -114,7 +114,7 @@ def painted(doc, made, fig, found):
     return {n: c for n, c in got.items() if n in asked and n in pick}
 
 
-def embodied(doc, made, key):
+def embodied(doc, made, key, finishes):
     """The finished figure when a picture shows all of it, or None. What was worked out is kept."""
     from .sculpture import Sculpture
     todo = {k: q for k, q in pictures(doc).items() if not lacking(q)}
@@ -126,7 +126,7 @@ def embodied(doc, made, key):
             from .sculpture import places
             allowed = allowed or places(doc, made, human.settled({**human.MEASURES, **doc.get("measures", {})})); odd = [n for n in odd if n not in allowed]
             if odd: raise Problem(f"set.match.{k}.points", f"No place called {', '.join(odd)}. There are: {', '.join((*JOINTS, *allowed))}")
-    def make(d, m=made, known=()): f = Sculpture(d, m, key, known); f.key = key; return f
+    def make(d, m=made, known=()): f = Sculpture(d, m, key, finishes, known); f.key = key; return f
     stamp = [Path(f).stat().st_mtime_ns for f in (__file__, match_.__file__)]; faces = {k: [q.get("points"), q.get("edges")] for k, q in (doc.get("match") or {}).items() if k not in todo}; same = [key, stamp, faces, {k: doc.get(k) for k in ("shift", "push", "proportions", "flesh", "spots", "bones")}]
     kept = held(hashlib.sha1(("whole"+json.dumps([same, {k: [q["points"], q.get("edges"), q.get("same"), q.get("from")] for k, q in todo.items()}])).encode()).hexdigest()[:20])
     try: got = json.loads(np.load(kept/"text.npy").tobytes().decode())

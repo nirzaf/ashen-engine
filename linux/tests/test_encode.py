@@ -123,25 +123,24 @@ class FilmFades(unittest.TestCase):
     def test_film_shots_draw_at_any_speed(self):
         """A film samples each shot at its own rate over the shot's speed, a float. Every shot stopped on that before."""
         import json
-        from studio.film import _Drawn
+        from studio.reel import Layer
         scene = json.loads((ROOT/"examples"/"start.json").read_text())
         for speed in (1, .5, .7):
             with self.subTest(speed=speed):
-                open_ = []
+                shot = None
                 try:
-                    shot = _Drawn({"kind": "scene", "data": scene, "from": 0, "speed": speed, "look": {"quality": "standard"}},
-                                  {"size": (64, 36), "fps": 24, "codec": "h264", "name": "draft"}, open_)
+                    shot = Layer({"kind": "scene", "data": scene, "from": 0, "speed": speed, "look": {"quality": "standard"}},
+                                  {"size": (64, 36), "fps": 24, "codec": "h264", "name": "draft"})
                     self.assertEqual(shot.fps, 24/speed)
                     self.assertEqual(shot.draw.plan["sampling_fps"], 24/speed)
                     image = np.asarray(shot(3)())
                     self.assertEqual(image.shape[:2], (36, 64))
                     self.assertGreater(float(image.std()), 1)
                 finally:
-                    for one in reversed(open_):
-                        one.__exit__(None, None, None)
+                    if shot is not None: shot.close()
 
     def test_fades_keep_rounding_and_title_order(self):
-        from studio import film
+        from studio import reel
         # A partial last strip, a non-contiguous input and every RGB8 code.
         a = np.arange(211*331*3, dtype=np.uint8).reshape(211, 331, 3)
         b = a[::-1, ::-1]
@@ -160,20 +159,20 @@ class FilmFades(unittest.TestCase):
                         if count == 2:
                             expected = a*np.float32(1-share)+b*np.float32(share)
                         if words:
-                            expected = film.over(np.rint(expected).astype(np.uint8), [film.title(**word)])
+                            expected = reel.over(np.rint(expected).astype(np.uint8), [reel.title(**word)])
                         expected = np.rint(expected*np.float32((6-i)/9 if dim else 1)).astype(np.uint8)
                         with self.subTest(count=count, frame=i, words=words, dim=dim):
-                            actual = film._blend(draws, task, i, 24, False)()
+                            actual = reel.blend(draws, task, i, False)()
                             self.assertEqual(actual.dtype, np.uint8)
                             self.assertTrue(actual.flags.c_contiguous)
                             np.testing.assert_array_equal(actual, expected)
 
     def test_crossfade_limits_float_workspace(self):
         import tracemalloc
-        from studio import film
+        from studio import reel
         a = np.zeros((1080, 1920, 3), np.uint8)
         task = dict(layers=[dict(at=0, fade=None), dict(at=0, fade=[0, 23])], dim=None)
-        draw = film._blend([lambda i: lambda: a]*2, task, 7, 24, False)
+        draw = reel.blend([lambda i: lambda: a]*2, task, 7, False)
         if tracemalloc.is_tracing():
             self.skipTest("A tracing session is already active")
         tracemalloc.start()
@@ -216,14 +215,14 @@ class RealMovies(Fresh):
         encode.write(self.folder / "film.mp4", frames(), FPS, WIDTH, HEIGHT)
 
     def test_film_reads_only_the_center_crop(self):
-        from studio.film import _Drawn
+        from studio.reel import Layer
         movie = encode.write(self.folder / "clip.mp4", moving(), FPS, WIDTH, HEIGHT)
         # Both a horizontal and a vertical crop, with odd starting offsets.
         full = list(media.frames(movie, 128, 72, rgb16=True))  # Linux films cut in 16 bits
         for size, x, y in (((70, 72), 29, 0), ((128, 38), 0, 17)):
             w, h = size
-            shot = _Drawn({"kind": "movie", "file": movie, "from": 0},
-                          {"size": size, "fps": FPS*2}, [])
+            shot = Layer({"kind": "movie", "file": movie, "from": 0},
+                          {"size": size, "fps": FPS*2, "codec": "h264"})
             with self.subTest(size=size), patch.object(media, "look", wraps=media.look) as look:
                 try:
                     for i in range(6):
@@ -236,10 +235,10 @@ class RealMovies(Fresh):
                     shot.frames.close()
 
     def test_film_hands_off_the_decode_buffer_after_the_last_repeat(self):
-        from studio.film import _Drawn
+        from studio.reel import Layer
         movie = encode.write(self.folder / "clip.mp4", moving(), FPS, WIDTH, HEIGHT)
-        shot = _Drawn({"kind": "movie", "file": movie, "from": 0},
-                      {"size": (WIDTH, HEIGHT), "fps": FPS*2}, [])
+        shot = Layer({"kind": "movie", "file": movie, "from": 0},
+                      {"size": (WIDTH, HEIGHT), "fps": FPS*2, "codec": "h264"})
         buffers = []
         empty = np.empty
 

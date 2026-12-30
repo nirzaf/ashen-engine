@@ -1,9 +1,19 @@
 """Finished files only: a movie or sound appears under its name when it is whole."""
 import os
 from pathlib import Path
+import shutil
 import tempfile
 
 from studio.schema import Problem
+
+
+class FinishTimeout(RuntimeError):
+    pass
+
+
+def failed(status, reason):
+    if status == 2: raise FinishTimeout("Timed out finishing the movie after 15 minutes.")
+    raise RuntimeError(reason.value.decode(errors="replace"))
 
 
 def publish(dest, write, kinds=(".mp4",".mov")):
@@ -13,10 +23,15 @@ def publish(dest, write, kinds=(".mp4",".mov")):
         raise Problem("file", f"End the new file's name in {' or '.join(kinds)}")
     if os.path.lexists(dest):
         raise Problem("file", f"{dest.name} is already there. Choose a new name")
-    with tempfile.TemporaryDirectory(prefix=".media-", dir=dest.parent) as tmp:
-        staging = Path(tmp)/dest.name
+    staging = Path(tempfile.mkdtemp(prefix=".media-", dir=dest.parent))/dest.name
+    try:
         write(staging)
         os.link(staging, dest)
+    except FinishTimeout:
+        staging = None                          # the writer removes both when cancellation finishes
+        raise
+    finally:
+        if staging: shutil.rmtree(staging.parent)
 
 
 def shrink(found, dest, height, megabytes, encode):

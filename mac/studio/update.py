@@ -13,13 +13,15 @@ and what stepped aside is looked at last, so what somebody saves meanwhile count
 
 Once a day at most, the answer of a render starts a look at the newest release in the background, and a later answer says
 what it found. It sends nothing about the person or their work. `./run.sh update off` turns that off, here and in the app."""
-from contextlib import contextmanager, nullcontext, suppress
+from contextlib import contextmanager, nullcontext, redirect_stdout, suppress
+import base64
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -33,6 +35,7 @@ OFF = Path.home()/".config"/"ashen"/"updates-off"
 APP, LIST, NEXT, NEW, MARK = ".ashen-app", ".ashen-files", ".ashen-next", ".ashen-new-", ".ashen-update"
 MADE = (".python", ".venv-metal", ".build/ashen.dylib", ".build/compiler.key")     # what setup makes, and what the Mac app brings ready
 FIRST = ("mac/studio/update.py", "run.sh")                   # they finish an exchange that was cut off
+ENTRY = (*FIRST, "gpu/__main__.py")                         # CUDA is only in the Linux package
 # In a Python nobody added to, beside its packages: what is there, and the folders that others put things into as well.
 PLAIN = re.compile(r"BUILD|installed\.lock|pyvenv\.cfg|CACHEDIR\.TAG|\.gitignore|\.lock|\.temp|cpython-[^/]*|share/man/man1/python[\d.]*"
                    r"|bin/((python|pip|pydoc|idle)[\d.]*(-config)?|activate(\.[a-z]+\d?|_this\.py)?|(deactivate|pydoc)\.bat)|include/python3[^/]*/([^/]+\.h|cpython|internal)"
@@ -40,7 +43,12 @@ PLAIN = re.compile(r"BUILD|installed\.lock|pyvenv\.cfg|CACHEDIR\.TAG|\.gitignore
                    r"|(%s)(\.py)?|site-packages/(README\.txt|_virtualenv\.(py|pth))))" % "|".join(sys.stdlib_module_names))
 OPEN = re.compile(r"bin|include(/python3[^/]*)?|share(/man(/man1)?)?|lib(/pkgconfig|/python3[^/]*(/site-packages)?)?")
 OURS = re.compile(r"(https?://([^/@]+@)?|(ssh://)?git@)github\.com[:/](embwl0x|nkieswetter)/ashen-engine(\.git)?/?", re.I)
+# Who signs the Mac app of a release. The app asks the same of a newer one.
+SIGNED = ('identifier "io.github.embwl0x.ashen" and anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists'
+          ' and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = "874CVT94G2"')
 DAY = 86400
+LIMIT = 1 << 20                                           # JSON request or scene, in bytes
+SCENE_INPUT = ("read", "validate", "edit", "inspect", "frame", "preview", "board", "render", "export", "link")
 
 
 class Stop(Exception):
@@ -134,9 +142,17 @@ def notice():
 
 # Who works with the engine. The system lets go of these locks when the last process that has them ends, however it ends.
 
+def generation():
+    with suppress(OSError):
+        return (ROOT/".build"/"engine.lock").read_text().strip()
+    return ""
+
+
+LAUNCHER = None
 STARTED = os.environ.pop("ASHEN_STARTED", None)              # what engine.lock said when run.sh began
 HELD = os.environ.get("ASHEN_HELD")                          # the Ashen that whoever started this works with
 LOCKS = []
+ASKED = sys.argv[1:2] in (["--put"], ["--pull"])                # the app started this and can give it up while it waits
 
 
 def lock(folder, name, shared=False, told=None):
@@ -163,15 +179,36 @@ def locks():
     return [f.fileno() for f in LOCKS if not f.closed]
 
 
+def bootstrap(words, launcher):
+    """Start a direct Python launcher before importing any replaceable modules."""
+    global STARTED, LAUNCHER
+    LAUNCHER = launcher
+    STARTED = generation()
+    if (ROOT/NEXT/MARK).is_file():
+        with redirect_stdout(sys.stderr):
+            if recover(): raise SystemExit(1)
+        again(words)
+    return use(words)
+
+
 def use(words=None):
     """Hold on to the engine here until this is closed, so that nobody exchanges it meanwhile. A command gives its words, and
     starts again when the engine is no longer the one it began with."""
-    if words and (words == ["agent", "call"] or words[0] in ("agent", "shot") and "-" in words and not {"-h", "--help"} & {*words}):
-        with tempfile.TemporaryFile() as asked:               # whoever writes it may take long, and update meanwhile
-            while more := os.read(0, 1 << 16):
-                asked.write(more)
-            asked.seek(0)
-            os.dup2(asked.fileno(), 0)
+    if words and not {"-h", "--help"}.intersection(words) and (
+            words[:2] == ["shot", "-"] or words == ["agent", "call"] or
+            words[0] == "agent" and words[2:3] == ["-"] and words[1] in SCENE_INPUT):
+        try:
+            asked = tempfile.TemporaryFile()
+        except OSError:
+            pass                                             # keep stdin intact for the bounded JSON read after locking
+        else:
+            with asked:                                      # whoever writes it may take long, and update meanwhile
+                left = LIMIT+1 if words[0] == "agent" else sys.maxsize
+                while left and (more := os.read(0, min(1 << 16, left))):
+                    asked.write(more)
+                    left -= len(more)
+                asked.seek(0)
+                os.dup2(asked.fileno(), 0)
     try:
         file, _ = lock(ROOT, "engine.lock", shared=True)
     except (ImportError, OSError):                            # Windows, or a folder nobody can write to and so nobody updates
@@ -187,7 +224,7 @@ def changed():
     if STARTED is None:
         return False
     with suppress(OSError):
-        return (ROOT/NEXT/MARK).is_file() or (ROOT/".build"/"engine.lock").read_text().strip() != STARTED
+        return (ROOT/NEXT/MARK).is_file() or generation() != STARTED
     return False
 
 
@@ -195,6 +232,8 @@ def again(words):
     os.environ.pop("ASHEN_HELD", None)
     if HELD:
         os.environ["ASHEN_HELD"] = HELD
+    if LAUNCHER:
+        os.execv(sys.executable, LAUNCHER)
     os.execv(ROOT/"run.sh", ["run.sh", *words])
 
 
@@ -205,10 +244,15 @@ def alone(folder):
         def note():
             os.pwrite(engine.fileno(), os.urandom(8).hex().encode()+b"\n", 0)
         note()
+        if ASKED:                                             # from here on it is not given up half way
+            before = signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            print("The new engine goes in now", file=sys.stderr, flush=True)
         try:
             yield
         finally:
             note()
+            if ASKED:
+                signal.signal(signal.SIGTERM, before)
 
 
 @contextmanager
@@ -314,7 +358,7 @@ def exchange(folder):
     def leave(path, last=False):
         """Step aside. There is no moment without run.sh, nor without the list."""
         there, to = folder/path, aside/path
-        if last or path not in (*FIRST, LIST, APP) or there.is_dir() and not there.is_symlink():
+        if last or path not in (*ENTRY, LIST, APP) or there.is_dir() and not there.is_symlink():
             return move(there, to)
         make(to.parent)
         undo.append(lambda: back(to, there))
@@ -375,8 +419,8 @@ def exchange(folder):
     try:
         make(aside)
         if new:
-            for path in FIRST:
-                place(path)
+            for path in ENTRY:
+                if path in new: place(path)
             gone = [path for path in old if path not in new and not linked(path) and digest(folder/path) == old[path]]
             for path in gone:                                 # the release has no such file any more
                 leave(path, last=True)
@@ -424,18 +468,23 @@ def added(env, pins):
     ours = {plain(f"{name}-{number}") for file in pins if file.is_file() for name, number in re.findall(r"^([\w.-]+)==([^\s;]+)", file.read_text(), re.M)}
     found, homes = [], [env, *(at for at in env.glob("cpython*") if at.is_dir() and not at.is_symlink())]
     for home in homes:
-        known = set()
+        known = {}
         for record in home.glob("lib/python3*/site-packages/*.dist-info/RECORD"):
             package = record.parent.name.removesuffix(".dist-info")
             if plain(package) in ours or package.rpartition("-")[0] == "pip":
                 site = record.parent.parent.relative_to(home)
-                known |= {os.path.normpath(site/line.rsplit(",", 2)[0].strip('"')) for line in record.read_text().splitlines()}
+                known |= {os.path.normpath(site/path.strip('"')): sha for path, sha, *_ in (line.rsplit(",", 2) for line in record.read_text(errors="replace").splitlines() if line.count(",") > 1)}
         folders = {str(at) for path in known for at in Path(path).parents}
+
+        def same(there, path):
+            """As its package brought it. A library is signed again for the app, so its package cannot say it of that."""
+            how, _, sha = known[path].partition("=")
+            return there.suffix in (".so", ".dylib") or how != "sha256" or there.is_file() and base64.urlsafe_b64encode(hashlib.sha256(there.read_bytes()).digest()).decode().rstrip("=") == sha
 
         def look(at):
             for there in sorted(at.iterdir()):
                 path, link = there.relative_to(home).as_posix(), there.is_symlink()
-                if there in homes or PLAIN.fullmatch(path) or not link and (path in known or there.name in ("__pycache__", ".DS_Store")):
+                if there in homes or PLAIN.fullmatch(path) or not link and (path in known and same(there, path) or there.name in ("__pycache__", ".DS_Store")):
                     continue
                 if (path in folders or OPEN.fullmatch(path)) and there.is_dir() and not link:
                     look(there)
@@ -510,7 +559,11 @@ def pull(folder, release):
     with updating(folder):
         if changed := [line[3:] for line in ask("status", "--porcelain", "--untracked-files=no").splitlines()]:
             raise Stop(f"There are changes in {', '.join(changed[:4])}{' and more' if len(changed) > 4 else ''} that are not committed")
-        remote = git(folder, "config", f"branch.{git(folder, 'branch', '--show-current').stdout.strip()}.remote").stdout.strip() or "origin"
+        branch = lambda: git(folder, "branch", "--show-current").stdout.strip()
+        if not (mine := branch()):
+            raise Stop("This git checkout is not on a branch")
+        head = ask("rev-parse", "HEAD")
+        remote = git(folder, "config", f"branch.{mine}.remote").stdout.strip() or "origin"
         if not OURS.fullmatch(git(folder, "config", f"remote.{remote}.url").stdout.strip()):
             raise Stop("This git checkout does not come from github.com/embwl0x/ashen-engine")
         commit = release.rpartition("-")[2]
@@ -522,7 +575,9 @@ def pull(folder, release):
                 raise Stop("This git checkout has commits of its own, so it cannot simply move forward")
             with alone(folder):
                 # Its own hooks could start a render that waits for this one. It is not cut off with whoever started it, and
-                # nobody else begins before it is done.
+                # nobody else begins before it is done. Waiting may have taken long.
+                if (branch(), ask("rev-parse", "HEAD")) != (mine, head):
+                    raise Stop("This git checkout was changed meanwhile")
                 ask("-c", "core.hooksPath=/dev/null", "-c", "gc.auto=0", "-c", "maintenance.auto=false", "merge", "-q", "--ff-only", "--no-overwrite-ignore", commit,
                     start_new_session=True, pass_fds=locks())
     return {"kept": [], "in": None, "changed": []}
@@ -548,15 +603,19 @@ def get(newest):
             with open(work/"package", "rb") as file:
                 if hashlib.file_digest(file, "sha256").hexdigest() != sums[package]:
                     raise Stop("The download is not complete or not the release")
-            if mac:                                           # with its own Python and the renderer already built
-                steps = [["aa", "extract", "-i", work/"package", "-d", work/"app"], ["aa", "extract", "-i", work/"app"/"Ashen.app"/"Contents"/"Resources"/"Engine.aar", "-d", work/"ashen-engine"]]
-            else:
-                steps = [["tar", "-xzf", work/"package", "-C", work]]
-            for step in steps:
+            def unpack(*step):
                 if "-d" in step:
                     step[-1].mkdir()
                 if subprocess.run(step, stdin=subprocess.DEVNULL).returncode:
                     raise Stop("The download could not be opened"+room())
+            if mac:                                           # with its own Python and the renderer already built
+                app = work/"app"/"Ashen.app"
+                unpack("aa", "extract", "-i", work/"package", "-d", work/"app")
+                if subprocess.run(["/usr/bin/codesign", "--verify", "--deep", "--strict", "--all-architectures", "-R="+SIGNED, app], stdin=subprocess.DEVNULL, stderr=subprocess.DEVNULL).returncode:
+                    raise Stop("The download is not signed by the maker of Ashen, so it was thrown away")
+                unpack("aa", "extract", "-i", app/"Contents"/"Resources"/"Engine.aar", "-d", work/"ashen-engine")
+            else:
+                unpack("tar", "-xzf", work/"package", "-C", work)
             fresh = work/"ashen-engine"
             if version(fresh) != newest["version"]:
                 raise Stop("The download is another version than the release says")
@@ -576,6 +635,16 @@ def why(exc, folder):
     return f"{exc.strerror}: {os.path.relpath(exc.filename, folder)}" if named else str(exc)
 
 
+def recover():
+    try:
+        with updating(ROOT) as done:
+            told(done)
+        return 0
+    except (Stop, OSError) as exc:
+        print(f"{why(exc, ROOT)}. Run ./run.sh update and try again.")
+        return 3
+
+
 def main(words):
     if words[:1] == ["--look"]:
         look()
@@ -589,13 +658,7 @@ def main(words):
             return 1
     if words == ["--finish"]:                                 # every command, when an exchange was cut off
         sys.stderr = sys.stdout                               # run.sh hides what a Python says that cannot even start
-        try:
-            with updating(ROOT) as done:
-                told(done)
-            return 0
-        except (Stop, OSError) as exc:
-            print(f"An update of this folder was cut off and cannot be finished yet. {why(exc, ROOT)}. Put that right, then run the same command again.")
-            return 3
+        return recover()
     if words in (["off"], ["on"]):
         OFF.parent.mkdir(parents=True, exist_ok=True)
         OFF.touch() if words == ["off"] else OFF.unlink(missing_ok=True)

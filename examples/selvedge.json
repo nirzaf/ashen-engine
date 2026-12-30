@@ -1,0 +1,16 @@
+{
+  "version":"1","duration":2,
+  "camera":{"eye":[1,-3,1.26],"target":[0,0,1],"fov":30},
+  "light":{"direction":[0.76,-0.55,0.4],"power":3.5,"ambient":0.4,"color":[1,0.86,0.72]},
+  "materials":{"stone":{"color":"#998779"}},
+  "objects":{
+    "floor":{"shape":"box","scale":[40,40,0.1],"position":[0,0,-0.1],"material":"stone"},
+    "pair":{"shape":"crowd","places":[[-0.43,0,0,152],[0.43,0,0,-16]],"who":[
+      {"like":7,"wear":["shirt","jeans","mantle"],"accent":"#772a34"},
+      {"like":4,"hair":"knot","color":"#dac4a1","wear":[{"like":"tee","length":43},"jeans",{"made":"denim","color":"#375471","panels":[
+        {"path":[[-11,-14,128],[11,-14,128]],"outline":[[0,0,22],[28,-6,28]],"sew":{"bottom":"waist"}},
+        {"path":[[-17,-14,100],[17,-14,100]],"outline":[[0,0,34],[43,-5,39]],"sew":{"top":"waist"}}
+      ]}]}
+    ]}
+  }
+}

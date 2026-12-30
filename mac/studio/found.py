@@ -3,13 +3,14 @@
 fbx.py, gltf.py and plain.py each read their own kind of file and hand over a
 `Found`. model.py cuts it into parts, bends them and plays its clips.
 """
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from functools import wraps
-import os
 from urllib.parse import unquote
 
 import numpy as np
+
+from . import threads
+from .threads import together
 
 # A scan can have tens of millions of corners, so the long lists are 32-bit and go through in batches.
 BATCH = 1 << 20
@@ -35,15 +36,7 @@ def careful(work):
 
 
 def batches(n, size=BATCH):
-    return [slice(i, min(i+size, n)) for i in range(0, n, size)]
-
-
-def together(work, jobs):
-    """Run jobs side by side. numpy lets go of the interpreter while it sorts and adds."""
-    if len(jobs) < 2:
-        return [work(j) for j in jobs]
-    with ThreadPoolExecutor(min(8, os.cpu_count() or 1)) as pool:
-        return list(pool.map(work, jobs))
+    return threads.batches(n, size)
 
 
 def spans(values):

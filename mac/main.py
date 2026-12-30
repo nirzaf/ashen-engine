@@ -57,8 +57,9 @@ def main(args):
         raise SystemExit("Launch the project using ./run.sh on Apple Silicon.")
     bridge_installed = PACK.is_dir()
     sys.path.insert(0, str(MAC))
+    import ready
     from studio.update import use
-    engine = None if args[:1] == ["closer"] or args[:2] == ["agent", "serve"] else use(args)  # Those two wait for questions most of the time and take it for each.
+    engine = None if args[:1] == ["closer"] or args[:2] in (["agent", "serve"], ["agent", "listen"]) else use(args)  # Those wait most of the time and must not keep an update from going in.
     if bridge_installed:
         sys.path.insert(1, str(PACK))
     if not args:
@@ -68,6 +69,9 @@ def main(args):
         raise SystemExit("The original Bridge demo needs the full source with artwork. See ONBOARDING.md, step 2.")
     if command == "setup":
         print(f"Ready on Apple Silicon with CPython {sys.version.split()[0]}. Try ./run.sh agent preview start")
+    elif args[:2] == ["agent", "listen"]:
+        from studio.listen import main as listen
+        return listen(rest[1:])
     elif command in ("agent", "shot"):
         from studio.agent import main as agent
         return agent(rest, script=command == "shot")
@@ -75,8 +79,9 @@ def main(args):
         from studio.closer import main as closer
         return closer()
     elif command == "show":
-        if not rest:
-            raise SystemExit("Usage: ./run.sh show PICTURE [what it is]")
+        if not rest or rest[0] in ("--help", "-h"):
+            print("Usage: ./run.sh show PICTURE, FILM, SCENE or FOLDER [what it is]")
+            return 0 if rest else 2
         from studio.live import show
         show(rest[0], " ".join(rest[1:]))
     elif command == "core":
@@ -108,4 +113,9 @@ def main(args):
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1:]))
+    try: raise SystemExit(main(sys.argv[1:]))
+    except MemoryError as exc:
+        import json
+        from studio.agent import failure
+        print(json.dumps(failure(exc)))
+        raise SystemExit(1) from None

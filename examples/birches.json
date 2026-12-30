@@ -1,0 +1,7 @@
+{"version":"1","duration":1,
+ "camera":{"eye":[0,-8,1.48],"target":[0,5,3.1],"fov":59},
+ "light":{"direction":[-0.58,1,0.54],"power":4,"ambient":0.43,"color":[1,0.86,0.64],"wind":[1.6,0.4],"fog":0.032},
+ "materials":{"soil":{"made":"moss"}},
+ "objects":{"land":{"shape":"box","scale":[26,28,1],"position":[0,0,-1],"material":"soil"},
+ "wood":{"shape":"plant","kind":"birch","cover":{"on":"land","count":480,"seed":8}}},
+ "tracks":{"camera.eye":[[0,[0,-8,1.48]],[1,[0.18,-6.9,1.5]]]}}

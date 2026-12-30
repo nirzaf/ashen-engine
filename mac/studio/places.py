@@ -113,7 +113,7 @@ def edit(reading, change, size):
             elif key == "water": v = [v] if v and isinstance(v[0], list) and v[0] and not isinstance(v[0][0], list) else v; [points(p, path, 3) for p in v]; reading[key] = v
             elif key == "flow":
                 if isinstance(v, bool): reading.pop(key, None) if not v else reading.setdefault(key, {"strength": 1}); continue
-                v = {"strength": v} if isinstance(v, (int, float)) else v; ok = isinstance(v, dict) and not set(v)-{"strength", "speed", "long", "from", "only", "without"} and all(isinstance(v[k], (int, float)) and 0 <= v[k] <= 8 for k in ("strength", "speed", "long") if k in v)
+                v = {"strength": v} if isinstance(v, (int, float)) else v; ok = isinstance(v, dict) and not set(v)-{"strength", "speed", "long", "from", "only", "without"} and all(isinstance(v[k], (int, float)) and 0 <= v[k] <= 8 for k in ("strength", "speed", "long") if k in v) and v.get("long", 1) > 0
                 if not ok: raise Problem(path, "Light that runs along glowing streaks: false for none, or {\"strength\": 1, \"speed\": 1, \"long\": 1, \"from\": [x, y], \"only\": [[[x, y], ...]], \"without\": [[[x, y], ...]]}")
                 for k in ("only", "without"): [points(p, f"{path}.{k}", 3) for p in v.get(k, [])]
                 if "from" in v: points([v["from"]], path+".from")
@@ -291,6 +291,7 @@ def views(name, place):
             with Image.open(place.here/f"layer-{n}.eye{i}.shut.png") as one: one = one.convert("RGBA").resize((max(1, round((ex1-ex0)*k)), max(1, round((ey1-ey0)*k))), Image.LANCZOS); whole.alpha_composite(one, (round((ex0-x0)*k), round((ey0-y0)*k)))
         e = np.concatenate([np.array(rounded(r)) for r in t.q["eyes"]]); c, r = (e.min(0)+e.max(0))/2, max(np.ptp(e[:, 0]), np.ptp(e[:, 1]))*1.1; one = whole.crop([round(v) for v in ((c[0]-r-x0)*k, (c[1]-r-y0)*k, (c[0]+r-x0)*k, (c[1]+r-y0)*k)]).resize((420, 420), Image.LANCZOS).convert("RGB"); ruled(one, c[0]-r, c[1]-r, c[0]+r, c[1]+r); note(ImageDraw.Draw(one), (210, 400), f"{n}, eyes shut", 20, "white", "mm"); faces.append(one)
     cols = 2 if aspect == "wide" else 4; W, H = out[0].size; page = Image.new("RGB", (W*cols, H*(4//cols)+(420 if faces else 0)))
+    page.info["cells"] = [(i%cols*W,i//cols*H,W,H,word) for i,word in enumerate(("original","left","right","close"))]
     for i, im in enumerate(out): page.paste(im, (i % cols*W, i//cols*H))
     for i, im in enumerate(faces[:page.width//420]): page.paste(im, (i*420, page.height-420))
     return page
